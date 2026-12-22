@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, lerp, rnd, smooth, TAU } from '../core/math';
-import { swordGeo } from '../entities/humanoid';
+import { bareSword } from '../entities/humanoid';
 import { Builder, propMat, qiMat, U } from '../world/materials';
 import type { World } from '../world/world';
 
@@ -52,7 +52,6 @@ export class Vfx {
   private head = 0;
   private timed: Timed[] = [];
   private pools = new Map<string, THREE.Object3D[]>();
-  private swordG = swordGeo(1);
 
   constructor(private world: World) {
     const g = new THREE.BufferGeometry();
@@ -137,7 +136,7 @@ export class Vfx {
   }
   /** A sword wrapped in light. Colour it with `shine`. */
   private glowSword() {
-    const m = new THREE.Mesh(this.swordG, propMat);
+    const m = bareSword();
     m.add(this.aura());
     return m;
   }

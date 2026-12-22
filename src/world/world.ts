@@ -5,6 +5,7 @@ import { Flora } from './flora';
 import { Heightfield } from './heightfield';
 import { GATE, HEART, ISLES, LAKE, PLOTS, RIFT, SECT, SHRINES, VILLAGE, ZONES } from './layout';
 import { blob, boulder, crystal, Builder, leafMat, propMat, qiMat, U, uploadWorld } from './materials';
+import { SWORDS } from '../entities/humanoid';
 import { loadModel, type Model } from './models';
 import { banner, barrel, basket, bench, clothRack, crate, crystals, ding, dummy, handcart, herb, jar, lion, obelisk, potPlant, sacks, stoneLantern, weaponRack, woodpile } from './props';
 import { Sky } from './sky';
@@ -28,6 +29,8 @@ const WAYSTONE_H = 4.707;
 const WAYSTONE_TURN = 0;
 const WAYSTONE_SINK = -0.36;
 const TEASET_H = 2.164;
+// Length of each sword, and how far its pommel lies below the grip.
+const SWORD = { ride: [2.968, -0.348], hand: [2.964 / 2.35, -0.344 / 2.35] } as const;
 const SECTGATE_H = 9.526;
 const SECTGATE_SINK = -0.365;
 
@@ -55,6 +58,16 @@ export class World {
     const waystone = loadModel(MODELS['../assets/waystone.glb'], WAYSTONE_H, WAYSTONE_TURN);
     const teaset = loadModel(MODELS['../assets/teaset.glb'], TEASET_H);
     const sectgate = loadModel(MODELS['../assets/sectgate.glb'], SECTGATE_H);
+    const blades = (['ride', 'hand'] as const).map(async (k) => {
+      const m = await loadModel(MODELS[k === 'ride' ? '../assets/flysword.glb' : '../assets/sword.glb'], SWORD[k][0]);
+      if (m) {
+        m.geo.translate(0, SWORD[k][1], 0);
+        // Spirit steel gives off a little light of its own, so the blade never goes dark from below.
+        m.mat.emissiveMap = m.mat.map;
+        m.mat.emissive.set('#6c7f79');
+      }
+      SWORDS[k] = m;
+    });
     await this.hf.generate((p) => progress(p * 0.78, 'Raising the mountains'));
     uploadWorld(this.hf);
     progress(0.8, 'Gathering the clouds');
@@ -74,6 +87,7 @@ export class World {
     this.shrines(await waystone);
     this.teaCorners(await teaset);
     this.farPeaks();
+    await Promise.all(blades);
   }
 
   /** How far the small carved work is drawn, set by the graphics level. */

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, damp, lerp, smooth } from '../core/math';
-import { Builder, patch, propMat } from '../world/materials';
+import { Builder, crystal, patch, propMat } from '../world/materials';
+import type { Model } from '../world/models';
 import { Rig, type BoneDef } from './rig';
 
 export interface Look {
@@ -388,9 +389,41 @@ function faceTexture(L: Look) {
   return t;
 }
 
-export function swordGeo(tier: number) {
+/** The hero's sculpted sword: broad to ride, slender in the hand. Empty until loaded, or if the file is unusable. */
+export const SWORDS: { ride: Model | null; hand: Model | null } = { ride: null, hand: null };
+const swordGlow = (tier: number) => ['#dfeef0', '#9fe8ff', '#ffd877', '#e0a8ff', '#ffb09a', '#fffbe0'][Math.min(5, tier)];
+/** What glows or swings on a sculpted sword: light in the groove, seven stars, the jade and the tassel. */
+function swordTrim(tier: number, ride: boolean) {
   const b = new Builder();
-  const glow = ['#dfeef0', '#9fe8ff', '#ffd877', '#e0a8ff', '#ffb09a', '#fffbe0'][Math.min(5, tier)];
+  const c = swordGlow(tier);
+  const [w, t, k] = ride ? [0.034, 0.0142, 1] : [0.02, 0.0112, 0.62];
+  for (const q of [-1, 1]) {
+    b.box(w * 0.55, 0.78, 0.002, { c, kind: 5, p: [0, 0.9, q * t] });
+    for (let i = 0; i < 7; i++) b.add(crystal(4), { c, c2: '#ffffff', kind: 5, p: [0, 1.38 + i * 0.12, q * t], s: [w * 0.42, w * 0.7, 0.006] });
+    b.ball(0.042 * k, 2, { c: '#12a596', c2: '#a8fff0', kind: 7, p: [0, 0.27 - 0.005 * k, q * 0.05 * k], s: [1, 1, 0.55] });
+  }
+  // Cord, a flat knot, a jade bead and silk.
+  b.cyl(0.006, 0.006, 0.12, 4, { c: '#a82c34', p: [0, -0.4, 0] });
+  for (const x of [-1, 0, 1]) b.add(new THREE.TorusGeometry(0.026, 0.006, 4, 4), { c: '#c23a42', p: [x * 0.026, -0.485 + Math.abs(x) * 0.004, 0], sway: 0.004 });
+  b.ball(0.021, 1, { c: '#3fc0a0', c2: '#c9fff0', p: [0, -0.545, 0], sway: 0.006 }).cyl(0.02, 0.026, 0.05, 8, { c: '#d9b066', c2: '#f4d68a', p: [0, -0.585, 0], sway: 0.008 });
+  for (let i = 0; i < 9; i++) {
+    const a = i * 2.4;
+    const r = 0.017 * Math.sqrt(i / 9);
+    b.cyl(0.0055, 0.003, 0.34 - (i % 3) * 0.03, 3, { c: i % 2 ? '#c23a42' : '#a82c34', p: [Math.cos(a) * r, -0.77, Math.sin(a) * r], r: [Math.sin(a) * r * 2.5, 0, -Math.cos(a) * r * 2.5], sway: (_x, y) => 0.03 * clamp((-0.6 - y) / 0.35) });
+  }
+  const g = b.build();
+  if (!ride) g.scale(1 / 2.35, 1 / 2.35, 1 / 2.35);
+  return g;
+}
+const shapes = new Map<string, THREE.BufferGeometry>();
+const shape = (id: string, make: () => THREE.BufferGeometry) => shapes.get(id) ?? (shapes.set(id, make()), shapes.get(id)!);
+export const plainSword = (tier: number) => shape(`plain${Math.min(5, tier)}`, () => swordGeo(tier));
+/** A bare sword for flying effects, with nothing on it that swings. */
+export const bareSword = () => new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(SWORDS.hand?.geo ?? plainSword(1), SWORDS.hand?.mat ?? propMat);
+
+function swordGeo(tier: number) {
+  const b = new Builder();
+  const glow = swordGlow(tier);
   b.cyl(0.026, 0.03, 0.82, 4, { c: '#9fb4b8', c2: '#eef6f6', p: [0, 0.55, 0], s: [1, 1, 0.24] });
   // Engraved marks up the blade, a cloud-winged guard set with jade, and a corded grip.
   for (const q of [-1, 1]) {
@@ -451,6 +484,8 @@ export class Humanoid {
   private t = Math.random() * 10;
   private sway = 0;
   private kind: string;
+  /** Glowing and swinging parts of the sculpted sword, in the hand and underfoot. */
+  private trims: THREE.Mesh[] = [];
 
   constructor(look: Look, weapon = 'sword', opts: { outline?: boolean } = {}) {
     const key = JSON.stringify(look);
@@ -468,10 +503,12 @@ export class Humanoid {
     const face = new THREE.Mesh(patchGeo, patch(new THREE.MeshLambertMaterial({ map: faceTexture(look), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 }), 'face'));
     this.rig.bones.head.add(face);
     this.kind = weapon;
-    this.weapon = new THREE.Mesh(weapon === 'sword' ? swordGeo(0) : otherWeapon(weapon), propMat);
+    // Disciples carry plain swords, which are lighter to draw in a crowd.
+    const fine = weapon === 'sword' && opts.outline !== false && !!SWORDS.hand && !!SWORDS.ride;
+    this.weapon = fine ? new THREE.Mesh(SWORDS.hand!.geo, SWORDS.hand!.mat) : new THREE.Mesh(weapon === 'sword' ? plainSword(0) : otherWeapon(weapon), propMat);
     this.weapon.castShadow = true;
-    this.mount = new THREE.Mesh(this.weapon.geometry, propMat);
-    this.mount.scale.set(4.2, 2.35, 3.2);
+    this.mount = fine ? new THREE.Mesh(SWORDS.ride!.geo, SWORDS.ride!.mat) : new THREE.Mesh(this.weapon.geometry, propMat);
+    if (!fine) this.mount.scale.set(4.2, 2.35, 3.2);
     this.mount.rotation.set(Math.PI / 2, 0, 0);
     this.mount.position.set(0, -0.05, -1.05);
     this.mount.visible = false;
@@ -479,14 +516,19 @@ export class Humanoid {
     this.group.add(this.mount);
     this.tip.position.set(0, 1.05, 0);
     this.weapon.add(this.tip);
+    if (fine) {
+      this.trims = [new THREE.Mesh(undefined, propMat), new THREE.Mesh(undefined, propMat)];
+      this.weapon.add(this.trims[0]);
+      this.mount.add(this.trims[1]);
+      this.setSword(0);
+    }
     this.draw(false);
   }
 
   setSword(tier: number) {
     if (this.kind !== 'sword') return;
-    const g = swordGeo(tier);
-    this.weapon.geometry = g;
-    this.mount.geometry = g;
+    if (this.trims.length) this.trims.forEach((m, i) => (m.geometry = shape(`trim${i}${Math.min(5, tier)}`, () => swordTrim(tier, i === 1))));
+    else this.weapon.geometry = this.mount.geometry = plainSword(tier);
   }
 
   /** Weapon in hand, or carried on the back. */

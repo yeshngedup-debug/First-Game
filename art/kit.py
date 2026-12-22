@@ -78,10 +78,11 @@ def srgb(h):
     return [((int(h[i:i + 2], 16) / 255 + 0.055) / 1.055) ** 2.4 for i in (1, 3, 5)] + [1]
 
 
-def paint(image, name, dark, mid, light, grime, moss=0.0, cracks=0.0, edge=0.6, tone=0.3, stretch=None, bands=None):
+def paint(image, name, dark, mid, light, grime, moss=0.0, cracks=0.0, edge=0.6, tone=0.3, stretch=None, bands=None, grade=None):
     """Hand-painted look: broad colour patches, dark hollows, light worn edges, cracks and moss.
 
     `stretch` scales the patches per axis, for wood grain. `bands` is (axis, how many a metre), for rows of tiles.
+    `grade` is (axis, from, to, colour, strength): a tint that fades out between two heights.
     """
     mat = bpy.data.materials.new(name)
     if mat.node_tree is None:
@@ -153,6 +154,10 @@ def paint(image, name, dark, mid, light, grime, moss=0.0, cracks=0.0, edge=0.6, 
         L(mul(xyz.outputs[bands[0]], bands[1]), n.inputs[0])
         c = mix(mul(ramp(n.outputs[0], 0.0, 0.5, 1, 0), 0.5), c, srgb(light))
         c = mix(mul(ramp(n.outputs[0], 0.8, 0.97), 0.85), c, srgb(grime))
+    if grade:
+        xyz = node('ShaderNodeSeparateXYZ')
+        L(geo.outputs['Position'], xyz.inputs[0])
+        c = mix(mul(ramp(xyz.outputs[grade[0]], grade[1], grade[2], 1, 0), grade[4]), c, srgb(grade[3]))
     if cracks:
         v = node('ShaderNodeTexVoronoi', feature='DISTANCE_TO_EDGE')
         w = node('ShaderNodeVectorMath', operation='MULTIPLY_ADD')

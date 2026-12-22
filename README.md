@@ -43,7 +43,8 @@ The link is part of the game's own server (`npm run dev` or `npm run preview`), 
 - `src/world/models.ts`: loads sculpted GLB models. `src/assets/waystone.glb` is the waystone and `src/assets/sectgate.glb` the sect gate; their height and depth are set at the top of `world.ts`. Without a file, or if it cannot be read, that object is built in code.
 - `art/waystone.py`: sculpts, paints and exports that model with the free program Blender (made with 5.3): `blender -b --factory-startup --python art/waystone.py -- src/assets/waystone.glb`. Set `DRAFT=1` for a quick look.
 - `art/sectgate.py`: the same for the sect gate, saved to `src/assets/sectgate.glb`. The name on its sign is near the end of the file.
-- `art/kit.py`: the sculpting, painting and saving tools those two share.
+- `art/sword.py`: the hero's sword, as a broad one to ride (`flysword.glb`) and a slender one for the hand (`sword.glb`); the commands are at the top of the file. The parts that glow or swing are `swordTrim` in `src/entities/humanoid.ts`.
+- `art/kit.py`: the sculpting, painting and saving tools these share.
 - `art/teaset.py`: downloads furniture from Poly Haven, thins it and paints it into `src/assets/teaset.glb`, the tea corners by the village well and in the maple pavilion. Change `PIECES` to build other groups. 3D assets from [Poly Haven](https://polyhaven.com), free and CC0 thanks to donations: https://polyhaven.com/support-us
 - `src/systems`: player, enemies, sect, partners, tribulation, invasion, quests.
 - `src/ui`: HUD, panels, map.

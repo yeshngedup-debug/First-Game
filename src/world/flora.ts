@@ -2,7 +2,13 @@ import * as THREE from 'three';
 import { hash2, Rng, TAU } from '../core/math';
 import type { Heightfield } from './heightfield';
 import { HALF, LAKE, PADS, RIFT, SECT, SHRINES, SIZE, VILLAGE } from './layout';
-import { blob, boulder, Builder, GLSL_LAMP, GLSL_PAVE, GLSL_TERRAIN, inject, leafMat, patch, propMat, U } from './materials';
+import { blob, boulder, Builder, GLSL_LAMP, GLSL_PAVE, GLSL_TERRAIN, inject, leafMat, patch, propMat, treeMat, U } from './materials';
+import type { Model } from './models';
+
+/** Trees sculpted in Blender, with the tint of their undersides. A missing one is drawn by the game's own code instead. */
+export const TREES = { blossom: '#d99ab4', pine: '#7c9a92' } as const;
+export type TreeKind = keyof typeof TREES;
+export type TreeModels = Partial<Record<TreeKind, Model | null>>;
 
 type Kind = 'pine' | 'bamboo' | 'maple' | 'blossom' | 'snowpine' | 'dead' | 'rock';
 const KINDS: Kind[] = ['pine', 'bamboo', 'maple', 'blossom', 'snowpine', 'dead', 'rock'];
@@ -281,7 +287,7 @@ export class Flora {
   farR = 720;
   grass: THREE.Mesh;
 
-  constructor(hf: Heightfield) {
+  constructor(hf: Heightfield, models: TreeModels = {}) {
     const rng = new Rng(977);
     const step = 9;
     for (let gz = -HALF + 40; gz < HALF - 40; gz += step)
@@ -328,8 +334,10 @@ export class Flora {
     });
     KINDS.forEach((k, i) => {
       const total = this.trees.reduce((n, t) => n + (t.kind === i ? 1 : 0), 0);
+      const model = k in TREES ? models[k as TreeKind] : null;
+      const skin = model?.far ? treeMat(model.mat.map, TREES[k as TreeKind]) : k === 'rock' ? propMat : leafMat;
       const mk = (far: boolean, cap: number) => {
-        const m = new THREE.InstancedMesh(treeGeo(k, far), k === 'rock' ? propMat : leafMat, Math.max(1, cap));
+        const m = new THREE.InstancedMesh((model?.far && (far ? model.far : model.geo)) || treeGeo(k, far), skin, Math.max(1, cap));
         m.frustumCulled = false;
         m.castShadow = !far;
         m.receiveShadow = !far;

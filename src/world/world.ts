@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { clamp, hash2, Rng, TAU } from '../core/math';
 import { gate, giantSword, hall, house, HOUSES, isleEdge, isleGeo, isleTop, lampPost, lantern, RUIN_PAL, SECT_PAL, shrine, Site, stall, TEAL, VILLAGE_PAL, WARM, well, type Lamp, type HouseKind, type Platform, type Solid } from './architecture';
-import { Flora } from './flora';
+import { Flora, TREES, type TreeKind, type TreeModels } from './flora';
 import { Heightfield } from './heightfield';
 import { GATE, HEART, ISLES, LAKE, PLOTS, RIFT, SECT, SHRINES, VILLAGE, ZONES } from './layout';
 import { blob, boulder, crystal, Builder, leafMat, propMat, qiMat, U, uploadWorld } from './materials';
@@ -71,6 +71,7 @@ export class World {
       SWORDS[k] = m;
     });
     const homes = Promise.all((Object.keys(HOUSES) as HouseKind[]).map(async (k) => [k, await loadModel(MODELS[`../assets/${k}.glb`])] as const));
+    const trees = Promise.all((Object.keys(TREES) as TreeKind[]).map(async (k) => [k, await loadModel(MODELS[`../assets/${k}.glb`])] as const));
     await this.hf.generate((p) => progress(p * 0.78, 'Raising the mountains'));
     uploadWorld(this.hf);
     progress(0.8, 'Gathering the clouds');
@@ -79,7 +80,7 @@ export class World {
     this.terrain = new Terrain(this.hf);
     progress(0.86, 'Planting ten thousand trees');
     await new Promise((r) => setTimeout(r, 0));
-    this.flora = new Flora(this.hf);
+    this.flora = new Flora(this.hf, Object.fromEntries(await trees) as TreeModels);
     this.group.add(this.sky.group, this.terrain.group, this.flora.group, makeCloudSea(), makeLake());
     progress(0.93, 'Hanging the lanterns');
     await new Promise((r) => setTimeout(r, 0));

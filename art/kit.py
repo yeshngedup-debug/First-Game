@@ -81,11 +81,12 @@ def srgb(h):
     return [((int(h[i:i + 2], 16) / 255 + 0.055) / 1.055) ** 2.4 for i in (1, 3, 5)] + [1]
 
 
-def paint(image, name, dark, mid, light, grime, moss=0.0, cracks=0.0, edge=0.6, tone=0.3, stretch=None, bands=None, grade=None):
+def paint(image, name, dark, mid, light, grime, moss=0.0, cracks=0.0, edge=0.6, tone=0.3, stretch=None, bands=None, grade=None, alone=False):
     """Hand-painted look: broad colour patches, dark hollows, light worn edges, cracks and moss.
 
     `stretch` scales the patches per axis, for wood grain. `bands` is (axis, how many a metre), for rows of tiles.
     `grade` is (axis, from, to, colour, strength): a tint that fades out between two heights.
+    With `alone` only the shape itself casts hollows, not what stands around it.
     """
     mat = bpy.data.materials.new(name)
     if mat.node_tree is None:
@@ -142,7 +143,7 @@ def paint(image, name, dark, mid, light, grime, moss=0.0, cracks=0.0, edge=0.6, 
         return n.outputs[0]
 
     def ao(dist, inside=False):
-        n = node('ShaderNodeAmbientOcclusion', samples=2, inside=inside)
+        n = node('ShaderNodeAmbientOcclusion', samples=2, inside=inside, only_local=alone)
         n.inputs['Distance'].default_value = dist
         return n.outputs['AO']
 

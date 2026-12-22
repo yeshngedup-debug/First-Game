@@ -1,0 +1,479 @@
+"""Grows and paints a tree, then saves it as one GLB for the game.
+
+    blender -b --factory-startup --python art/tree.py -- src/assets/blossom.glb blossom
+    blender -b --factory-startup --python art/tree.py -- src/assets/pine.glb pine
+
+Metres, z up. The trunk is sculpted finely, then painted onto a light copy. The foliage is flat cards round dark
+hearts: flowers and needles are modelled one by one, photographed from above and printed on the cards.
+The painted picture is laid out as `treeMat` in src/world/materials.ts expects: bark top left, a dense patch
+of foliage for the hearts bottom left, and two sprays for the cards on the right.
+"""
+import math
+import os
+import random
+import sys
+import tempfile
+
+import bmesh
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector, noise
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from kit import DRAFT, final_material, paint, say, srgb
+
+OUT, KIND = sys.argv[sys.argv.index('--') + 1:][:2]
+SIZE = 512 if DRAFT else 1024
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+rng = random.Random(7)
+V = Vector
+PINE = KIND == 'pine'
+
+# Shape: limbs as (points, thickness at each point); clumps as (centre, half size, cards). ------------------
+if PINE:
+    LIMBS = [
+        ([(0, 0, -0.6), (0.1, 0, 0.5), (0.52, 0.05, 1.7), (0.5, 0, 2.9), (-0.02, 0, 4.1), (-0.22, 0, 5.2), (0.3, 0, 6.4), (0.85, 0, 7.6)], [0.46, 0.36, 0.31, 0.28, 0.24, 0.19, 0.14, 0.06]),
+        ([(0.1, 0, 3.9), (-0.8, -0.25, 3.95), (-1.6, -0.2, 4.45), (-2.5, -0.35, 4.6)], [0.17, 0.14, 0.1, 0.04]),
+        ([(0.45, 0, 3.0), (1.2, 0.35, 3.1), (1.9, 0.25, 3.65), (2.7, 0.4, 3.8)], [0.17, 0.13, 0.09, 0.04]),
+        ([(-0.1, 0, 5.5), (0.7, -0.35, 5.45), (1.3, -0.35, 5.8), (2.0, -0.5, 5.9)], [0.13, 0.1, 0.08, 0.03]),
+        ([(-0.15, 0, 4.8), (-0.3, 0.7, 4.95), (0, 1.2, 5.3), (-0.1, 1.7, 5.4)], [0.12, 0.09, 0.06, 0.03]),
+        ([(-0.1, 0, 4.5), (0.15, -0.7, 4.6), (0, -1.2, 5.05), (0.2, -1.7, 5.2)], [0.12, 0.09, 0.06, 0.03]),
+        ([(-0.1, 0, 5.7), (-0.5, 0.1, 6), (-0.9, 0.1, 6.5)], [0.09, 0.07, 0.03]),
+        ([(0.55, 0.05, 2.0), (0.9, -0.25, 2.25), (1.15, -0.3, 2.2)], [0.1, 0.07, 0.035]),
+    ]
+    CLUMPS = [
+        ((-2.35, -0.3, 4.75), (1.35, 1.1, 0.36), 41), ((2.55, 0.35, 3.98), (1.25, 1.05, 0.34), 39), ((1.9, -0.5, 6.05), (1.3, 1.1, 0.37), 39),
+        ((-0.1, 1.65, 5.55), (1.15, 1.0, 0.33), 34), ((0.2, -1.65, 5.35), (1.15, 1.0, 0.33), 34), ((-0.95, 0.1, 6.65), (1.2, 1.05, 0.36), 37), ((0.85, 0, 7.75), (1.55, 1.35, 0.5), 51),
+    ]
+    CARD, RIDGES, TWIST = 0.62, 15, 0.35
+    BARK = dict(dark='#4a3226', mid='#6e4a36', light='#96694a', grime='#1c110c', moss=0.45, cracks=0.0, edge=0.5, tone=0.0, stretch=(4.5, 4.5, 0.5))
+else:
+    LIMBS = [
+        ([(0, 0, -0.6), (0.08, 0, 0.4), (0.28, 0.06, 1.3), (0.02, -0.08, 2.2), (-0.1, 0, 2.9), (0.12, 0.08, 3.9), (-0.08, 0, 4.9), (0.2, 0, 6)], [0.48, 0.36, 0.3, 0.29, 0.26, 0.17, 0.11, 0.04]),
+        ([(-0.05, 0, 2.5), (-0.8, -0.3, 3.15), (-1.55, -0.35, 3.6), (-2.4, -0.55, 4.6)], [0.2, 0.16, 0.12, 0.04]),
+        ([(-0.05, 0, 2.7), (0.75, 0.25, 3.3), (1.55, 0.35, 3.6), (2.3, 0.6, 4.7)], [0.2, 0.15, 0.11, 0.04]),
+        ([(-0.05, 0, 3), (0.15, -0.8, 3.45), (0.55, -1.6, 4.4)], [0.15, 0.11, 0.04]),
+        ([(-0.05, 0, 3.1), (-0.35, 0.8, 3.6), (-0.6, 1.6, 4.7)], [0.15, 0.11, 0.04]),
+        ([(-1.1, -0.33, 3.35), (-1.25, 0.05, 4.2), (-1.2, 0.3, 5.3)], [0.1, 0.07, 0.03]),
+        ([(1.1, 0.3, 3.45), (1.3, -0.2, 4.3), (1.4, -0.5, 5.3)], [0.1, 0.07, 0.03]),
+        ([(0.24, 0.05, 1.5), (0.62, -0.2, 1.75), (0.8, -0.2, 2.1)], [0.1, 0.06, 0.03]),
+    ]
+    CLUMPS = [
+        ((-2.3, -0.5, 4.75), (1.35, 1.2, 0.92), 51), ((2.2, 0.6, 4.85), (1.4, 1.25, 0.95), 54), ((0.1, 0, 6.15), (1.75, 1.6, 1.12), 71), ((0.6, -1.65, 4.6), (1.25, 1.1, 0.8), 41),
+        ((-0.6, 1.65, 4.95), (1.3, 1.15, 0.85), 44), ((-1.25, 0.3, 5.7), (1.2, 1.1, 0.8), 37), ((1.4, -0.5, 5.7), (1.2, 1.1, 0.8), 37),
+    ]
+    CARD, RIDGES, TWIST = 0.6, 13, 0.9
+    BARK = dict(dark='#3d2a27', mid='#5f4540', light='#8a6b60', grime='#1a100f', moss=0.4, cracks=0.0, edge=0.5, tone=0.0, stretch=(4, 4, 0.45))
+
+
+def bend(pts, rad, n):
+    """A smooth path through the points: (place, direction, thickness, share of the way)."""
+    pts = [V(p) for p in pts]
+    out = []
+    for i in range(n + 1):
+        s = i / n * (len(pts) - 1)
+        k = min(int(s), len(pts) - 2)
+        t = s - k
+        a, b, c, d = (pts[min(max(k + j, 0), len(pts) - 1)] for j in (-1, 0, 1, 2))
+        p = 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t ** 3)
+        out.append([p, None, rad[k] + (rad[k + 1] - rad[k]) * t, i / n])
+    for i, q in enumerate(out):
+        q[1] = (out[min(i + 1, n)][0] - out[max(i - 1, 0)][0]).normalized()
+    return out
+
+
+def limb(bm, pts, rad, n, sides, rough):
+    rings = []
+    x = V((1, 0, 0))
+    for p, d, r, t in bend(pts, rad, n):
+        x = (x - d * x.dot(d)).normalized()
+        y = d.cross(x)
+        ring = []
+        for k in range(sides):
+            a = k / sides * math.tau
+            q = r
+            if rough:
+                # Ropes of wood winding up the limb, broken up by lumps and, at the foot, flaring into roots.
+                w = a + p.z * TWIST + noise.noise(p * 0.9) * 1.5
+                w += 0.5 * noise.noise(V((math.cos(a) * 1.5, math.sin(a) * 1.5, p.z * 2.6)))
+                q *= 1.06 - 0.24 * (1 - abs(math.sin(w * RIDGES / 2))) ** 2.2 * min(1, r / 0.12) + 0.2 * noise.noise((p + (x * math.cos(a) + y * math.sin(a)) * r) * 3.2)
+                q += 0.03 * r * noise.noise(V((math.cos(a) * 9, math.sin(a) * 9, p.z * 14)))
+            if pts[0][2] < 0:
+                foot = max(0, 1 - max(p.z + 0.1, 0) / 0.95)
+                q *= 1 + foot ** 2 * (0.35 + 0.75 * max(0, math.cos(a * 5 + 0.7)) ** 2)
+            ring.append(bm.verts.new(p + (x * math.cos(a) + y * math.sin(a)) * q))
+        rings.append(ring)
+    for a, b in zip(rings, rings[1:]):
+        for k in range(sides):
+            bm.faces.new((a[k], a[(k + 1) % sides], b[(k + 1) % sides], b[k]))
+    bm.faces.new(rings[0][::-1])
+    bm.faces.new(rings[-1])
+
+
+def mesh(name, bm):
+    me = bpy.data.meshes.new(name)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new(name, me)
+    scene.collection.objects.link(o)
+    return o
+
+
+def applied(o, kind, **k):
+    m = o.modifiers.new('m', kind)
+    for a, v in k.items():
+        setattr(m, a, v)
+    bpy.context.view_layer.update()
+    me = bpy.data.meshes.new_from_object(o.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    q = bpy.data.objects.new(o.name, me)
+    scene.collection.objects.link(q)
+    return q
+
+
+# Trunk --------------------------------------------------------------------------------------------------
+bm = bmesh.new()
+for pts, rad in LIMBS:
+    limb(bm, pts, rad, 26 * (len(pts) - 1), 56, True)
+raw = mesh('raw', bm)
+fine = applied(raw, 'REMESH', mode='VOXEL', voxel_size=0.035 if DRAFT else 0.022, use_smooth_shade=True)
+bpy.data.objects.remove(raw)
+trunk = applied(fine, 'DECIMATE', ratio=min(1, 860 / (2 * len(fine.data.polygons))))
+bm = bmesh.new()
+bm.from_mesh(trunk.data)
+bmesh.ops.triangulate(bm, faces=bm.faces)
+# Nothing below the ground is ever seen, nor the cut ends inside the leaves.
+bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.calc_center_median().z < -0.5], context='FACES')
+bm.to_mesh(trunk.data)
+bm.free()
+trunk.data.polygons.foreach_set('use_smooth', [True] * len(trunk.data.polygons))
+say(f'trunk: {len(fine.data.polygons)} faces sculpted, {len(trunk.data.polygons)} kept')
+
+# From afar: a few plain limbs, painted from the same sculpture.
+bm = bmesh.new()
+for i, (pts, rad) in enumerate(LIMBS[:3]):
+    limb(bm, pts, [r * 1.15 for r in rad], 4 if i == 0 else 2, 4 if i == 0 else 3, False)
+bmesh.ops.triangulate(bm, faces=bm.faces)
+twig = mesh('twig', bm)
+twig.data.polygons.foreach_set('use_smooth', [True] * len(twig.data.polygons))
+
+atlas = bpy.data.images.new(KIND, SIZE, SIZE, alpha=True)
+fine.data.materials.append(paint(atlas, 'bark', **BARK, alone=True))
+
+
+def pick(*obs):
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in obs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = obs[-1]
+
+
+# Both trunks are painted into the top left, side by side.
+for o, (u0, v0, du, dv) in ((trunk, (0, 0.25, 0.44, 0.75)), (twig, (0.445, 0.25, 0.05, 0.75))):
+    pick(o)
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.004, area_weight=0.2)
+    bpy.ops.object.mode_set(mode='OBJECT')
+    for q in o.data.uv_layers.active.data:
+        q.uv = (u0 + 0.003 + q.uv[0] * (du - 0.006), v0 + 0.004 + q.uv[1] * (dv - 0.008))
+    slot = bpy.data.materials.new('slot')
+    if slot.node_tree is None:
+        slot.use_nodes = True
+    t = slot.node_tree.nodes.new('ShaderNodeTexImage')
+    t.image = atlas
+    slot.node_tree.nodes.active = t
+    o.data.materials.clear()
+    o.data.materials.append(slot)
+scene.render.engine = 'CYCLES'
+scene.cycles.device = 'CPU'
+scene.cycles.samples = 4 if DRAFT else 20
+for i, (o, reach) in enumerate(((trunk, 0.09), (twig, 0.3))):
+    pick(fine, o)
+    bpy.ops.object.bake(type='EMIT', margin=5, use_clear=i == 0, use_selected_to_active=True, cage_extrusion=reach, max_ray_distance=reach * 2.5)
+say('bark painted')
+bpy.data.objects.remove(fine)
+
+# Foliage, modelled petal by petal and needle by needle, then photographed from above. --------------------
+studio = bpy.data.scenes.new('studio')
+studio.render.engine = 'CYCLES'
+studio.cycles.device = 'CPU'
+studio.cycles.samples = 12 if DRAFT else 48
+studio.cycles.use_denoising = False
+studio.render.film_transparent = True
+studio.view_settings.view_transform = 'Standard'
+studio.render.image_settings.file_format = 'PNG'
+studio.render.image_settings.color_mode = 'RGBA'
+cam = bpy.data.objects.new('cam', bpy.data.cameras.new('cam'))
+cam.data.type = 'ORTHO'
+cam.data.ortho_scale = 1
+cam.location = (0, 0, 5)
+studio.collection.objects.link(cam)
+studio.camera = cam
+ink = bpy.data.materials.new('ink')
+if ink.node_tree is None:
+    ink.use_nodes = True
+nt = ink.node_tree
+nt.nodes.clear()
+col = nt.nodes.new('ShaderNodeVertexColor')
+col.layer_name = 'c'
+hollow = nt.nodes.new('ShaderNodeAmbientOcclusion')
+hollow.samples = 4
+hollow.inputs['Distance'].default_value = 0.09
+fit = nt.nodes.new('ShaderNodeMapRange')
+fit.inputs[1].default_value, fit.inputs[2].default_value, fit.inputs[3].default_value = 0.15, 0.85, 0.45 if PINE else 0.62
+tone = nt.nodes.new('ShaderNodeVectorMath')
+tone.operation = 'SCALE'
+glow = nt.nodes.new('ShaderNodeEmission')
+out = nt.nodes.new('ShaderNodeOutputMaterial')
+for a, b in ((hollow.outputs['AO'], fit.inputs[0]), (col.outputs[0], tone.inputs[0]), (fit.outputs[0], tone.inputs['Scale']), (tone.outputs[0], glow.inputs[0]), (glow.outputs[0], out.inputs[0])):
+    nt.links.new(a, b)
+
+
+class Press:
+    """Collects coloured triangles for one photograph."""
+
+    def __init__(self):
+        self.v, self.f, self.c = [], [], []
+
+    def add(self, pts, faces, cols):
+        n = len(self.v)
+        self.v += [tuple(p) for p in pts]
+        self.f += [tuple(n + i for i in f) for f in faces]
+        self.c += cols
+
+    def shoot(self, size, backing=None):
+        if backing:
+            self.add([(-1, -1, -0.3), (1, -1, -0.3), (1, 1, -0.3), (-1, 1, -0.3)], [(0, 1, 2, 3)], [srgb(backing)] * 4)
+        me = bpy.data.meshes.new('press')
+        me.from_pydata(self.v, [], self.f)
+        me.color_attributes.new('c', 'FLOAT_COLOR', 'POINT').data.foreach_set('color', [q for c in self.c for q in c])
+        me.materials.append(ink)
+        o = bpy.data.objects.new('press', me)
+        studio.collection.objects.link(o)
+        studio.render.resolution_x = studio.render.resolution_y = size
+        with tempfile.TemporaryDirectory() as d:
+            studio.render.filepath = os.path.join(d, 'p.png')
+            bpy.ops.render.render(write_still=True, scene=studio.name)
+            im = bpy.data.images.load(studio.render.filepath)
+            px = np.array(im.pixels[:], dtype=np.float32).reshape(size, size, 4)
+            bpy.data.images.remove(im)
+        bpy.data.objects.remove(o)
+        return px
+
+
+def blend(a, b, t):
+    return [p + (q - p) * t for p, q in zip(srgb(a), srgb(b))]
+
+
+def facing(n, spin):
+    n = n.normalized()
+    return n.to_track_quat('Z', 'Y').to_matrix().to_4x4() @ Matrix.Rotation(spin, 4, 'Z')
+
+
+def flower(press, at, n, r, shade):
+    m = Matrix.Translation(at) @ facing(n, rng.uniform(0, math.tau))
+    heart, rim = blend('#e06a90', '#f08fae', shade), blend('#fbc9d7', '#fffafa', shade)
+    for i in range(5):
+        a = i * math.tau / 5
+        q = m @ Matrix.Rotation(a, 4, 'Z') @ Matrix.Rotation(-rng.uniform(0.12, 0.5), 4, 'Y')
+        # Notched petal: narrow at the heart, broad and cupped towards the rim.
+        rows = [(0.06, 0.05, 0), (0.4, 0.3, -0.03), (0.74, 0.4, 0.02), (0.98, 0.24, 0.09)]
+        pts, cols = [], []
+        for x, w, z in rows:
+            for s in (-1, 0, 1):
+                pts.append(q @ V(((x - (0.1 if s == 0 and x > 0.9 else 0)) * r, s * w * r, (z + abs(s) * 0.09) * r)))
+                cols.append([p + (e - p) * min(1, x * 1.15) ** 0.8 for p, e in zip(heart, rim)])
+        press.add(pts, [(j * 3 + s, j * 3 + 3 + s, j * 3 + 4 + s, j * 3 + 1 + s) for j in range(3) for s in (0, 1)], cols)
+    for i in range(7):
+        # Stamens, each with a grain of pollen.
+        a = i * 0.9 + rng.random()
+        e = m @ V((math.cos(a) * r * 0.32, math.sin(a) * r * 0.32, r * 0.3))
+        s = r * 0.055
+        press.add([e + V((-s, -s, 0)), e + V((s, -s, 0)), e + V((s, s, 0)), e + V((-s, s, 0))], [(0, 1, 2, 3)], [srgb('#ffd35c')] * 4)
+
+
+def leaf(press, at, d, n, r, c):
+    d, s = d.normalized(), d.cross(n).normalized()
+    press.add([at, at + d * r * 0.5 + s * r * 0.2, at + d * r, at + d * r * 0.5 - s * r * 0.2, at + d * r * 0.5 - n * r * 0.06], [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)], [blend(c, '#2c3a18', 0.35)] + [srgb(c)] * 3 + [blend(c, '#2c3a18', 0.25)])
+
+
+def stick(press, a, b, r):
+    d = (b - a).normalized()
+    s, u = d.cross(V((0, 0, 1))).normalized() * r, V((0, 0, r))
+    press.add([a - s, a + u, a + s, b - s * 0.5, b + u * 0.5, b + s * 0.5], [(0, 1, 4, 3), (1, 2, 5, 4)], [srgb('#4c3330'), srgb('#80604f'), srgb('#4c3330')] * 2)
+
+
+def tuft(press, at, d, r, shade, n=54):
+    """Pine needles bursting from the end of a twig."""
+    d = d.normalized()
+    x = d.orthogonal().normalized()
+    y = d.cross(x)
+    for i in range(n):
+        a, w = i * 2.39996, 0.25 + 1.15 * math.sqrt((i + 0.5) / n)
+        e = (d * math.cos(w) + (x * math.cos(a) + y * math.sin(a)) * math.sin(w)).normalized()
+        L = r * rng.uniform(0.75, 1.1)
+        s = e.cross(V((0, 0, 1)) if abs(e.z) < 0.9 else V((1, 0, 0))).normalized() * r * 0.034
+        k = min(1, max(0, shade + rng.uniform(-0.22, 0.22)))
+        press.add([at - s, at + s, at + e * L * 0.7 + s * 0.8, at + e * L, at + e * L * 0.7 - s * 0.8], [(0, 1, 2, 3, 4)], [blend('#1f4a34', '#2f6a42', k)] * 2 + [blend('#3f7d48', '#7db05a', k), blend('#69a052', '#bcd878', k), blend('#3f7d48', '#7db05a', k)])
+    press.add([at + V((math.cos(i * 1.257), math.sin(i * 1.257), 0)) * r * 0.075 + d * r * 0.1 for i in range(5)], [(0, 1, 2, 3, 4)], [srgb('#b98a56')] * 5)
+
+
+def spray(which):
+    """0 is a round cluster seen from above, 1 a twig reaching up from the middle of the lower edge."""
+    p = Press()
+    if which == 0:
+        n = 13 if PINE else 34
+        for i in range(n):
+            q = math.sqrt((i + 0.4) / n)
+            a = i * 2.39996 + rng.uniform(-0.25, 0.25)
+            at = V((math.cos(a), math.sin(a), 0)) * q * (0.29 if PINE else 0.375) + V((0, 0, 0.12 * (1 - q * q)))
+            if PINE:
+                tuft(p, at, V((at.x * 1.6, at.y * 1.6, 0.55)), 0.19, 0.35 + 0.65 * rng.random())
+            else:
+                flower(p, at + V((0, 0, rng.uniform(-0.03, 0.03))), V((at.x * 1.5 + rng.uniform(-0.3, 0.3), at.y * 1.5 + rng.uniform(-0.3, 0.3), 1)), rng.uniform(0.075, 0.105), rng.random())
+        if not PINE:
+            for i in range(7):
+                a = i * 0.9 + rng.uniform(-0.2, 0.2)
+                d = V((math.cos(a), math.sin(a), 0.1))
+                leaf(p, d * 0.33 - V((0, 0, 0.06)), d, V((0, 0, 1)), 0.13, rng.choice(('#8f9a48', '#a8743f', '#9fae55')))
+    else:
+        main = [V((0, -0.5, 0)), V((0.04, -0.25, 0)), V((-0.02, 0, 0)), V((0.03, 0.26, 0))]
+        for a, b in zip(main, main[1:]):
+            stick(p, a, b, 0.013)
+        for y, x, s in ((-0.22, 0.26, -0.02), (-0.16, -0.27, 0.05), (-0.02, 0.3, 0.17), (0.04, -0.27, 0.24), (0.2, 0.17, 0.35), (0.26, -0.11, 0.38), (0.26, 0.03, 0.42), (0.0, 0.0, 0.1), (0.05, 0.1, 0.24), (0.05, -0.1, 0.12)):
+            e = V((x, s, 0.03))
+            stick(p, V((0.01, y, 0)), e, 0.008)
+            if PINE:
+                tuft(p, e * 0.86, V((x, s + 0.18, 0.2)), 0.17, rng.random())
+            else:
+                for _ in range(4):
+                    flower(p, e * 0.92 + V((rng.uniform(-0.09, 0.09), rng.uniform(-0.08, 0.06), rng.uniform(0, 0.05))), V((x * 2 + rng.uniform(-0.6, 0.6), rng.uniform(-0.2, 0.8), 1)), rng.uniform(0.065, 0.09), rng.random())
+                leaf(p, e * 0.8, V((x + rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.3), 0)), V((0, 0, 1)), 0.12, rng.choice(('#8f9a48', '#a8743f')))
+    return p.shoot(SIZE // 2)
+
+
+def dense():
+    """Solid foliage with no gaps, for the hearts of the clumps."""
+    p = Press()
+    for i in range(130 if PINE else 520):
+        at = V((rng.uniform(-0.55, 0.55), rng.uniform(-0.55, 0.55), rng.uniform(-0.12, 0)))
+        if PINE:
+            tuft(p, at, V((rng.uniform(-0.6, 0.6), rng.uniform(-0.6, 0.6), 0.7)), 0.15, rng.random() * 0.6, 40)
+        else:
+            flower(p, at, V((rng.uniform(-0.7, 0.7), rng.uniform(-0.7, 0.7), 1)), rng.uniform(0.06, 0.08), rng.random() * 0.7)
+    return p.shoot(SIZE // 4, '#1f4230' if PINE else '#eba3ba')
+
+
+def bleed(px):
+    """Carries colour out past the edges, so shrunken copies of the picture gain no dark rims."""
+    rgb, a = px[..., :3].copy(), px[..., 3]
+    have = a > 0.35
+    rgb[~have] = 0
+    fill = have.astype(np.float32)
+    for _ in range(40):
+        s, w = np.zeros_like(rgb), np.zeros_like(fill)
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+            s += np.roll(rgb * fill[..., None], (dy, dx), (0, 1))
+            w += np.roll(fill, (dy, dx), (0, 1))
+        new = (fill == 0) & (w > 0)
+        rgb[new] = s[new] / w[new][:, None]
+        fill[new] = 1
+    rgb[fill == 0] = px[..., :3][have].mean(0)
+    # Fully clear pixels would lose their colour when the file is packed, so none is quite clear.
+    return np.dstack([rgb, np.maximum(a, 0.02)])
+
+
+page = np.array(atlas.pixels[:], dtype=np.float32).reshape(SIZE, SIZE, 4)
+page[..., 3] = 1
+H, Q = SIZE // 2, SIZE // 4
+page[H:, H:] = bleed(spray(0))
+page[:H, H:] = bleed(spray(1))
+page[:Q, :Q] = page[:Q, Q:H] = dense()
+page[..., 3][:, :H] = 1
+atlas.pixels.foreach_set(page.ravel())
+atlas.update()
+say('foliage printed')
+
+
+# Canopy ------------------------------------------------------------------------------------------------
+def canopy(o, clumps, share, size, hearts):
+    """Adds the clumps to a trunk. Cards borrow the roundness of their clump, so light falls softly across it."""
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    uv = bm.loops.layers.uv.active
+    normals = {}
+    for (c, s, n) in clumps:
+        c, s = V(c), V(s)
+        core = bmesh.new()
+        bmesh.ops.create_icosphere(core, subdivisions=hearts, radius=1)
+        base = {}
+        for v in core.verts:
+            d = v.co.normalized()
+            lump = 0.8 + 0.22 * noise.noise(d * 1.7 + c)
+            q = bm.verts.new(c + V((d.x * s.x, d.y * s.y, d.z * s.z)) * lump * (0.78 if hearts == 1 else 1.0))
+            normals[q] = d
+            base[v] = q
+        for f in core.faces:
+            g = bm.faces.new([base[v] for v in f.verts])
+            # Seen along whichever axis the face looks down, so the print is never smeared.
+            ax = max(range(3), key=lambda i: abs(f.normal[i]))
+            for l, v in zip(g.loops, f.verts):
+                l[uv].uv = [0.125 + 0.115 * v.co.normalized()[i] for i in range(3) if i != ax]
+        core.free()
+        n = max(4, round(n * share))
+        for i in range(n):
+            z = 1 - 2 * (i + 0.5) / n
+            # Most sit on top, but some hang below for whoever looks up.
+            z = 0.1 + z * 0.9 if PINE else z
+            a = i * 2.39996 + c.x * 3
+            r = math.sqrt(max(0, 1 - z * z))
+            d = V((math.cos(a) * r, math.sin(a) * r, z)).normalized()
+            at = c + V((d.x * s.x, d.y * s.y, d.z * s.z)) * rng.uniform(0.84, 1.0)
+            k = size * rng.uniform(0.85, 1.25)
+            # Round the rim twigs reach outward; elsewhere clusters lie on the surface, loosely tilted.
+            rim = abs(z) < (0.5 if PINE else 0.45) and i % 2 == 0
+            if rim:
+                w = V((d.x, d.y, 0.25 + rng.uniform(-0.2, 0.35))).normalized()
+                u = w.cross(V((rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), 1))).normalized()
+                at = at - w * k * 0.25
+            else:
+                lean = (d if not PINE else V((d.x * 0.6, d.y * 0.6, max(d.z, 0.55) if d.z > -0.3 else d.z))) + V([rng.uniform(-0.35, 0.35) for _ in range(3)])
+                u = lean.cross(V((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1)))).normalized()
+                w = lean.normalized().cross(u).normalized()
+            vs = []
+            for e, f in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                q = bm.verts.new(at + (u * e + w * f) * k)
+                normals[q] = (d + (u * e + w * f) * 0.25).normalized()
+                vs.append(q)
+            face = bm.faces.new(vs)
+            flip = rng.random() < 0.5
+            for l, (e, f) in zip(face.loops, ((0, 0), (1, 0), (1, 1), (0, 1))):
+                e = 1 - e if flip else e
+                l[uv].uv = (0.502 + 0.496 * e, (0.002 if rim else 0.502) + 0.496 * f)
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    bm.verts.index_update()
+    own = {v.index: n for v, n in normals.items()}
+    bm.to_mesh(o.data)
+    bm.free()
+    me = o.data
+    me.polygons.foreach_set('use_smooth', [True] * len(me.polygons))
+    now = [n.vector.copy() for n in me.corner_normals]
+    me.normals_split_custom_set([own.get(l.vertex_index, now[i]) for i, l in enumerate(me.loops)])
+    me.materials.clear()
+    me.materials.append(leafy)
+    return len(me.polygons)
+
+
+leafy = final_material(KIND, atlas)
+near = canopy(trunk, CLUMPS, 1, CARD * 0.62, 1)
+# Afar, one plump heart and a few large cards for each of the main clumps.
+big = [CLUMPS[i] for i in ((0, 1, 2, 5, 6) if PINE else (0, 1, 2, 3, 4))]
+far = canopy(twig, [(c, tuple(q * 1.12 for q in s), n) for c, s, n in big], 0.14, CARD * 1.15, 0)
+trunk.name, twig.name = KIND, KIND + '_far'
+pick(trunk, twig)
+atlas.pack()
+bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB', use_selection=True, export_image_format='WEBP', export_image_quality=82, export_animations=False)
+zs = [v.co.z for v in trunk.data.vertices]
+say(f'saved: {near} triangles near, {far} afar, bottom {min(zs):.2f}, top {max(zs):.2f}')

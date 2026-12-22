@@ -274,7 +274,9 @@ const JOURNEYS = {
       // How far each house's footing is sunk at its corners, and whether a lighter shape stands in from afar.
       const sunk = homes.flatMap((q) => [-4.5, 4.5].flatMap((x) => [-3.5, 3.5].map((z) => w.hf.at(q.position.x + Math.cos(q.rotation.y) * x + Math.sin(q.rotation.y) * z, q.position.z - Math.sin(q.rotation.y) * x + Math.cos(q.rotation.y) * z) - q.position.y)));
       const light = homes.every((q) => { const s = w.marks.find((m) => m.mesh === q).shapes; return s && s[1].index.count < s[0].index.count * 0.4; });
-      return { homes: homes.length, sunk: [Math.min(...sunk), Math.max(...sunk)].map((v) => +v.toFixed(2)), light, blade, tea: of('teaset').length, gate, n: m.length, low: m.every((q) => { const h = w.hf.at(q.position.x, q.position.z); return h > 0 && (q.position.y > 200 || Math.abs(q.position.y + 0.36 - h) < 0.3); }), tris: m.length ? m[0].geometry.index.count / 3 : 0, solid: w.solids.length };
+      const F = w.flora, size = (m) => m.geometry.index ? m.geometry.index.count / 3 : 0;
+      const trees = [0, 3].map((k) => [F.near[k], F.far[k]].map((m) => (m.material.map ? size(m) : 0)));
+      return { trees, homes: homes.length, sunk: [Math.min(...sunk), Math.max(...sunk)].map((v) => +v.toFixed(2)), light, blade, tea: of('teaset').length, gate, n: m.length, low: m.every((q) => { const h = w.hf.at(q.position.x, q.position.z); return h > 0 && (q.position.y > 200 || Math.abs(q.position.y + 0.36 - h) < 0.3); }), tris: m.length ? m[0].geometry.index.count / 3 : 0, solid: w.solids.length };
     });
     const real = await stones();
     ok('nine sculpted waystones on the ground', real.n === 9 && real.low && real.tris < 15000, JSON.stringify(real));
@@ -287,13 +289,28 @@ const JOURNEYS = {
     });
     ok('the sculpted sword carries its rider', real.blade && ride.fly === 'fly' && ride.seen && ride.tail < -1.2 && ride.tip > 1.2 && ride.trim === 1, JSON.stringify(ride));
     ok('two tea corners set out', real.tea === 2);
+    ok('sculpted pines and blossoms, light from afar', real.trees.every(([a, b]) => a > 800 && a < 2000 && b > 50 && b < 300), JSON.stringify(real.trees));
+    // Lowering the resolution to keep pace must not leave that frame blank.
+    const shown = await run(() => {
+      const g = game, raf = window.requestAnimationFrame, gl = g.renderer.getContext(), px = new Uint8Array(4);
+      window.requestAnimationFrame = () => 0;
+      const q = g.state.s.opts.quality;
+      Object.assign(g, { frameMs: 60, judge: 0, scale: 1 });
+      g.state.s.opts.quality = -1;
+      g.frame(g.last + 60);
+      gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      g.state.s.opts.quality = q;
+      window.requestAnimationFrame = raf;
+      return { scale: g.scale, px: [...px] };
+    });
+    ok('no blank frame when the resolution drops', shown.scale < 1 && shown.px[0] + shown.px[1] + shown.px[2] > 0, JSON.stringify(shown));
     ok('seven sculpted houses on the ground', real.homes === 7 && real.light && real.sunk[0] > -0.9 && real.sunk[1] < 0.45, JSON.stringify([real.homes, real.light, real.sunk]));
     ok('the sculpted sect gate has all four posts in the ground', real.gate.length === 1 && real.gate[0].every((h) => h > 0.1 && h < 0.7), JSON.stringify(real.gate));
     await t.ctx.route('**/*.glb', (r) => r.fulfill({ body: 'damaged' }));
     await t.page.reload();
     await t.page.waitForSelector('.title', { timeout: 60000 });
     const spare = await stones();
-    ok('a damaged model file still opens the game', spare.n === 0 && !spare.blade && spare.tea === 0 && spare.gate.length === 0 && spare.homes === 0 && spare.solid === real.solid - 8, JSON.stringify(spare));
+    ok('a damaged model file still opens the game', spare.n === 0 && !spare.blade && spare.tea === 0 && spare.gate.length === 0 && spare.homes === 0 && spare.trees.flat().every((v) => v === 0) && spare.solid === real.solid - 8, JSON.stringify(spare));
     return t;
   },
 

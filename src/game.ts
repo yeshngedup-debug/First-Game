@@ -348,9 +348,10 @@ export class Game {
     requestAnimationFrame((t) => this.frame(t));
     const ms = this.last ? now - this.last : 16;
     this.last = now;
+    // Changing the resolution wipes the screen, so it has to come before drawing or the frame would show blank.
+    this.pace(ms, Math.min(0.1, ms / 1000));
     this.step(Math.min(0.05, ms / 1000));
     this.renderer.render(this.scene, this.cam.cam);
-    this.pace(ms, Math.min(0.1, ms / 1000));
   }
   /** One simulation step. Public so the playtest can fast-forward. */
   step(raw: number) {

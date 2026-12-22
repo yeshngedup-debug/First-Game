@@ -150,7 +150,7 @@ export class Enemy {
     const w = g.world;
     let vx = 0;
     let vz = 0;
-    const anim = { speed: 0, state: 'move' as 'move' | 'windup' | 'strike' | 'hurt' | 'dead', t: 0 };
+    const anim = { speed: 0, state: 'move' as 'move' | 'windup' | 'strike' | 'hurt' | 'dead', t: 0, ground: this.under };
     this.stagger = Math.max(0, this.stagger - dt * 0.16);
     if (this.st === 'dead') {
       anim.state = 'dead';
@@ -292,6 +292,8 @@ export class Enemy {
     q.rotation.y = this.yaw;
     this.model.animate(dt, anim);
   }
+
+  private under = (x: number, z: number) => this.g.world.ground(x, z, this.pos.y + 1.5);
 
   private get windT() {
     return this.def.windup * (this.enraged ? 0.72 : 1) * (this.boss ? 1.1 : 1);

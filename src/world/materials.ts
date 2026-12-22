@@ -384,8 +384,22 @@ export function treeMat(map: THREE.Texture | null, { shade, limber = 0.012, bare
 }
 
 /** Per-creature instance: same program, its own hit flash and dissolve. */
-export function creatureMat() {
+export function creatureMat(map?: THREE.Texture, tint = '#fff') {
   const fx = still();
+  if (map) {
+    // Painted creatures: paint much greener than it is red glows, and so do amber eyes.
+    const mat = new THREE.MeshLambertMaterial({ map, color: tint });
+    patch(
+      mat,
+      'creature-map',
+      (s) => {
+        uberEdit(true)(s);
+        s.fragmentShader = inject(s.fragmentShader, 'emissivemap_fragment', 'totalEmissiveRadiance += diffuseColor.rgb / diffuse * max(smoothstep(0.1, 0.3, (diffuseColor.g - diffuseColor.r) / diffuse.g), smoothstep(0.45, 0.7, (diffuseColor.r - diffuseColor.b) / diffuse.r) * 0.6) * (0.75 + 0.3 * sin(uTime * 2.4));');
+      },
+      { ...fx },
+    );
+    return { mat, fx };
+  }
   const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'creature', uberEdit(true), { ...fx });
   return { mat, fx };
 }

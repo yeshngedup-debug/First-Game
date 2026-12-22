@@ -5,8 +5,10 @@ import { Flora, TREES, type TreeKind, type TreeModels } from './flora';
 import { Heightfield } from './heightfield';
 import { GATE, HEART, ISLES, LAKE, PLOTS, RIFT, SECT, SHRINES, VILLAGE, ZONES } from './layout';
 import { blob, boulder, crystal, Builder, leafMat, propMat, qiMat, U, uploadWorld } from './materials';
+import { useWolf } from '../entities/beasts';
 import { SWORDS } from '../entities/humanoid';
-import { loadModel, type Model } from './models';
+import { PROWL_BONES } from '../entities/prowl';
+import { loadCreature, loadModel, type Model } from './models';
 import { banner, barrel, basket, bench, clothRack, crate, crystals, ding, dummy, handcart, herb, jar, lion, obelisk, potPlant, sacks, stoneLantern, weaponRack, woodpile } from './props';
 import { Sky } from './sky';
 import { makeCloudSea, makeLake, Terrain } from './terrain';
@@ -70,10 +72,12 @@ export class World {
       }
       SWORDS[k] = m;
     });
+    const wolf = loadCreature(MODELS['../assets/wolf.glb'], PROWL_BONES).then(useWolf);
     const homes = Promise.all((Object.keys(HOUSES) as HouseKind[]).map(async (k) => [k, await loadModel(MODELS[`../assets/${k}.glb`])] as const));
     const trees = Promise.all((Object.keys(TREES) as TreeKind[]).map(async (k) => [k, await loadModel(MODELS[`../assets/${k}.glb`])] as const));
     await this.hf.generate((p) => progress(p * 0.78, 'Raising the mountains'));
     uploadWorld(this.hf);
+    await wolf;
     progress(0.8, 'Gathering the clouds');
     await new Promise((r) => setTimeout(r, 0));
     this.sky = new Sky();

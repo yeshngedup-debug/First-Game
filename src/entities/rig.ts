@@ -19,7 +19,7 @@ export class Rig {
   slideT = 0;
   private slide = 0;
 
-  constructor(geo: THREE.BufferGeometry, defs: BoneDef[], opts: { outline?: number; size?: number } = {}) {
+  constructor(geo: THREE.BufferGeometry, defs: BoneDef[], opts: { outline?: number; size?: number; map?: THREE.Texture; tint?: string } = {}) {
     const list: THREE.Bone[] = [];
     for (const [name, parent, x, y, z] of defs) {
       const b = new THREE.Bone();
@@ -36,7 +36,7 @@ export class Rig {
     this.cur = new Float32Array(defs.length * 3);
     this.tgt = new Float32Array(defs.length * 3);
     this.group.updateMatrixWorld(true);
-    const { mat, fx } = creatureMat();
+    const { mat, fx } = creatureMat(opts.map, opts.tint);
     this.fx = fx;
     const skel = new THREE.Skeleton(list);
     this.mesh = new THREE.SkinnedMesh(geo, mat);

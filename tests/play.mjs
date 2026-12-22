@@ -289,6 +289,79 @@ const JOURNEYS = {
     });
     ok('the sculpted sword carries its rider', real.blade && ride.fly === 'fly' && ride.seen && ride.tail < -1.2 && ride.tip > 1.2 && ride.trim === 1, JSON.stringify(ride));
     ok('two tea corners set out', real.tea === 2);
+    // The sculpted wolf: every point held by bones, paws on the ground, a jaw that opens and a mane on the leader.
+    const wolves = () => run(() => {
+      const g = game, V = g.player.pos.constructor;
+      const [e, b] = [false, true].map((boss) => g.enemies.spawn('wolf', 0, 15, 290, boss));
+      const m = e.model.rig.mesh, q = m.geometry, W = q.attributes.skinWeight, tris = (o) => o.geometry.index.count / 3;
+      const line = e.model.rig.group.children.find((o) => o.isSkinnedMesh && o !== m);
+      const box = (state, t) => {
+        e.model.rig.reset(); e.model.rig.group.position.set(0, 0, 0); e.model.rig.group.rotation.y = 0; e.model.rig.group.scale.setScalar(1);
+        for (let i = 0; i < 40; i++) e.model.animate(1 / 60, { speed: 0, state, t });
+        e.model.rig.group.updateMatrixWorld(true);
+        const p = new V(), lo = new V(9, 9, 9), hi = new V(-9, -9, -9);
+        for (let i = 0; i < q.attributes.position.count; i++) { m.getVertexPosition(i, p); lo.min(p); hi.max(p); }
+        return [lo.y, hi.y, lo.z, hi.z].map((v) => +v.toFixed(2));
+      };
+      let loose = 0;
+      for (let i = 0; i < (W?.count ?? 0); i++) if (Math.abs(W.getX(i) + W.getY(i) + W.getZ(i) + W.getW(i) - 1) > 0.02) loose++;
+      // Nothing near the ground may hang on the body, or the paws would stretch as it runs.
+      const J = q.attributes.skinIndex, P = q.attributes.position, trunk = new Set(m.skeleton.bones.flatMap((b, i) => (/^(root|chest|neck|head)$/.test(b.name) ? [i] : [])));
+      let torn = 0;
+      for (let i = 0; i < (e.model.prowl ? P.count : 0); i++) if (P.getY(i) < 0.2) { let k = 0; for (const c of ['X', 'Y', 'Z', 'W']) if (trunk.has(J['get' + c](i))) k += W['get' + c](i); if (k > 0.05) torn++; }
+      const out = { torn, painted: !!m.material.map, tris: tris(m), line: tris(line), boss: tris(b.model.rig.mesh), loose, stand: box('move', 0), jaw: +(box('windup', 1), e.model.rig.bones.jaw.rotation.x).toFixed(2) };
+      e.dead = b.dead = true; e.st = b.st = 'dead'; e.t = b.t = 9; g.step(1 / 30);
+      return out;
+    });
+    const wolf = await wolves();
+    ok('the sculpted wolf stands and moves on its bones', wolf.painted && wolf.tris > 3000 && wolf.tris < 8000 && wolf.line === wolf.tris && wolf.boss > wolf.tris && !wolf.loose && !wolf.torn && Math.abs(wolf.stand[0]) < 0.08 && wolf.stand[1] > 1 && wolf.stand[1] < 1.6 && wolf.stand[3] > 0.9 && wolf.jaw > 0.25, JSON.stringify(wolf));
+    // A paw on the ground stays where it was put while the body passes over it, whatever the pace.
+    const paws = await run(() => {
+      const g = game, V = g.player.pos.constructor, e = g.enemies.spawn('wolf', 0, 15, 290), G = e.model.rig.group, m = e.model;
+      const slip = (v) => {
+        m.rig.reset(); G.position.set(0, 0, 0); G.rotation.y = 0; G.scale.setScalar(1);
+        const was = {}, slips = []; let low = 9, high = 0;
+        for (let i = 0; i < 160; i++) {
+          G.position.z += v / 60; m.animate(1 / 60, { speed: v, state: 'move', t: 0 }); G.updateMatrixWorld(true);
+          for (const l of m.prowl.legs) {
+            const p = m.rig.bones['p' + l.n].localToWorld(new V(0, -l.heel[0], -l.heel[1])), q = was[l.n];
+            if (i > 40) { low = Math.min(low, p.y); high = Math.max(high, p.y); if (q && p.y < 0.012 && q.y < 0.012) slips.push(Math.hypot(p.x - q.x, p.z - q.z) * 60); }
+            was[l.n] = p;
+          }
+        }
+        slips.sort((a, b) => a - b);
+        return [slips.length, +(slips[slips.length >> 1] / v).toFixed(2), +low.toFixed(3), +high.toFixed(2)];
+      };
+      const gaits = [1.4, 3.2, 7.2].map(slip);
+      // On the level and on hills: how much of the time no paw touches, how high the lowest one gets, and how deep any sinks.
+      const tread = (v, up, side) => {
+        const h = (x, z) => up * z + side * x;
+        m.rig.reset(); G.position.set(0, 0, 0); G.rotation.y = 0;
+        let air = 0, high = 0, sunk = 0, n = 0;
+        for (let i = 0; i < 260; i++) {
+          G.position.z += v / 60; G.position.y = h(0, G.position.z); m.animate(1 / 60, { speed: v, state: 'move', t: 0, ground: h }); G.updateMatrixWorld(true);
+          if (i < 60) continue;
+          const off = m.prowl.legs.map((l) => { const p = m.rig.bones['p' + l.n].localToWorld(new V(0, -l.heel[0], -l.heel[1])); return p.y - h(p.x, p.z); }), low = Math.min(...off);
+          n++; if (low > 0.015) air++; high = Math.max(high, low); sunk = Math.min(sunk, low);
+        }
+        return [+(air / n).toFixed(2), +high.toFixed(3), +sunk.toFixed(3)];
+      };
+      const hills = [[0, 0], [0.32, 0], [-0.32, 0], [0, 0.32]].map(([a, b]) => [0, 1.4, 3.2, 7.2].map((v) => tread(v, a, b)));
+      // And in a real chase the ground it is told of is the ground of the world.
+      const near = (() => { e.pos.set(15, g.world.hf.at(15, 290), 290); g.player.teleport(24, 296); let far = 0, k = 0; for (let i = 0; i < 80; i++) { g.player.iframe = 9; e.update(1 / 60); G.updateMatrixWorld(true); if (i < 20) continue; const s = G.scale.x; const low = Math.min(...m.prowl.legs.map((l) => { const p = m.rig.bones['p' + l.n].localToWorld(new V(0, -l.heel[0], -l.heel[1])); return p.y - g.world.hf.at(p.x, p.z); })) / s; k = Math.max(k, -low); far = Math.max(far, low); } G.scale.setScalar(1); return [+far.toFixed(3), +k.toFixed(3)]; })();
+      m.rig.reset(); G.position.set(0, 0, 0); for (let i = 0; i < 60; i++) m.animate(1 / 60, { speed: 0, state: 'move', t: 0 }); G.updateMatrixWorld(true);
+      // One that fell must be on its feet again as soon as it is used for another.
+      const tall = () => m.rig.bones.head.getWorldPosition(new V()).y;
+      const up = tall();
+      for (let i = 0; i < 90; i++) m.animate(1 / 60, { speed: 0, state: 'dead', t: 1 });
+      G.updateMatrixWorld(true); const down = tall();
+      m.rig.reset(); m.animate(1 / 60, { speed: 0, state: 'move', t: 0 }); G.updateMatrixWorld(true); const again = tall();
+      e.dead = true; e.st = 'dead'; e.t = 9; g.step(1 / 30);
+      return { gaits, hills, near, fall: [up, down, again].map((v) => +v.toFixed(2)) };
+    });
+    ok('paws stay planted at a walk, a trot and a gallop', paws.gaits.every(([n, s, lo, hi]) => n > 40 && s < 0.12 && lo > -0.03 && hi > 0.05), JSON.stringify(paws.gaits));
+    ok('a wolf treads on the ground, on the level and on hills', paws.hills.every((r) => r.every(([air, high, sunk], i) => air <= [0, 0.02, 0.05, 0.3][i] && high < [0.015, 0.02, 0.03, 0.13][i] && sunk > -0.03)) && paws.near[0] < 0.14 && paws.near[1] < 0.05, JSON.stringify([paws.hills, paws.near]));
+    ok('a fallen wolf lies down, and the next one stands', paws.fall[0] > 0.7 && paws.fall[1] < 0.45 && paws.fall[2] > 0.7, JSON.stringify(paws.fall));
     ok('five sculpted trees, light from afar', real.trees.every(([a, b]) => a > 500 && a < 2000 && b > 50 && b < 300), JSON.stringify(real.trees));
     // Lowering the resolution to keep pace must not leave that frame blank.
     const shown = await run(() => {
@@ -310,6 +383,8 @@ const JOURNEYS = {
     await t.page.reload();
     await t.page.waitForSelector('.title', { timeout: 60000 });
     const spare = await stones();
+    const plain = await wolves();
+    ok('the built-in wolf steps in for a damaged one', !plain.painted && plain.tris > 1000 && plain.jaw > 0.25, JSON.stringify(plain));
     ok('a damaged model file still opens the game', spare.n === 0 && !spare.blade && spare.tea === 0 && spare.gate.length === 0 && spare.homes === 0 && spare.trees.flat().every((v) => v === 0) && spare.solid === real.solid - 8, JSON.stringify(spare));
     return t;
   },

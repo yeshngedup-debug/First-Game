@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { clamp, lerp, smooth } from '../core/math';
 import type { Body } from '../data/content';
 import { blob, Builder, type PartOpts } from '../world/materials';
+import type { Creature } from '../world/models';
+import { Prowl } from './prowl';
 import { Rig, type BoneDef } from './rig';
 
 export interface BeastAnim {
@@ -10,6 +12,8 @@ export interface BeastAnim {
   /** 0..1 progress through windup or strike. */
   t: number;
   air?: boolean;
+  /** Height of the ground at a place in the world, for a beast that sets its paws on it. */
+  ground?: (x: number, z: number) => number;
 }
 type Kind = 'quad' | 'bird' | 'biped';
 interface Model {
@@ -17,6 +21,9 @@ interface Model {
   bones: BoneDef[];
   kind: Kind;
   size: number;
+  /** Sculpted beasts are painted. */
+  map?: THREE.Texture;
+  tint?: string;
 }
 
 const idx = (b: BoneDef[]) => Object.fromEntries(b.map((q, i) => [q[0], i])) as Record<string, number>;
@@ -551,6 +558,13 @@ function biped(kind: 'ape' | 'imp' | 'brute' | 'lord'): Model {
   return { geo: b.build(), bones, kind: 'biped', size: S * 1.6 };
 }
 const cache = new Map<string, Model>();
+/** Uses a sculpted wolf from now on, in place of the one built here. */
+export function useWolf(c: Creature | null) {
+  if (!c) return;
+  const size = 1.43;
+  cache.set('wolf', { geo: c.geo, bones: c.bones, map: c.map, kind: 'quad', size });
+  cache.set('wolf*', { geo: c.alpha, bones: c.bones, map: c.map, tint: '#a9b2c4', kind: 'quad', size });
+}
 function model(body: Body, boss: boolean): Model {
   const key = body + (boss ? '*' : '');
   let m = cache.get(key);
@@ -567,15 +581,22 @@ export class BeastModel {
   private ph = Math.random() * 6;
   private t = Math.random() * 9;
   private tails: number;
+  private prowl?: Prowl;
   constructor(public body: Body, boss = false) {
     const m = model(body, boss);
     this.kind = m.kind;
     this.tails = m.bones.filter((b) => b[0][0] === 't' && /\d/.test(b[0])).length;
-    this.rig = new Rig(m.geo, m.bones, { outline: 0.01, size: m.size });
+    this.rig = new Rig(m.geo, m.bones, { outline: m.map ? 0.006 : 0.01, size: m.size, map: m.map, tint: m.tint });
+    if (m.map) this.prowl = new Prowl(this.rig, m.bones);
   }
 
   animate(dt: number, a: BeastAnim) {
     const r = this.rig;
+    if (this.prowl) {
+      this.prowl.animate(dt, a);
+      r.fx.uFlash.value = Math.max(0, r.fx.uFlash.value - dt * 6);
+      return;
+    }
     this.t += dt;
     const t = this.t;
     r.clear();

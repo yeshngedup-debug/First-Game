@@ -342,9 +342,10 @@ export const leafMat = patch(
 
 /**
  * A sculpted tree: painted bark, and foliage printed on cards round dark hearts. `shade` tints the undersides.
+ * `limber` is how far the top of the trunk itself bends, and `bare` how much snow is missing from the lower side of a bough.
  * The left half of the picture above its lowest quarter is bark, everything else foliage: see art/tree.py.
  */
-export function treeMat(map: THREE.Texture | null, shade: THREE.ColorRepresentation) {
+export function treeMat(map: THREE.Texture | null, { shade, limber = 0.012, bare = 0 }: { shade: string; limber?: number; bare?: number }) {
   const mat = new THREE.MeshLambertMaterial({ map, alphaTest: 0.42, side: THREE.DoubleSide });
   // Card edges are smoothed along with the edges of solid shapes.
   mat.alphaToCoverage = true;
@@ -352,7 +353,7 @@ export function treeMat(map: THREE.Texture | null, shade: THREE.ColorRepresentat
     mat,
     'tree',
     (s) => {
-      s.vertexShader = inject(s.vertexShader, 'common', 'uniform float uTime; varying vec3 vKW, vKN; varying float vLeaf, vUp;');
+      s.vertexShader = inject(s.vertexShader, 'common', 'uniform float uTime, uLimber; varying vec3 vKW, vKN; varying float vLeaf, vUp;');
       s.vertexShader = inject(
         s.vertexShader,
         'begin_vertex',
@@ -364,12 +365,12 @@ export function treeMat(map: THREE.Texture | null, shade: THREE.ColorRepresentat
         vLeaf = uv.x < 0.5 && uv.y < 0.75 ? 0.0 : 1.0;
         vUp = normal.y;
         float ph = dot(kM[3].xz, vec2(0.21, 0.17)) + uTime * 1.25;
-        float sw = (0.012 + 0.085 * vLeaf) * smoothstep(1.0, 7.0, position.y) * (0.6 + 0.4 * sin(uTime * 0.37 + kM[3].x * 0.02));
+        float sw = (uLimber + (0.097 - min(uLimber, 0.06)) * vLeaf) * smoothstep(1.0, 7.0, position.y) * (0.6 + 0.4 * sin(uTime * 0.37 + kM[3].x * 0.02));
         transformed.x += (sin(ph) + sin(ph * 2.3 + position.y) * 0.35) * sw;
         transformed.z += cos(ph * 0.8 + position.y * 0.4) * sw * 0.6;`,
       );
-      s.fragmentShader = inject(s.fragmentShader, 'common', 'uniform vec3 uShade; uniform float uNight; varying vec3 vKW, vKN; varying float vLeaf, vUp;' + GLSL_LAMP);
-      s.fragmentShader = inject(s.fragmentShader, 'color_fragment', 'diffuseColor.rgb *= mix(vec3(1.0), mix(uShade, vec3(1.08), smoothstep(-0.55, 0.85, vUp)), vLeaf);');
+      s.fragmentShader = inject(s.fragmentShader, 'common', 'uniform vec3 uShade; uniform float uNight, uBare; varying vec3 vKW, vKN; varying float vLeaf, vUp;' + GLSL_LAMP);
+      s.fragmentShader = inject(s.fragmentShader, 'color_fragment', 'diffuseColor.rgb *= mix(vec3(1.0), mix(uShade, vec3(1.08), smoothstep(-0.55, 0.85, vUp)), vLeaf); if (!gl_FrontFacing) diffuseColor.rgb = mix(diffuseColor.rgb, min(diffuseColor.rgb, vec3(0.1, 0.17, 0.15)), uBare * vLeaf);');
       // A card carries the roundness of its clump, so its back lights like its front.
       s.fragmentShader = inject(s.fragmentShader, 'normal_fragment_begin', 'normal = normalize(vNormal);');
       s.fragmentShader = inject(s.fragmentShader, 'emissivemap_fragment', 'totalEmissiveRadiance += diffuseColor.rgb * 0.1 * vLeaf * (1.0 - uNight); if (uNight > 0.02) totalEmissiveRadiance += diffuseColor.rgb * lampLight(vKW, normalize(vKN)) * uNight;');
@@ -378,7 +379,7 @@ export function treeMat(map: THREE.Texture | null, shade: THREE.ColorRepresentat
         C.lights_lambert_pars_fragment.replace('saturate( dot( geometryNormal, directLight.direction ) )', '(vLeaf > 0.5 ? 0.2 + 0.8 * smoothstep(-0.75, 0.8, dot( geometryNormal, directLight.direction )) : saturate( dot( geometryNormal, directLight.direction ) ))'),
       );
     },
-    { uShade: { value: new THREE.Color(shade) } },
+    { uShade: { value: new THREE.Color(shade) }, uLimber: { value: limber }, uBare: { value: bare } },
   );
 }
 

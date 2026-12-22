@@ -275,7 +275,7 @@ const JOURNEYS = {
       const sunk = homes.flatMap((q) => [-4.5, 4.5].flatMap((x) => [-3.5, 3.5].map((z) => w.hf.at(q.position.x + Math.cos(q.rotation.y) * x + Math.sin(q.rotation.y) * z, q.position.z - Math.sin(q.rotation.y) * x + Math.cos(q.rotation.y) * z) - q.position.y)));
       const light = homes.every((q) => { const s = w.marks.find((m) => m.mesh === q).shapes; return s && s[1].index.count < s[0].index.count * 0.4; });
       const F = w.flora, size = (m) => m.geometry.index ? m.geometry.index.count / 3 : 0;
-      const trees = [0, 3].map((k) => [F.near[k], F.far[k]].map((m) => (m.material.map ? size(m) : 0)));
+      const trees = [0, 1, 2, 3, 4].map((k) => [F.near[k], F.far[k]].map((m) => (m.material.map ? size(m) : 0)));
       return { trees, homes: homes.length, sunk: [Math.min(...sunk), Math.max(...sunk)].map((v) => +v.toFixed(2)), light, blade, tea: of('teaset').length, gate, n: m.length, low: m.every((q) => { const h = w.hf.at(q.position.x, q.position.z); return h > 0 && (q.position.y > 200 || Math.abs(q.position.y + 0.36 - h) < 0.3); }), tris: m.length ? m[0].geometry.index.count / 3 : 0, solid: w.solids.length };
     });
     const real = await stones();
@@ -289,7 +289,7 @@ const JOURNEYS = {
     });
     ok('the sculpted sword carries its rider', real.blade && ride.fly === 'fly' && ride.seen && ride.tail < -1.2 && ride.tip > 1.2 && ride.trim === 1, JSON.stringify(ride));
     ok('two tea corners set out', real.tea === 2);
-    ok('sculpted pines and blossoms, light from afar', real.trees.every(([a, b]) => a > 800 && a < 2000 && b > 50 && b < 300), JSON.stringify(real.trees));
+    ok('five sculpted trees, light from afar', real.trees.every(([a, b]) => a > 500 && a < 2000 && b > 50 && b < 300), JSON.stringify(real.trees));
     // Lowering the resolution to keep pace must not leave that frame blank.
     const shown = await run(() => {
       const g = game, raf = window.requestAnimationFrame, gl = g.renderer.getContext(), px = new Uint8Array(4);

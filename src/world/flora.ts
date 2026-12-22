@@ -5,9 +5,15 @@ import { HALF, LAKE, PADS, RIFT, SECT, SHRINES, SIZE, VILLAGE } from './layout';
 import { blob, boulder, Builder, GLSL_LAMP, GLSL_PAVE, GLSL_TERRAIN, inject, leafMat, patch, propMat, treeMat, U } from './materials';
 import type { Model } from './models';
 
-/** Trees sculpted in Blender, with the tint of their undersides. A missing one is drawn by the game's own code instead. */
-export const TREES = { blossom: '#d99ab4', pine: '#7c9a92' } as const;
-export type TreeKind = keyof typeof TREES;
+/** Trees sculpted in Blender, with how each takes the light and the wind: see `treeMat`. A missing one is drawn by the game's own code instead. */
+export type TreeKind = 'pine' | 'bamboo' | 'maple' | 'blossom' | 'snowpine';
+export const TREES: Record<TreeKind, { shade: string; limber?: number; bare?: number }> = {
+  blossom: { shade: '#d99ab4' },
+  pine: { shade: '#7c9a92' },
+  maple: { shade: '#b8747c' },
+  bamboo: { shade: '#83a27c', limber: 0.15 },
+  snowpine: { shade: '#8fa9bd', bare: 0.9 },
+};
 export type TreeModels = Partial<Record<TreeKind, Model | null>>;
 
 type Kind = 'pine' | 'bamboo' | 'maple' | 'blossom' | 'snowpine' | 'dead' | 'rock';

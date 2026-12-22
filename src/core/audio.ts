@@ -77,6 +77,10 @@ export class Audio {
     this.music.gain.value = this.vMusic * 0.5;
     this.sfx.gain.value = this.vSound * 0.75;
   }
+  /** The browser has not allowed sound yet. */
+  get quiet() {
+    return this.ctx?.state !== 'running';
+  }
   suspend() {
     void this.ctx?.suspend();
   }
@@ -165,6 +169,8 @@ export class Audio {
       this.next = c.currentTime + 0.1;
       return;
     }
+    // After a stall, carry on from now instead of playing every missed note at once.
+    if (this.next < c.currentTime) this.next = c.currentTime + 0.05;
     while (this.next < c.currentTime + 0.25) {
       const m = this.mood;
       const beat = m === 'battle' ? 0.21 : m === 'doom' ? 0.235 : m === 'sit' ? 0.62 : 0.4;

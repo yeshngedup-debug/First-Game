@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { HALF, LAKE, SIZE } from './layout';
 import type { Heightfield } from './heightfield';
-import { GLSL_FOG, GLSL_TERRAIN, inject, patch, U } from './materials';
+import { GLSL_FOG, GLSL_LAMP, GLSL_PAVE, GLSL_TERRAIN, inject, patch, U } from './materials';
 
 const CHUNK = 64;
 const COUNT = SIZE / CHUNK;
@@ -71,7 +71,7 @@ export class Terrain {
         transformed.y = terrainH(wxz) + position.y * 9.0;
         vW = vec3(wxz.x, transformed.y, wxz.y);`,
       );
-      s.fragmentShader = inject(s.fragmentShader, 'common', 'uniform sampler2D uGround, uGData, uDetail; uniform float uTime, uDoom; varying vec3 vW; float gRock; vec4 gInfo;');
+      s.fragmentShader = inject(s.fragmentShader, 'common', 'uniform sampler2D uGround, uGData, uDetail; uniform float uTime, uDoom, uNight; varying vec3 vW; float gRock, gPlate; vec4 gInfo;' + GLSL_LAMP + GLSL_PAVE);
       s.fragmentShader = inject(
         s.fragmentShader,
         'color_fragment',
@@ -84,7 +84,47 @@ export class Terrain {
         float dNear = 1.0 - smoothstep(20.0, 160.0, length(vW - cameraPosition));
         float d1 = texture2D(uDetail, vW.xz * 0.13).r;
         float d2 = texture2D(uDetail, vW.xz * 0.016).g;
-        vec3 soil = gnd.rgb * mix(1.0, 0.62 + 0.76 * d1, 0.35 + 0.65 * dNear) * (0.8 + 0.4 * d2);
+        float close = 1.0 - smoothstep(6.0, 46.0, length(vW - cameraPosition));
+        vec4 d3 = texture2D(uDetail, vW.zx * 0.47);
+        float eyeD = length(vW - cameraPosition);
+        // Broad drifts of warmer and cooler growth, then grit and litter underfoot.
+        vec3 soil = gnd.rgb * mix(vec3(0.86, 0.97, 1.06), vec3(1.13, 1.05, 0.84), smoothstep(0.32, 0.68, d2));
+        soil *= mix(1.0, 0.76 + 0.48 * d1, 0.4 + 0.6 * dNear) * mix(1.0, 0.62 + 0.76 * d3.r, close);
+        float tiny = 1.0 - smoothstep(3.0, 20.0, eyeD);
+        if (tiny > 0.0) {
+          vec4 d4 = texture2D(uDetail, vW.xz * 1.35 + 0.21);
+          soil *= mix(1.0, (0.58 + 0.84 * d4.r) * mix(0.8, 1.0, smoothstep(0.02, 0.2, d4.a)), tiny * 0.85);
+        }
+        float pd = paved(vW.xz);
+        if (pd > -0.8) {
+          // Flagstones: rings round a centre, courses along the paths, grass creeping in at the edge.
+          vec2 pp = vW.xz - PC;
+          bool sq = length(vW.xz - PV) < 9.6;
+          if (sq) pp = vW.xz - PV;
+          float pr = length(pp);
+          vec2 id; vec2 e;
+          if (sq || pr < 15.6) {
+            float ring = floor(pr / 1.5);
+            float n = floor(ring * 4.2 + 5.0);
+            float a = (atan(pp.y, pp.x) / 6.28318 + 0.5) * n + ring * 0.37;
+            id = vec2(mod(floor(a), n), ring);
+            vec2 f = vec2(fract(a), fract(pr / 1.5));
+            e = min(f, 1.0 - f) * vec2(6.28318 * max(pr, 0.4) / n, 1.5);
+          } else {
+            vec2 ax = normalize(strip(pp, PH) > strip(pp, PG) ? PH : PG);
+            vec2 q = vec2(dot(pp, ax) / 1.15, dot(pp, vec2(-ax.y, ax.x)) / 1.27 + 0.5);
+            q.x += floor(q.y) * 0.5;
+            id = floor(q);
+            vec2 f = fract(q);
+            e = min(f, 1.0 - f) * vec2(1.15, 1.27);
+          }
+          float hs = fract(sin(dot(id, vec2(127.1, 311.7))) * 43758.5453);
+          float fw = eyeD * 0.0022;
+          float joint = smoothstep(0.02, 0.075 + fw, min(e.x, e.y) + (d3.r - 0.5) * 0.05);
+          vec3 slab = mix(vec3(0.39, 0.375, 0.31), vec3(0.5, 0.485, 0.42), hs) * (0.72 + 0.56 * d3.r) * (0.86 + 0.28 * d1);
+          slab = mix(slab, soil, smoothstep(0.58, 0.78, d1 + hs * 0.12) * 0.55);
+          soil = mix(soil, mix(soil * 0.62, slab, mix(joint, 0.85, smoothstep(40.0, 120.0, eyeD))), smoothstep(-0.25, 0.3, pd + (d1 - 0.5) * 1.5 - hs * 0.25));
+        }
         // Rock is mapped from the side it faces, with broken horizontal strata.
         vec2 aw = abs(nxz); float tw = smoothstep(0.35, 0.65, aw.x / (aw.x + aw.y + 0.001));
         float warp = (d2 - 0.5) * 9.0;
@@ -92,12 +132,20 @@ export class Terrain {
         float st = mix(texture2D(uDetail, vec2(uz.x * 0.006, (uz.y + warp) * 0.034)).b, texture2D(uDetail, vec2(ux.x * 0.006, (ux.y + warp) * 0.034)).b, tw);
         float cr = mix(texture2D(uDetail, uz * vec2(0.06, 0.032)).r, texture2D(uDetail, ux * vec2(0.06, 0.032)).r, tw);
         float big = mix(texture2D(uDetail, uz * 0.011).g, texture2D(uDetail, ux * 0.011).g, tw);
-        vec3 rock = gnd.rgb * (0.62 + 0.5 * smoothstep(0.35, 0.85, st)) * (0.55 + 0.85 * cr) * (0.6 + 0.8 * big);
+        // Tall fissures, then fine grain up close.
+        float fis = mix(texture2D(uDetail, uz * vec2(0.021, 0.0065) + big * 0.06).a, texture2D(uDetail, ux * vec2(0.021, 0.0065) + big * 0.06).a, tw);
+        fis = smoothstep(0.0, 0.2, fis);
+        float grain = mix(texture2D(uDetail, uz * 0.31).r, texture2D(uDetail, ux * 0.31).r, tw);
+        vec3 rock = gnd.rgb * (0.66 + 0.5 * smoothstep(0.35, 0.85, st)) * (0.55 + 0.85 * cr) * (0.62 + 0.8 * big) * mix(0.5, 1.06, fis) * mix(1.0, 0.6 + 0.8 * grain, 0.3 + 0.7 * dNear);
         // Moss on ledges softens the pillars.
         rock = mix(rock, rock * vec3(0.72, 0.95, 0.62), smoothstep(0.45, 0.75, d2) * 0.8);
         diffuseColor.rgb = mix(soil, rock, gRock) * mix(0.55, 1.0, gInfo.a);
         float wet = smoothstep(${(LAKE.level + 0.7).toFixed(1)}, ${(LAKE.level - 0.2).toFixed(1)}, vW.y) * step(length(vW.xz - vec2(${LAKE.x}.0, ${LAKE.z}.0)), 330.0);
-        diffuseColor.rgb *= mix(1.0, 0.6, wet);`,
+        diffuseColor.rgb *= mix(1.0, 0.6, wet);
+        // Lava wears a crust of dark plates; heat shows between them.
+        vec2 lp = vW.xz * 0.034 + (vec2(d2, d1) - 0.5) * 0.05 + uTime * vec2(0.0011, 0.0007);
+        gPlate = smoothstep(0.03, 0.3, texture2D(uDetail, lp).a + (d1 - 0.5) * 0.12);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.045, 0.032, 0.034) * (0.6 + d1), smoothstep(0.25, 0.7, gnd.a) * gPlate);`,
       );
       s.fragmentShader = inject(
         s.fragmentShader,
@@ -106,14 +154,17 @@ export class Terrain {
           float bx = texture2D(uDetail, vW.xz * 0.13 + vec2(0.02, 0.0)).r - d1;
           float bz = texture2D(uDetail, vW.xz * 0.13 + vec2(0.0, 0.02)).r - d1;
           wn.xz -= vec2(bx, bz) * 1.5 * dNear;
-          wn += vec3(0.0, (st - 0.5) * 0.7 + (cr - 0.5) * 1.1, 0.0) * gRock;
+          wn += vec3(0.0, (st - 0.5) * 0.7 + (cr - 0.5) * 1.1 + (grain - 0.5) * 0.9 * dNear, 0.0) * gRock;
+          wn.xz -= vec2(d3.r - 0.5, d3.g - 0.5) * 0.7 * close * (1.0 - gRock);
           normal = normalize((viewMatrix * vec4(normalize(wn), 0.0)).xyz); }`,
       );
       s.fragmentShader = inject(
         s.fragmentShader,
         'emissivemap_fragment',
         `float flow = texture2D(uDetail, vW.xz * 0.05 + vec2(uTime * 0.012, uTime * 0.007)).g;
-        totalEmissiveRadiance += vec3(2.6, 0.5, 0.07) * gnd.a * (0.45 + flow * 1.1);`,
+        float heat = smoothstep(0.18, 0.75, gnd.a);
+        if (uNight > 0.02) totalEmissiveRadiance += diffuseColor.rgb * lampLight(vW, vec3(nxz.x, ny, nxz.y)) * uNight;
+        totalEmissiveRadiance += (mix(vec3(3.4, 1.15, 0.16), vec3(0.5, 0.05, 0.01), gPlate) * heat + vec3(0.5, 0.07, 0.01) * gnd.a * (1.0 - heat)) * (0.4 + flow * 1.15);`,
       );
     });
     for (const l of LODS) {

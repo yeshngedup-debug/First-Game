@@ -1,0 +1,48 @@
+/* The phone controller. Shares colours, pads and buttons with the game's own style.css. */
+body { background: #14302f; }
+#pad { position: absolute; inset: 0; overflow: hidden; touch-action: none; background: radial-gradient(120% 90% at 50% 0, #25504b, #10292a 75%); }
+#pad .surface { position: absolute; inset: 0; touch-action: none; }
+#pad .stick { pointer-events: none; }
+#pad .use { bottom: calc(var(--sb) + 300px); min-height: 58px; max-width: min(250px, 60vw); touch-action: none; }
+#pad .use span, .chip span { overflow: hidden; text-overflow: ellipsis; }
+.tip { position: absolute; top: 44%; transform: translateX(-50%); color: var(--dim); font-size: 16px; pointer-events: none; }
+.tip.l { left: calc(var(--sl) + 88px); }
+.tip.r { left: 50%; top: 34%; }
+#pad .c-menu { position: absolute; top: calc(var(--st) + 12px); right: calc(var(--sr) + 14px); width: 52px; height: 52px; }
+.chips { position: absolute; top: calc(var(--st) + 14px); left: calc(var(--sl) + 14px); display: flex; flex-wrap: wrap; gap: 8px; max-width: calc(100% - 100px); pointer-events: none; }
+.chip { display: flex; align-items: center; gap: 8px; min-height: 48px; max-width: 320px; padding: 6px 18px 6px 13px; border-radius: 24px; font-size: 16px; font-weight: 700; white-space: nowrap; }
+.c-alarm { background: rgba(200, 72, 58, 0.5); }
+.c-call { background: var(--gold); color: #2c2210; }
+
+/* Pointer and scroll */
+.track, .rest { position: absolute; inset: 0; touch-action: none; background: #14302f; }
+.track p { position: absolute; left: 50%; top: 38%; transform: translate(-50%, -50%); width: max-content; max-width: 54vw; text-align: center; color: var(--dim); font-size: 17px; pointer-events: none; }
+.strip { position: absolute; right: 0; top: 0; bottom: calc(var(--sb) + 92px); width: calc(var(--sr) + 84px); padding-right: var(--sr); display: grid; place-items: center; background: rgba(143, 240, 216, 0.08); color: var(--dim); border-radius: 0 0 0 16px; }
+.strip span { writing-mode: vertical-rl; pointer-events: none; }
+.track .big { position: absolute; bottom: calc(var(--sb) + 16px); min-height: 62px; }
+.c-back { left: calc(var(--sl) + 16px); width: 34%; }
+.c-ok { right: calc(var(--sr) + 16px); width: calc(66% - 48px); }
+
+/* Meditation */
+.breathe { position: absolute; inset: 0 0 calc(var(--sb) + 94px); width: 100%; font-size: 22px; font-weight: 700; background: radial-gradient(circle, rgba(143, 240, 216, 0.3), transparent 60%); touch-action: none; }
+.breathe:active { background: radial-gradient(circle, rgba(232, 193, 119, 0.5), transparent 62%); }
+.c-rise { position: absolute; left: 0; right: 0; bottom: calc(var(--sb) + 16px); width: min(320px, 80vw); margin: 0 auto; min-height: 62px; }
+
+/* Cover and typing */
+.cover, .type { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; text-align: center; background: linear-gradient(#1d403d, #10292a); }
+.cover h1 { font-size: clamp(38px, 10vmin, 60px); line-height: 1; }
+.cover p { font-size: 19px; max-width: 32ch; text-wrap: balance; }
+.cover .big, .type .big { width: min(300px, 80vw); }
+.code { display: grid; gap: 12px; justify-items: center; }
+.code input, .type input { width: min(300px, 80vw); height: 54px; border: 1px solid var(--gold); border-radius: 12px; background: rgba(6, 18, 18, 0.5); color: var(--paper); text-align: center; font-size: 22px; user-select: text; -webkit-user-select: text; }
+.code input { letter-spacing: 0.2em; }
+.type { justify-content: flex-start; }
+.type label { display: grid; gap: 6px; font-size: 16px; color: var(--dim); }
+
+/* Sideways there is room for larger buttons. */
+@media (min-aspect-ratio: 1/1) {
+  #pad .pads { transform: scale(1.18); right: calc(var(--sr) + 84px); bottom: calc(var(--sb) + 84px); }
+  #pad .use { left: 45%; bottom: calc(var(--sb) + 22px); }
+  #pad .stick { left: calc(var(--sl) + 110px); bottom: calc(var(--sb) + 110px); }
+  .tip.l { left: calc(var(--sl) + 110px); }
+}

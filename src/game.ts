@@ -3,6 +3,7 @@ import { Audio } from './core/audio';
 import { Input } from './core/input';
 import { clamp, damp } from './core/math';
 import { bus, State } from './core/state';
+import { Phone } from './pad/host';
 import { Enemies } from './systems/enemies';
 import { Invasion, Meditation, Tribulation } from './systems/events';
 import { Partners } from './systems/partners';
@@ -16,11 +17,11 @@ import { HEART, ISLES, SECT, SHRINES } from './world/layout';
 import { World } from './world/world';
 
 const TIERS = [
-  { px: 1, shadow: 1024, grass: 2400, near: 42, far: 420, detail: 0.62 },
-  { px: 1.5, shadow: 1024, grass: 5200, near: 60, far: 580, detail: 0.85 },
-  { px: 2, shadow: 2048, grass: 9000, near: 80, far: 720, detail: 1 },
+  { px: 1, shadow: 1024, grass: 2400, near: 42, far: 420, detail: 0.62, fine: 26 },
+  { px: 1.5, shadow: 1024, grass: 5200, near: 60, far: 580, detail: 0.85, fine: 45 },
+  { px: 2, shadow: 2048, grass: 9000, near: 80, far: 720, detail: 1, fine: 75 },
 ];
-const TOUCH = matchMedia('(pointer: coarse)').matches;
+export const TOUCH = matchMedia('(pointer: coarse)').matches;
 
 export class Game {
   state = new State();
@@ -41,6 +42,7 @@ export class Game {
   invasion!: Invasion;
   quests!: Quests;
   ui!: UI;
+  phone!: Phone;
   started = false;
   time = 0;
   slow = 0;
@@ -104,6 +106,7 @@ export class Game {
     this.meditation = new Meditation(this);
     this.quests = new Quests(this);
     this.ui = new UI(this);
+    this.phone = new Phone(this);
     this.state.s.shrines.forEach((i) => this.world.lightShrine(i));
     if (this.player.pos.y < 14) this.player.teleport(SHRINES[0].x + 2.6, SHRINES[0].z + 2.6);
     bus.on('kill', () => this.partners.kill());
@@ -162,6 +165,7 @@ export class Game {
     this.world.flora.nearR = t.near;
     this.world.flora.farR = t.far;
     this.world.terrain.detail = t.detail;
+    this.world.fineR = t.fine;
     this.world.flora.invalidate();
     const sh = this.sky.sun.shadow;
     if (sh.mapSize.x !== t.shadow) {
@@ -244,6 +248,7 @@ export class Game {
   }
   start(fresh: boolean) {
     this.started = true;
+    this.world.idle = false;
     this.showFace = false;
     this.ui.hud.classList.remove('off');
     this.cam.yaw = fresh ? 0.9 : this.player.yaw;
@@ -334,7 +339,7 @@ export class Game {
       this.world.lightShrine(q.id);
       this.audio.play('chest');
       this.vfx.beam(new THREE.Vector3(q.x, p.y, q.z), '#8ff5df', 1.6, 40, 1.8);
-      bus.emit('banner', q.name, 'Waystone awakened. You can travel here from the map.', 'good');
+      bus.emit('banner', q.name, 'Waystone awakened. You can travel here from the map.', 'good', true);
     }
   }
 
@@ -350,8 +355,9 @@ export class Game {
   /** One simulation step. Public so the playtest can fast-forward. */
   step(raw: number) {
     this.input.update(raw);
+    this.phone.update(raw);
     if (!this.started) return this.idle(raw);
-    const paused = this.ui.panels.isOpen;
+    const paused = this.ui.panels.isOpen || this.phone.lost;
     let dt = paused ? 0 : raw;
     if (this.hitstop > 0) {
       this.hitstop -= raw;

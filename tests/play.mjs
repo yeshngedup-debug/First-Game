@@ -1,5 +1,5 @@
 // Plays the built game on an emulated phone: npm run build && npm run playtest
-// Five journeys run side by side. Taps go through the real buttons; long waits are fast-forwarded.
+// Seven journeys run side by side. Taps go through the real buttons; long waits are fast-forwarded.
 import { launch, ORIGIN } from './offline.mjs';
 
 const only = process.argv[2];
@@ -175,6 +175,136 @@ const JOURNEYS = {
     // Death and waking at a waystone.
     await run(() => { game.player.iframe = 0; game.player.sit(false); game.player.hurt(1e9, game.player.pos); }); await wait(300); await t.shot('death'); await t.ff(5);
     ok('death returns you to a waystone', await run(() => game.player.alive && game.state.hurtRatio() > 0.6));
+    ok('the fallen drop to the ground and cannot break through', await run(() => {
+      const g = game, p = g.player;
+      g.state.s.realm = 1; p.spirit = 200; p.iframe = 0; p.toggleFly();
+      for (let i = 0; i < 60; i++) { g.input.press('jump', true); g.step(1 / 30); }
+      g.input.press('jump', false);
+      const high = p.pos.y - g.world.hf.at(p.pos.x, p.pos.z);
+      p.iframe = 0; p.hurt(1e9, p.pos);
+      const why = g.tribulation.blocked();
+      for (let i = 0; i < 75; i++) g.step(1 / 30);
+      return high > 4 && !p.alive && p.pos.y - g.world.hf.at(p.pos.x, p.pos.z) < 3 && why === 'You have fallen';
+    }));
+    await t.ff(4);
+    ok('raising the ward mid-fight keeps the damage; disciples rise afterwards', await run(() => {
+      const g = game, h = g.sect.heart;
+      g.state.add('stone', 5000); g.state.add('ore', 500); g.state.add('core', 99); g.state.add('bamboo', 500);
+      g.sect.s.lv.ward = 0; g.player.teleport(-150, 98.5); g.invasion.warn(0.1);
+      for (let i = 0; i < 60; i++) g.step(1 / 30);
+      const fought = g.invasion.fighting;
+      h.hp = 5;
+      const built = g.sect.build('ward');
+      const hurt = h.hp < h.max * 0.9;
+      g.sect.people[0].hurt(1e9);
+      const down = !g.sect.people[0].alive;
+      h.hp = 0.001; g.invasion.end(false);
+      return fought && built && hurt && down && g.sect.people.every((q) => q.alive);
+    }));
+    ok('a boss that is left alone heals and calms down', await run(() => {
+      const g = game, c = g.enemies.camps.find((q) => q.boss), p = g.player;
+      const e = g.enemies.spawn(c.kind, 1, p.pos.x + 20, p.pos.z, c.boss);
+      e.hp = e.maxHp * 0.3; e.st = 'chase'; p.iframe = 99; e.update(1 / 30);
+      const mad = e.enraged;
+      p.teleport(p.pos.x + 160, p.pos.z);
+      for (let i = 0; i < 400; i++) e.update(1 / 30);
+      const calm = !e.enraged && e.hp === e.maxHp;
+      g.enemies.remove(e);
+      return mad && calm;
+    }));
+    return t;
+  },
+
+  // Everything built stands on the ground: nothing buried, nothing hanging, and the roads can be walked.
+  async footing() {
+    const t = await open(LANDSCAPE, 'footing');
+    const { run, ok } = t;
+    await t.begin();
+    const bad = await run(() => {
+      const w = game.world, out = [];
+      const lv = Object.fromEntries(['hall', 'alchemy', 'pavilion', 'quarters', 'garden', 'vein', 'forge', 'ward'].map((k) => [k, 1]));
+      w.setSect(true, lv);
+      const halls = [...w.sectMeshes.values()];
+      const look = (s, base, kind) => {
+        // The floating isles are not part of the height map.
+        if (base > 200) return;
+        const c = Math.cos(s.rot), n = Math.sin(s.rot), hd = s.hd || s.hw;
+        const gaps = [];
+        for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) gaps.push(w.hf.at(s.x + a * s.hw * c + b * hd * n, s.z - a * s.hw * n + b * hd * c) - base);
+        const lo = Math.min(...gaps), hi = Math.max(...gaps);
+        if (kind === 'wall' ? lo < -0.5 || hi > 0.5 : hi > 0.5) out.push([kind, Math.round(s.x), Math.round(s.z), +lo.toFixed(1), +hi.toFixed(1)]);
+      };
+      for (const s of [...w.solids, ...halls.flatMap((h) => h.solids)]) look(s, s.y0 + 1, 'wall');
+      for (const p of [...w.plats, ...halls.flatMap((h) => h.plats)]) look(p, p.y, 'floor');
+      return out;
+    });
+    // A camp seen from the edge of its range keeps every beast, and leaves whole once out of range.
+    const pack = await run(() => {
+      const g = game, E = g.enemies, c = E.camps.find((q) => q.kind === 'wolf' && !q.boss);
+      const at = (d, s) => { g.player.teleport(c.x - d, c.z); for (let i = 0; i < s * 30; i++) { g.player.iframe = 9; g.step(1 / 30); } return c.live.length; };
+      at(400, 1); c.back = 0;
+      const n = at(110, 1);
+      const low = [];
+      for (let i = 0; i < 12; i++) { const e = c.live[i % c.live.length]; e.pos.x = c.x + 9; low.push(at(170, 1)); }
+      return { n, low: Math.min(...low), gone: at(200, 2) };
+    });
+    ok('a wolf camp stays whole at the edge of sight', pack.n === 3 && pack.low === 3 && pack.gone === 0, JSON.stringify(pack));
+    ok('nothing buried or floating', bad.length === 0, `${bad.length} ${JSON.stringify(bad.slice(0, 4))}`);
+    const trip = await run(() => {
+      const g = game, p = g.player.pos;
+      g.player.teleport(60, 410);
+      let t = 0;
+      for (const [x, z] of [[45, 376], [41, 360], [30, 335], [-30, 262], [-52, 190], [-92, 142], [-105, 131], [-122, 116]]) {
+        g.input.keys.add('KeyW');
+        for (let s = 0; s < 60 && Math.hypot(x - p.x, z - p.z) > 3; s += 1 / 30) { g.cam.yaw = Math.atan2(x - p.x, z - p.z); g.player.iframe = 9; g.step(1 / 30); t += 1 / 30; }
+        if (Math.hypot(x - p.x, z - p.z) > 3) { g.input.keys.clear(); return `stuck at ${p.x.toFixed()},${p.z.toFixed()}`; }
+      }
+      g.input.keys.clear();
+      return Math.round(t);
+    });
+    ok('walked village gate to sect gate', typeof trip === 'number', `${trip}`);
+    await t.shot('gate');
+    // The sculpted waystones: in use, standing on the ground, and replaced by the built-in ones if the file is damaged.
+    const stones = () => run(() => {
+      const w = game.world, of = (n) => w.marks.map((q) => q.mesh).filter((q) => q.name === n), m = of('waystone');
+      // How far the sect gate's posts, at 4 and 6.4 m either side, are sunk below the ground.
+      const gate = of('sectgate').map((q) => [-6.4, -4, 4, 6.4].map((x) => +(w.hf.at(q.position.x + Math.cos(q.rotation.y) * x, q.position.z - Math.sin(q.rotation.y) * x) - q.position.y).toFixed(2)));
+      return { tea: of('teaset').length, gate, n: m.length, low: m.every((q) => { const h = w.hf.at(q.position.x, q.position.z); return h > 0 && (q.position.y > 200 || Math.abs(q.position.y + 0.36 - h) < 0.3); }), tris: m.length ? m[0].geometry.index.count / 3 : 0, solid: w.solids.length };
+    });
+    const real = await stones();
+    ok('nine sculpted waystones on the ground', real.n === 9 && real.low && real.tris < 15000, JSON.stringify(real));
+    ok('two tea corners set out', real.tea === 2);
+    ok('the sculpted sect gate has all four posts in the ground', real.gate.length === 1 && real.gate[0].every((h) => h > 0.1 && h < 0.7), JSON.stringify(real.gate));
+    await t.ctx.route('**/*.glb', (r) => r.fulfill({ body: 'damaged' }));
+    await t.page.reload();
+    await t.page.waitForSelector('.title', { timeout: 60000 });
+    const spare = await stones();
+    ok('a damaged model file still opens the game', spare.n === 0 && spare.tea === 0 && spare.gate.length === 0 && spare.solid === real.solid - 8, JSON.stringify(spare));
+    return t;
+  },
+
+  async saves() {
+    const t = await open(PORTRAIT, 'saves');
+    const { run, ok, page, wait } = t;
+    await t.begin();
+    await run(() => { const g = game; g.state.s.realm = 2; g.state.s.stage = 1; g.state.add('stone', 500); g.player.teleport(-150, 98.5); g.sect.found('Kept Sect'); });
+    const good = await run(() => { game.keep(); game.state.save(); return JSON.parse(localStorage['ninefold-sky-save']); });
+    const load = async (d) => {
+      await run((v) => { game.state.save = () => {}; localStorage['ninefold-sky-save'] = v; }, typeof d === 'string' ? d : JSON.stringify(d));
+      await page.reload(); await page.waitForSelector('.title', { timeout: 60000 });
+      if (!(await page.locator('.go').count())) return null;
+      await page.click('.go'); await wait(400);
+      return run(() => { for (let i = 0; i < 30; i++) game.step(1 / 30); const s = game.state.s; return { realm: s.realm, stage: s.stage, stone: s.items.stone, name: s.sect.name, x: Math.round(game.player.pos.x), hp: s.hp > 0 }; });
+    };
+    const a = await load(good);
+    ok('a sound save comes back whole', a?.realm === 2 && a.stage === 1 && a.stone === good.items.stone && a.name === 'Kept Sect' && Math.abs(a.x + 150) < 8, JSON.stringify(a));
+    const b = await load({ ...good, hp: 'x', qi: null, pos: null, bonds: 7, chests: null, items: { ...good.items, nonsense: 5, ore: -4 } });
+    ok('damaged values are repaired, the rest is kept', b?.realm === 2 && b.stone === good.items.stone && b.name === 'Kept Sect' && b.hp, JSON.stringify(b));
+    const c = await load({ ...good, realm: 99, stage: 9, sword: 99 });
+    ok('impossible ranks are brought back in range', c?.realm === 5 && c.stage === 3, JSON.stringify(c));
+    ok('an unreadable save starts a new path', (await load('{oops')) === null);
+    // The game says so on the console; that one is expected.
+    t.errors = t.errors.filter((e) => !/Save could not be read/.test(e));
     return t;
   },
 };

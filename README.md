@@ -11,6 +11,18 @@ Open the "Network" address it prints on a phone on the same Wi-Fi, or the "Local
 
 `npm run build` writes the finished game to `dist`. Any static host can serve it. Over HTTPS a phone can also add it to the home screen and play offline.
 
+## Use a phone as the controller
+
+Play on the computer's screen and hold the phone like a gamepad. One phone at a time.
+
+1. On the computer, run `npm run dev` and open the "Local" address.
+2. Choose "Use your phone as the controller" on the title screen or in Settings.
+3. Scan the code with a phone on the same Wi-Fi.
+
+In menus the phone becomes a trackpad for a pointer on the computer. If the phone sleeps or drops out, the game pauses until it is back. If the page does not open on the phone, let Node.js through the computer's firewall, or press "Try another address".
+
+The link is part of the game's own server (`npm run dev` or `npm run preview`), so it is not available from a plain static host.
+
 ## Controls
 
 | | Touch | Keyboard |
@@ -27,15 +39,23 @@ Open the "Network" address it prints on a phone on the same Wi-Fi, or the "Local
 ## Where things are
 
 - `src/data/content.ts`: realms, beasts, bosses, buildings, pills, partners and their lines. Start here to tune the game.
-- `src/world`: terrain, sky, plants, buildings, and `layout.ts` for where everything stands.
+- `src/world`: terrain, sky, plants, buildings, village and sect furnishings (`props.ts`), and `layout.ts` for where everything stands.
+- `src/world/models.ts`: loads sculpted GLB models. `src/assets/waystone.glb` is the waystone and `src/assets/sectgate.glb` the sect gate; their height and depth are set at the top of `world.ts`. Without a file, or if it cannot be read, that object is built in code.
+- `art/waystone.py`: sculpts, paints and exports that model with the free program Blender (made with 5.3): `blender -b --factory-startup --python art/waystone.py -- src/assets/waystone.glb`. Set `DRAFT=1` for a quick look.
+- `art/sectgate.py`: the same for the sect gate, saved to `src/assets/sectgate.glb`. The name on its sign is near the end of the file.
+- `art/kit.py`: the sculpting, painting and saving tools those two share.
+- `art/teaset.py`: downloads furniture from Poly Haven, thins it and paints it into `src/assets/teaset.glb`, the tea corners by the village well and in the maple pavilion. Change `PIECES` to build other groups. 3D assets from [Poly Haven](https://polyhaven.com), free and CC0 thanks to donations: https://polyhaven.com/support-us
 - `src/systems`: player, enemies, sect, partners, tribulation, invasion, quests.
 - `src/ui`: HUD, panels, map.
+- `src/pad` and `pad.html`: the phone controller. `server/phone-link.mjs` joins it to the game.
 
 ## Test
 
     npm run build
     npm run playtest
 
-Five journeys play the built game on an emulated phone in the installed Chrome. Add a name to run one, for example `node tests/play.mjs sect`. Screenshots go to `artifacts`.
+Seven journeys play the built game on an emulated phone in the installed Chrome. Add a name to run one, for example `node tests/play.mjs sect`. Screenshots go to `artifacts`.
+
+`tests/phone.mjs` then plays with a real local server, an emulated computer and an emulated phone as the controller.
 
 Add `?debug` to the address to reach the running game as `game` in the browser console.

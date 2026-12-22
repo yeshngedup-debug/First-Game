@@ -168,6 +168,11 @@ export class Enemy {
         g.shake = Math.max(g.shake, 0.5);
         bus.emit('toast', `${this.name} is enraged`, 'bad');
       }
+      if (this.st === 'idle' || this.st === 'home') {
+        // Wounds close once a fight is over, and a boss's fury goes with them.
+        this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.25 * dt);
+        if (this.hp >= this.maxHp) this.enraged = false;
+      }
       switch (this.st) {
         case 'idle': {
           this.wander -= dt;
@@ -200,7 +205,6 @@ export class Enemy {
           const d = homeD || 1;
           vx = ((this.home.x - this.pos.x) / d) * def.speed;
           vz = ((this.home.z - this.pos.z) / d) * def.speed;
-          this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.25 * dt);
           if (d < 3) this.go('idle');
           break;
         }
@@ -436,7 +440,7 @@ export class Enemies {
     const def = BEASTS[kind];
     const key = def.body + (boss ? '*' : '');
     const model = this.pool.get(key)?.pop() ?? new BeastModel(def.body, !!boss);
-    model.rig.fade(0);
+    model.rig.reset();
     const e = new Enemy(this.g, kind, def, model, lv, boss);
     e.pos.set(x, this.g.world.ground(x, z, this.g.world.hf.at(x, z) + 1), z);
     e.home.copy(e.pos);
@@ -475,7 +479,16 @@ export class Enemies {
           }
         }
       }
-      for (const e of [...this.list]) if (!e.invader && !e.dead && e.pos.distanceTo(p) > 175) this.remove(e);
+      // A camp leaves as one, so a beast wandering at the edge of sight never goes missing from its pack.
+      const held = new Set<Enemy>();
+      for (const c of this.camps) {
+        const far = Math.hypot(c.x - p.x, c.z - p.z) > 175;
+        for (const e of [...c.live]) {
+          if (!far) held.add(e);
+          else if (!e.dead) this.remove(e);
+        }
+      }
+      for (const e of [...this.list]) if (!held.has(e) && !e.invader && !e.dead && e.pos.distanceTo(p) > 175) this.remove(e);
     }
     this.boss = null;
     for (const e of [...this.list]) {

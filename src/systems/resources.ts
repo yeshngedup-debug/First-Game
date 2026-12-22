@@ -5,7 +5,7 @@ import { ITEMS } from '../data/content';
 import type { Game } from '../game';
 import { HALF, ISLES, LAKE, SECT, VILLAGE, ZONES } from '../world/layout';
 import { isleTop } from '../world/architecture';
-import { blob, Builder, leafMat, propMat } from '../world/materials';
+import { blob, boulder, Builder, crystal, leafMat, propMat } from '../world/materials';
 
 const A = new THREE.Vector3();
 const O = new THREE.Object3D();
@@ -105,27 +105,65 @@ const LABEL: Record<NodeKind, string> = { herb: 'Gather herb', bamboo: 'Cut bamb
 function nodeGeo(k: NodeKind) {
   const b = new Builder();
   if (k === 'herb') {
-    for (let i = 0; i < 6; i++) b.add(new THREE.ConeGeometry(0.09, 0.62, 4), { c: '#2f7a4a', c2: '#a8ec8a', p: [Math.cos(i) * 0.13, 0.3, Math.sin(i) * 0.13], r: [Math.sin(i) * 0.5, i, -Math.cos(i) * 0.5], s: [1, 1, 0.4], sway: 0.02 });
-    b.ball(0.085, 0, { c: '#ffd0e8', kind: 5, p: [0, 0.68, 0], sway: 0.03 }).cyl(0.015, 0.02, 0.6, 4, { c: '#58a860', p: [0, 0.34, 0], sway: 0.02 });
+    // A rosette of broad leaves, a taller inner whorl, and a spike of glowing blossom.
+    for (let i = 0; i < 12; i++) {
+      const a = i * 2.4;
+      const inner = i > 6;
+      const L = inner ? 0.62 : 0.5;
+      const t = inner ? 0.38 : 1.05;
+      b.add(new THREE.ConeGeometry(0.075, L, 4).translate(0, L / 2, 0), { c: '#1f6a40', c2: inner ? '#b8f094' : '#7fd07a', p: [Math.cos(a) * 0.04, 0.02, Math.sin(a) * 0.04], r: [Math.sin(a) * t, -a, -Math.cos(a) * t], s: [1, 1, 1], sway: 0.02 });
+    }
+    b.cyl(0.012, 0.02, 0.72, 5, { c: '#58a860', p: [0, 0.38, 0], sway: 0.02 });
+    for (let i = 0; i < 9; i++) {
+      const a = i * 2.4;
+      const y = 0.5 + i * 0.04;
+      const r = 0.1 - i * 0.008;
+      b.add(new THREE.OctahedronGeometry(0.05 - i * 0.002, 0), { c: '#ff9cc8', c2: '#fff0f8', kind: 5, p: [Math.cos(a) * r, y, Math.sin(a) * r], s: [1, 1.3, 1], sway: 0.03 });
+    }
   } else if (k === 'bamboo') {
-    for (let i = 0; i < 3; i++) for (let s = 0; s < 4; s++) b.cyl(0.075, 0.085, 0.52, 7, { c: '#2f5a4a', c2: '#6fae8a', p: [(i - 1) * 0.24, 0.28 + s * 0.55, (i % 2) * 0.2] });
+    for (let i = 0; i < 3; i++) for (let s = 0; s < 4 + (i % 2); s++) {
+      const x = (i - 1) * 0.24;
+      const z = (i % 2) * 0.2;
+      b.cyl(0.075, 0.085, 0.5, 9, { c: '#2f5a4a', c2: '#6fae8a', p: [x, 0.28 + s * 0.55, z] }).add(new THREE.TorusGeometry(0.083, 0.014, 4, 9), { c: '#c9f0d0', p: [x, 0.54 + s * 0.55, z], r: [Math.PI / 2, 0, 0] });
+      if (s > 1) for (let k = 0; k < 4; k++) {
+        const a = k * 1.4 + s * 2 + i;
+        b.add(new THREE.ConeGeometry(0.045, 0.42, 3).translate(0, 0.21, 0), { c: '#2f7a5a', c2: '#a8ecc0', p: [x, 0.54 + s * 0.55, z], r: [Math.sin(a) * 1.35, -a, -Math.cos(a) * 1.35] });
+      }
+    }
     for (let i = 0; i < 3; i++) b.ball(0.05, 0, { c: '#8ff0c0', kind: 5, p: [(i - 1) * 0.24, 2.28, (i % 2) * 0.2] });
   } else if (k === 'ore') {
-    b.add(blob(1, 0.5, 4, true), { c: '#4a4e5a', c2: '#7a8090', p: [0, 0.25, 0], s: [0.85, 0.6, 0.75] });
-    for (let i = 0; i < 5; i++) b.add(new THREE.ConeGeometry(0.13, 0.6, 5), { c: '#38406a', c2: '#a8b8ff', kind: 5, p: [Math.cos(i * 1.3) * 0.35, 0.6, Math.sin(i * 1.3) * 0.3], r: [Math.sin(i * 1.3) * 0.7, 0, -Math.cos(i * 1.3) * 0.7] });
+    // Dark host rock split open around shards of spirit ore.
+    b.add(boulder(2, 4), { c: '#5a5e6a', c2: '#8a90a0', kind: 6.3, p: [0, 0.24, 0], s: [0.72, 0.46, 0.64] }).add(boulder(1, 9), { c: '#5a5e6a', c2: '#8a90a0', kind: 6.3, p: [0.62, 0.1, 0.35], s: 0.3 }).add(boulder(1, 6), { c: '#5a5e6a', c2: '#8a90a0', kind: 6.3, p: [-0.55, 0.08, 0.45], s: 0.24 });
+    for (let i = 0; i < 6; i++) {
+      const a = i * 1.26;
+      const h = i ? 0.3 + ((i * 7) % 4) * 0.06 : 0.56;
+      const r = i ? 0.4 : 0.05;
+      b.add(crystal(i + 1), { c: '#141c78', c2: '#7f96ff', kind: 5, p: [Math.cos(a) * r, i ? 0.5 : 0.74, Math.sin(a) * r * 0.9], s: [h * 0.34, h, h * 0.34], r: [Math.sin(a) * (i ? 0.7 : 0.1), i, -Math.cos(a) * (i ? 0.7 : 0.1)] });
+    }
   } else if (k === 'lotus') {
-    for (let r = 0; r < 2; r++) for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * TAU + r * 0.4;
-      b.add(new THREE.OctahedronGeometry(0.2, 0), { c: '#e88ab8', c2: '#fff0f6', p: [Math.cos(a) * (0.24 - r * 0.1), 0.2 + r * 0.09, Math.sin(a) * (0.24 - r * 0.1)], s: [0.55, 1.15, 0.3], r: [0, -a + Math.PI / 2, 0] });
+    for (let r = 0; r < 3; r++) for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TAU + r * 0.4;
+      b.add(new THREE.OctahedronGeometry(0.2, 0), { c: '#e88ab8', c2: '#fff0f6', p: [Math.cos(a) * (0.28 - r * 0.08), 0.15 + r * 0.07, Math.sin(a) * (0.28 - r * 0.08)], s: [0.5, 1.15, 0.26], r: [Math.sin(a) * (0.75 - r * 0.28), -a + Math.PI / 2, -Math.cos(a) * (0.75 - r * 0.28)] });
     }
     b.ball(0.08, 0, { c: '#ffe07a', kind: 5, p: [0, 0.32, 0] });
     for (let i = 0; i < 3; i++) b.cyl(0.4, 0.4, 0.02, 9, { c: '#3f8a58', c2: '#6fb070', p: [Math.cos(i * 2.1) * 0.6, 0.04, Math.sin(i * 2.1) * 0.6] });
   } else if (k === 'skyjade') {
     for (let i = 0; i < 5; i++) b.add(new THREE.OctahedronGeometry(0.3, 0), { c: '#7ff0d8', c2: '#f0fffb', kind: 5, p: [Math.cos(i * 2.4) * 0.25 * (i ? 1 : 0), 0.5 - (i ? 0.2 : 0), Math.sin(i * 2.4) * 0.25 * (i ? 1 : 0)], s: [0.6, i ? 1 : 1.9, 0.6], r: [Math.sin(i) * 0.4, i, Math.cos(i) * 0.4] });
   } else {
-    b.box(1, 0.5, 0.66, { c: '#6e3426', c2: '#8f4a34', p: [0, 0.27, 0] }).cyl(0.34, 0.34, 1, 10, { c: '#8f4a34', p: [0, 0.52, 0], r: [0, 0, Math.PI / 2], s: [1, 1, 0.98] });
-    for (const x of [-0.4, 0, 0.4]) b.box(0.09, 0.56, 0.7, { c: '#d9a94e', p: [x, 0.28, 0] }).add(new THREE.TorusGeometry(0.345, 0.045, 4, 12), { c: '#d9a94e', p: [x, 0.52, 0], r: [0, Math.PI / 2, 0] });
-    b.box(0.16, 0.2, 0.08, { c: '#8ff0d0', kind: 5, p: [0, 0.5, 0.36] });
+    const gold = { c: '#a87c3e', c2: '#ecc46a', kind: 11 };
+    b.box(1, 0.48, 0.66, { c: '#8f4a34', kind: 9.5, grain: 0, p: [0, 0.3, 0] }).cyl(0.34, 0.34, 1, 18, { c: '#8f4a34', kind: 9, p: [0, 0.54, 0], r: [0, 0, Math.PI / 2], s: [1, 1, 0.98] });
+    b.box(1.06, 0.07, 0.72, { ...gold, p: [0, 0.54, 0] }).box(1.06, 0.07, 0.72, { ...gold, p: [0, 0.08, 0] });
+    for (const x of [-0.46, 0, 0.46]) {
+      b.box(0.09, 0.5, 0.7, { ...gold, p: [x, 0.3, 0] }).add(new THREE.CylinderGeometry(0.36, 0.36, 0.09, 18, 1, true, 0, Math.PI).rotateZ(Math.PI / 2), { ...gold, p: [x, 0.54, 0], r: [0, 0, 0] });
+      for (let k = 1; k < 6; k++) b.ball(0.024, 0, { c: '#ffe6a8', p: [x, 0.54 + Math.sin((k * Math.PI) / 6) * 0.362, Math.cos((k * Math.PI) / 6) * 0.362] });
+      for (const e of [-1, 1]) b.ball(0.024, 0, { c: '#ffe6a8', p: [x, 0.2, e * 0.355] }).ball(0.024, 0, { c: '#ffe6a8', p: [x, 0.42, e * 0.355] });
+    }
+    // Clouded lock plate around a jade eye, ring handles, claw feet.
+    b.cyl(0.15, 0.15, 0.04, 14, { ...gold, p: [0, 0.52, 0.375], r: [Math.PI / 2, 0, 0] }).ball(0.075, 1, { c: '#3fd0b0', c2: '#c9fff0', kind: 5, p: [0, 0.52, 0.39], s: [1, 1, 0.6] }).box(0.05, 0.16, 0.05, { ...gold, p: [0, 0.38, 0.37] });
+    for (const q of [-1, 1]) {
+      b.add(new THREE.TorusGeometry(0.09, 0.018, 5, 12), { ...gold, p: [q * 0.545, 0.36, 0], r: [0, Math.PI / 2, 0] });
+      for (const e of [-1, 1]) b.ball(0.08, 0, { ...gold, p: [q * 0.46, 0.04, e * 0.31], s: [1, 0.8, 1.2] });
+    }
   }
   return b.build();
 }
@@ -212,16 +250,37 @@ export class Nodes {
       this.show(n);
     });
   }
-  private show(n: Node) {
-    const m = this.meshes.get(n.kind)!;
-    O.position.set(n.x, n.y, n.z);
-    O.rotation.set(0, n.id * 1.7, 0);
-    O.scale.setScalar(n.back > this.g.state.s.play ? 0 : n.kind === 'herb' ? 1.25 : 1.1);
-    O.updateMatrix();
-    m.setMatrixAt(n.idx, O.matrix);
-    m.instanceMatrix.needsUpdate = true;
+  private stale = true;
+  private at = new THREE.Vector3(1e9, 0, 0);
+  /** Only what is near enough to make out is drawn; the island holds hundreds. */
+  private draw() {
+    const c = this.g.cam.cam.position;
+    if (!this.stale && c.distanceToSquared(this.at) < 225) return;
+    this.stale = false;
+    this.at.copy(c);
+    for (const m of this.meshes.values()) m.count = 0;
+    for (const n of this.list) {
+      if (n.back > this.g.state.s.play) continue;
+      // Chests are worth spotting from the sky.
+      const far = n.kind === 'chest' ? 260 : 130;
+      if ((n.x - c.x) ** 2 + (n.y - c.y) ** 2 + (n.z - c.z) ** 2 > far * far) continue;
+      const m = this.meshes.get(n.kind)!;
+      O.position.set(n.x, n.y, n.z);
+      O.rotation.set(0, n.id * 1.7, 0);
+      O.scale.setScalar(n.kind === 'herb' ? 1.25 : 1.1);
+      O.updateMatrix();
+      m.setMatrixAt(m.count++, O.matrix);
+    }
+    for (const m of this.meshes.values()) {
+      m.visible = m.count > 0;
+      m.instanceMatrix.needsUpdate = true;
+    }
+  }
+  private show(_n: Node) {
+    this.stale = true;
   }
   update(dt: number) {
+    this.draw();
     this.scan -= dt;
     if (this.scan > 0) return;
     this.scan = 1;

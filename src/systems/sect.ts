@@ -54,6 +54,7 @@ class Disciple implements Actor {
     const a = i * 2.4;
     this.pos.set(SECT.x + Math.cos(a) * (12 + i * 2.4), SECT.h, SECT.z + Math.sin(a) * (12 + i * 2.4));
     g.scene.add(this.human.group);
+    this.revive();
   }
   revive() {
     this.alive = true;
@@ -204,7 +205,12 @@ export class Sect {
     }
     g.world.setSect(true, this.s.lv);
     this.raise(id);
-    if (id === 'ward') this.heart.reset();
+    // A stronger ward adds to the heart; it does not undo the damage of a fight.
+    if (id === 'ward') {
+      const lost = g.invasion.fighting ? this.heart.max - this.heart.hp : 0;
+      this.heart.reset();
+      this.heart.hp = Math.max(1, this.heart.hp - lost);
+    }
     bus.emit('sect', id);
     g.state.save();
     return true;
@@ -305,7 +311,7 @@ export class Sect {
     while (this.people.length < want) this.people.push(new Disciple(g, this.people.length));
     this.people.forEach((p, i) => {
       p.human.group.visible = i < want;
-      if (i < want) p.update(dt, g.invasion.fighting);
+      if (i < want) p.update(dt, g.invasion.fighting && i < this.guardCount);
     });
     // Smoke, sparks and drifting qi show which halls are working.
     if (this.near && rnd.chance(dt * 5)) {

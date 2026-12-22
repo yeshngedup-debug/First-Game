@@ -21,6 +21,19 @@ export const SECT = { x: -150, z: 90, r: 66, h: 118 };
 export const LAKE = { x: -430, z: 520, r: 190, level: 35 };
 export const VOLCANO = { x: 760, z: -470, r: 190, h: 150 };
 export const RIFT = { x: 700, z: -250 };
+/** Ground kept dead level. Roads cross it at its own height and only climb or drop once outside. */
+export const FLATS = [VILLAGE, SECT, { ...RIFT, r: 34, h: 58 }];
+/** Footings levelled for lone landmarks: [x, z, radius, blend, and optionally the spot whose height it takes]. */
+export const PADS: [number, number, number, number, [number, number]?][] = [
+  [-528, 72, 6.5, 9],
+  [462, 224, 8, 10],
+  [70, -460, 14, 20],
+  [-606, -339, 12, 9],
+  [-548, -318, 5.5, 7, [-556, -320]],
+  [436, 262, 5, 7],
+  [606, -150, 6, 9],
+  [-246, 436, 3, 6],
+];
 
 /** [x, z, optional fixed height] */
 export const ROADS: [number, number, number?][][] = [

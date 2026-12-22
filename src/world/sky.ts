@@ -20,15 +20,15 @@ const key = (t: number, zenith: string, horizon: string, glow: string, cloud: st
   t, zenith: h(zenith), horizon: h(horizon), glow: h(glow), cloud: h(cloud), sun: h(sun), sunI, hemiS: h(hemiS), hemiG: h(hemiG), hemiI,
 });
 const KEYS: Key[] = [
-  key(0.0, '#0e1a33', '#2a4058', '#5b7694', '#4c6078', '#9fc0ff', 1.0, '#6f8fc4', '#2c3440', 1.25),
-  key(0.2, '#1b2c4c', '#5b6a80', '#c98d6e', '#75829a', '#c6b8d8', 0.9, '#8295bd', '#3a3c44', 1.3),
-  key(0.27, '#4a7a9c', '#e8c9a4', '#ffc27a', '#f6dcc0', '#ffc78c', 2.5, '#b9c9da', '#7c7058', 1.45),
-  key(0.38, '#4f93b8', '#c5dcd6', '#fff0cb', '#f7f6ee', '#fff0d2', 3.3, '#c4dff0', '#8c8460', 1.55),
-  key(0.6, '#4c8db6', '#c9dccf', '#fff0c6', '#f8f4e8', '#ffeecb', 3.3, '#c4ddee', '#8c8460', 1.55),
+  key(0.0, '#10204a', '#34567a', '#6a8cb0', '#5a7492', '#a9c8ff', 1.7, '#7f9fd8', '#3a485c', 1.7),
+  key(0.2, '#1f3358', '#61738c', '#c98d6e', '#7d8ba4', '#c6b8d8', 1.3, '#8ba0ca', '#43464f', 1.6),
+  key(0.27, '#4f8fbd', '#f0cfb0', '#ffc27a', '#fbe3cc', '#ffcb94', 2.7, '#c2d4ea', '#8a7c62', 1.55),
+  key(0.36, '#3d8ed0', '#cfe8ee', '#fff3d2', '#ffffff', '#fff1d6', 3.6, '#cbe5fa', '#98936a', 1.75),
+  key(0.6, '#3a87c8', '#d3e8e6', '#fff0c6', '#fffdf5', '#ffefcd', 3.6, '#c8e1f5', '#98926a', 1.75),
   key(0.7, '#4d6f96', '#eab987', '#ff9e58', '#f5cda5', '#ffae68', 2.6, '#b7b8d0', '#7d6450', 1.4),
-  key(0.77, '#28365a', '#8c6d7c', '#e37e5c', '#8a7d96', '#c9a4b8', 1.0, '#8088b4', '#40383e', 1.3),
-  key(0.84, '#0e1a33', '#2a4058', '#5b7694', '#4c6078', '#9fc0ff', 1.0, '#6f8fc4', '#2c3440', 1.25),
-  key(1.0, '#0e1a33', '#2a4058', '#5b7694', '#4c6078', '#9fc0ff', 1.0, '#6f8fc4', '#2c3440', 1.25),
+  key(0.77, '#28365a', '#8c6d7c', '#e37e5c', '#8a7d96', '#c9a4b8', 1.3, '#8890bc', '#48404a', 1.55),
+  key(0.84, '#10204a', '#34567a', '#6a8cb0', '#5a7492', '#a9c8ff', 1.7, '#7f9fd8', '#3a485c', 1.7),
+  key(1.0, '#10204a', '#34567a', '#6a8cb0', '#5a7492', '#a9c8ff', 1.7, '#7f9fd8', '#3a485c', 1.7),
 ];
 const DOOM = key(0, '#23060f', '#7c2024', '#ff4a2a', '#8c3a34', '#ff8a6a', 1.9, '#b06070', '#40201c', 1.3);
 export const DAY_LENGTH = 780;
@@ -57,6 +57,8 @@ export class Sky {
       depthWrite: false,
       vertexShader: `varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix*mat4(mat3(viewMatrix))*vec4(position,1.0); gl_Position = p.xyww; }`,
       fragmentShader: `uniform vec3 uZenith,uHorizon,uGlow,uCloud,uSunDir,uMoon; uniform float uTime,uNight,uDoom,uStorm,uFlashS; uniform sampler2D uDetail; varying vec3 vD;
+        // Heaped clouds standing on the horizon. Longitude wraps on whole tiles, so there is no seam.
+        float heap(vec2 p){ return textureLod(uDetail, p, 0.0).g*0.6 + textureLod(uDetail, p*vec2(3.0,2.7)+0.3, 0.0).g*0.27 + textureLod(uDetail, p*vec2(4.0,3.6)+0.7, 0.0).r*0.13; }
         float hs(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
         void main(){
           vec3 n = normalize(vD); float s = max(dot(n,uSunDir),0.0);
@@ -84,6 +86,19 @@ export class Sky {
             vec3 cc = mix(uCloud, uGlow, pow(s,3.0)*0.45)*mix(1.0,0.86,smoothstep(0.7,0.95,d));
             cc = mix(cc, vec3(0.13,0.13,0.2), uStorm*0.82);
             c = mix(c, cc, k*(0.78+0.2*uStorm));
+          }
+          if (n.y > -0.05 && n.y < 0.62) {
+            vec2 q = vec2(atan(n.x,n.z)/6.28318*3.0 + uTime*0.00022, n.y*0.95);
+            float h1 = heap(q);
+            float floorY = 0.035 + 0.05*textureLod(uDetail, vec2(q.x*2.0, 0.37), 0.0).g;
+            float body = h1 - 0.40 - max(0.0, n.y-floorY)*0.62;
+            float k2 = smoothstep(0.0,0.075,body)*smoothstep(floorY-0.05,floorY+0.03,n.y);
+            float up = clamp((heap(q+vec2(0.0,0.045))-h1)*-5.0+0.62, 0.0, 1.0);
+            vec3 shade = mix(uHorizon,uZenith,0.42);
+            vec3 cc = mix(shade, uCloud*1.04, up);
+            cc = mix(cc, uGlow, pow(s,4.0)*0.5);
+            cc = mix(cc, vec3(0.13,0.13,0.2), uStorm*0.82);
+            c = mix(c, mix(cc, hor, smoothstep(0.16,0.0,n.y)*0.55), k2*0.94);
           }
           c = mix(c, c*vec3(0.34,0.36,0.48), uStorm*0.7) + uFlashS*vec3(0.75,0.8,1.0);
           gl_FragColor = vec4(c,1.0);

@@ -1,17 +1,35 @@
 import * as THREE from 'three';
 import { clamp, hash2, Rng, TAU } from '../core/math';
-import { gate, giantSword, hall, isleEdge, isleGeo, isleTop, lampPost, lantern, RUIN_PAL, SECT_PAL, shrine, Site, stall, VILLAGE_PAL, well, type Platform, type Solid } from './architecture';
+import { gate, giantSword, hall, isleEdge, isleGeo, isleTop, lampPost, lantern, RUIN_PAL, SECT_PAL, shrine, Site, stall, TEAL, VILLAGE_PAL, WARM, well, type Lamp, type Platform, type Solid } from './architecture';
 import { Flora } from './flora';
 import { Heightfield } from './heightfield';
 import { GATE, HEART, ISLES, LAKE, PLOTS, RIFT, SECT, SHRINES, VILLAGE, ZONES } from './layout';
-import { blob, Builder, leafMat, propMat, qiMat, U, uploadWorld } from './materials';
+import { blob, boulder, crystal, Builder, leafMat, propMat, qiMat, U, uploadWorld } from './materials';
+import { loadModel, type Model } from './models';
+import { banner, barrel, basket, bench, clothRack, crate, crystals, ding, dummy, handcart, herb, jar, lion, obelisk, potPlant, sacks, stoneLantern, weaponRack, woodpile } from './props';
 import { Sky } from './sky';
 import { makeCloudSea, makeLake, Terrain } from './terrain';
 
+/** Close-up detail of one site, shaped the first time it is needed or when the game is idle. */
+interface Fine {
+  site: Site;
+  main: THREE.Mesh;
+  mesh: THREE.Mesh | null;
+}
 interface Landmark {
   mesh: THREE.Mesh;
   far: number;
 }
+
+/** Sculpted models are optional: without `src/assets/waystone.glb` the waystones are built in code. */
+const MODELS = import.meta.glob<string>('../assets/*.glb', { query: '?url', import: 'default', eager: true });
+/** How the waystone model stands: its height in metres, the turn that sets its pillars left and right, and how deep its foot sits. */
+const WAYSTONE_H = 4.707;
+const WAYSTONE_TURN = 0;
+const WAYSTONE_SINK = -0.36;
+const TEASET_H = 2.164;
+const SECTGATE_H = 9.526;
+const SECTGATE_SINK = -0.365;
 
 export class World {
   group = new THREE.Group();
@@ -26,12 +44,17 @@ export class World {
   private solids: Solid[] = [];
   private plats: Platform[] = [];
   private marks: Landmark[] = [];
-  private sectMeshes = new Map<string, { lv: number; mesh: THREE.Mesh; solids: Solid[]; plats: Platform[]; pal: boolean }>();
-  private orbs: { id: string; mesh: THREE.Mesh }[] = [];
+  private sectMeshes = new Map<string, { lv: number; mesh: THREE.Mesh; fine: Fine; solids: Solid[]; plats: Platform[]; lamps: Lamp[]; pal: boolean }>();
+  private orbs: { id: string; mesh: THREE.Mesh; y: number }[] = [];
+  private lamps: Lamp[] = [];
   private riftFx: THREE.Mesh[] = [];
   private meadow!: THREE.InstancedMesh;
 
   async load(progress: (p: number, label: string) => void) {
+    // Fetched while the land is being raised, so it costs no extra wait.
+    const waystone = loadModel(MODELS['../assets/waystone.glb'], WAYSTONE_H, WAYSTONE_TURN);
+    const teaset = loadModel(MODELS['../assets/teaset.glb'], TEASET_H);
+    const sectgate = loadModel(MODELS['../assets/sectgate.glb'], SECTGATE_H);
     await this.hf.generate((p) => progress(p * 0.78, 'Raising the mountains'));
     uploadWorld(this.hf);
     progress(0.8, 'Gathering the clouds');
@@ -45,19 +68,27 @@ export class World {
     progress(0.93, 'Hanging the lanterns');
     await new Promise((r) => setTimeout(r, 0));
     this.village();
-    this.sectGrounds();
+    this.sectGrounds(await sectgate);
     this.landmarks();
     this.isles();
-    this.shrines();
+    this.shrines(await waystone);
+    this.teaCorners(await teaset);
     this.farPeaks();
   }
 
+  /** How far the small carved work is drawn, set by the graphics level. */
+  fineR = 70;
+  /** True while nothing is being played, when a slow frame goes unnoticed. */
+  idle = true;
+  private fines = new Set<Fine>();
   private addSite(s: Site, far = 520) {
     const mesh = s.mesh();
     this.group.add(mesh);
+    if (!s.f.empty) this.fines.add({ site: s, main: mesh, mesh: null });
     this.marks.push({ mesh, far });
     this.solids.push(...s.solids);
     this.plats.push(...s.plats);
+    this.lamps.push(...s.lamps);
   }
 
   private village() {
@@ -66,24 +97,90 @@ export class World {
     const houses: [number, number, number, number, number][] = [
       [-32, -22, 0.9, 8, 6], [-38, 8, 1.6, 9, 6], [-28, 34, 2.3, 7, 6], [2, 44, 3.1, 11, 7], [32, 32, -2.2, 8, 6], [42, 2, -1.5, 9, 6], [34, -28, -0.8, 8, 6],
     ];
-    houses.forEach(([x, z, r, w, d], i) => s.at(x, 0, z, r, () => hall(s, { w, d, pal: V, floors: i === 3 ? 2 : 1, plinth: 0.45 })));
-    s.at(-9, 0, -54, 0.25, () => gate(s, 7, V));
-    s.at(3, 0, 4, 0, () => well(s));
-    s.at(-13, 0, -14, 0.7, () => stall(s, '#b5493a'));
-    s.at(15, 0, -14, -0.7, () => stall(s, '#3f7f78'));
-    s.at(18, 0, 16, -2.3, () => stall(s, '#c98f3a'));
-    for (const [x, z] of [[-18, -34], [2, -30], [-20, 0], [24, 0], [-10, 24], [14, 28]]) s.at(x, 0, z, (x * z) % 6, () => lampPost(s));
+    houses.forEach(([x, z, r, w, d], i) => {
+      const q = new Site(VILLAGE.x, VILLAGE.h, VILLAGE.z);
+      q.at(x, 0, z, r, () => {
+        hall(q, { w, d, pal: V, floors: i === 3 ? 2 : 1, plinth: 0.45 });
+        // Every household keeps its own things along the side walls and by the step.
+        const e = w / 2 + 1.75;
+        const back = -d / 2;
+        const f = d / 2 + 1.75;
+        // Keep the lakeward house clear of the road beside it.
+        const side = i % 2 && i !== 1 ? 1 : -1;
+        if (i % 3 === 0) {
+          woodpile(q, side * e, back + 1.6, Math.PI / 2);
+          barrel(q, side * e, back + 3.2);
+          jar(q, side * (e - 0.1), back + 4);
+        } else if (i % 3 === 1) {
+          crate(q, side * e, back + 1.2, 0.1);
+          crate(q, side * e, back + 2.05, -0.15, 0.6);
+          sacks(q, side * (e + 0.1) - 0.25, back + 3.4);
+        } else {
+          jar(q, side * e, back + 1, 1.25, '#4a5a5a');
+          jar(q, side * (e + 0.15), back + 1.8);
+          barrel(q, side * e, back + 2.8, 0.9);
+          basket(q, side * e, back + 3.7, '#c0432e', '#ef8a4a');
+        }
+        if (i % 2) clothRack(q, 0, back - 3, 0.1);
+        else if (i) handcart(q, -side * (e + 0.9), 0.4, Math.PI / 2 + 0.3);
+        potPlant(q, side * (w / 2 + 0.6), f, i % 2 ? '#ee86a8' : '');
+        basket(q, -side * (w / 2 + 0.3), f, '#7d9a3c', '#c8d880');
+        bench(q, side * w * 0.36, f + 0.1, 0);
+      });
+      this.addSite(q);
+    });
+    // Each its own site, so close-up detail loads piece by piece.
+    const put = (x: number, z: number, r: number, fn: (q: Site) => void) => {
+      const q = new Site(VILLAGE.x, VILLAGE.h, VILLAGE.z);
+      q.at(x, 0, z, r, () => fn(q));
+      this.addSite(q);
+    };
+    put(-17, -54, 0.3, (q) => gate(q, 7, V));
+    put(3, 4, 0, (q) => well(q));
+    put(-13, -14, 0.7, (q) => stall(q, '#b5493a'));
+    put(15, -14, -0.7, (q) => stall(q, '#3f7f78'));
+    put(18, 16, -2.3, (q) => stall(q, '#c98f3a'));
+    for (const [x, z] of [[-18, -34], [2, -30], [-20, 7], [24, 0], [-10, 24], [14, 28]]) s.at(x, 0, z, (x * z) % 6, () => lampPost(s));
     this.addSite(s);
   }
 
-  private sectGrounds() {
+  private sectGrounds(portal: Model | null) {
     const s = new Site(SECT.x, SECT.h, SECT.z);
-    s.at(GATE[0], 0, GATE[1], GATE[2], () => gate(s, 8, SECT_PAL));
+    s.at(GATE[0], 0, GATE[1], GATE[2], () => {
+      gate(s, 8, SECT_PAL, !!portal);
+      for (const q of [-1, 1]) lion(s, q * 8.6, 2.2, 0);
+    });
+    if (portal) this.place('sectgate', portal, SECT.x + GATE[0], SECT.h + SECTGATE_SINK, SECT.z + GATE[1], GATE[2], 700);
+    // Stone lanterns pace the walk from the gate to the court.
+    s.at(0, 0, 0, 0, () => {
+      for (const t of [0.5, 0.72]) for (const q of [-1, 1]) {
+        const [dx, dz] = [GATE[0] - HEART[0], GATE[1] - HEART[1]];
+        const len = Math.hypot(dx, dz);
+        stoneLantern(s, HEART[0] + dx * t + (dz / len) * q * 3.3, HEART[1] + dz * t - (dx / len) * q * 3.3);
+      }
+    });
     // Dais for the heart crystal.
     s.at(HEART[0], 0, HEART[1], 0, () => {
       s.b.cyl(6.6, 7, 0.5, 24, { c: '#b7b2a2', kind: 3, uv: 14, p: [0, 0.05, 0] }).cyl(4.4, 4.8, 0.45, 24, { c: '#c7c2b0', kind: 3, uv: 10, p: [0, 0.4, 0] });
+      // Plain risers; the paving pattern belongs on top.
+      s.b.cyl(6.61, 7.01, 0.5, 24, { c: '#8f8a7b', c2: '#bdb8a8', p: [0, 0.05, 0] }, true).cyl(4.41, 4.81, 0.45, 24, { c: '#9d9888', c2: '#cdc8b8', p: [0, 0.4, 0] }, true);
       s.b.add(new THREE.TorusGeometry(5.7, 0.07, 4, 40), { c: '#d9a94e', p: [0, 0.33, 0], r: [Math.PI / 2, 0, 0] });
-      s.b.cyl(1.1, 1.5, 1.1, 8, { c: '#8f8a7c', c2: '#bdb8a6', p: [0, 1.1, 0] });
+      // Lotus plinth under the crystal.
+      s.b.cyl(1.25, 1.5, 0.32, 16, { c: '#a8a392', c2: '#cfcab8', kind: 3, uv: 4, p: [0, 0.78, 0] }).cyl(0.8, 1.05, 0.42, 16, { c: '#8f8a7c', c2: '#c9c4b2', p: [0, 1.14, 0] });
+      s.b.add(new THREE.TorusGeometry(1.27, 0.045, 5, 24), { c: '#d9a94e', p: [0, 0.95, 0], r: [Math.PI / 2, 0, 0] });
+      for (let i = 0; i < 20; i++) {
+        const a = (i * TAU) / 10 + (i > 9 ? 0.31 : 0);
+        const q = i > 9 ? 1 : 0;
+        const petal = new THREE.SphereGeometry(1, 8, 8);
+        const pp = petal.attributes.position;
+        for (let v = 0; v < pp.count; v++) {
+          // Broad at the base, drawn to a point that curls outward.
+          const t = (pp.getY(v) + 1) / 2;
+          pp.setXYZ(v, pp.getX(v) * 0.05 + t * t * 0.2, t, pp.getZ(v) * (1 - t * t * 0.6));
+        }
+        petal.computeVertexNormals();
+        s.b.add(petal, { c: '#7fb3a2', c2: '#f6dfe0', p: [Math.cos(a) * (0.72 + q * 0.2), 1.12 - q * 0.1, Math.sin(a) * (0.72 + q * 0.2)], s: [1, 0.5 - q * 0.12, 0.23], r: [0, -a, 0] });
+      }
       s.plat(0, 0, 4.7, 4.7, 0.3);
       s.plat(0, 0, 3.1, 3.1, 0.62);
       s.solid(0, 0, 1.4, 0, 3);
@@ -93,17 +190,24 @@ export class World {
       const [x, z, r] = PLOTS[id];
       s.at(x, 0, z, r, () => {
         const w = id === 'hall' ? 17 : 9;
-        s.b.box(w, 0.3, id === 'hall' ? 11 : 8, { c: '#9d9886', kind: 3, uv: 5, p: [0, 0.02, 0] });
+        s.b.box(w, 0.3, id === 'hall' ? 11 : 8, { c: '#9d9886', kind: 3, p: [0, 0.02, 0] });
         for (const q of [-1, 1]) s.b.box(0.5, 0.8, 0.5, { c: '#aaa592', p: [q * (w / 2 - 0.4), 0.3, 3.4] });
       });
     }
-    for (const [x, z] of [[-14, -14], [14, -14], [18, 18], [-16, 22], [32, 26]]) s.at(x, 0, z, 1, () => lampPost(s));
+    for (const [x, z] of [[-14, -14], [14, -14], [23, 13], [-16, 22], [32, 26]]) s.at(x, 0, z, 1, () => lampPost(s));
     this.addSite(s, 900);
 
     this.heart = new THREE.Group();
     const hb = new Builder();
-    hb.add(new THREE.OctahedronGeometry(1, 0), { c: '#3fc9b4', c2: '#d8fff2', kind: 5, s: [0.8, 1.7, 0.8] });
-    for (let i = 0; i < 4; i++) hb.add(new THREE.OctahedronGeometry(1, 0), { c: '#58d8c2', c2: '#d8fff2', kind: 5, s: [0.2, 0.5, 0.2], p: [Math.cos((i * TAU) / 4) * 1.4, -0.4, Math.sin((i * TAU) / 4) * 1.4] });
+    const jade = { c: '#0c8f88', c2: '#7dffe4', kind: 7 };
+    hb.add(crystal(1), { ...jade, s: [0.62, 1.75, 0.62] });
+    // Lesser points lean out from the root of the great one.
+    for (let i = 0; i < 5; i++) {
+      const a = i * 1.257 + 0.3;
+      const k = 0.55 + (i % 3) * 0.14;
+      hb.add(crystal(i + 2), { ...jade, s: [0.27, k, 0.27], p: [Math.cos(a) * 0.5, -0.72 + k * 0.3, Math.sin(a) * 0.5], r: [Math.sin(a) * 0.5, i, -Math.cos(a) * 0.5] });
+    }
+    for (let i = 0; i < 6; i++) hb.add(crystal(i + 9), { ...jade, s: [0.09, 0.24, 0.09], p: [Math.cos((i * TAU) / 6) * 1.5, -0.3 + (i % 2) * 0.7, Math.sin((i * TAU) / 6) * 1.5], r: [0.2, i, 0.15] });
     this.heart.add(new THREE.Mesh(hb.build(), propMat));
     this.heartShell = new THREE.Mesh(new THREE.SphereGeometry(9, 28, 14, 0, TAU, 0, Math.PI / 2), qiMat('#7ff0d8', { opacity: 0, edge: 3 }));
     this.heartShell.visible = false;
@@ -126,6 +230,11 @@ export class World {
       if (cur) {
         this.group.remove(cur.mesh);
         cur.mesh.geometry.dispose();
+        this.fines.delete(cur.fine);
+        if (cur.fine.mesh) {
+          this.group.remove(cur.fine.mesh);
+          cur.fine.mesh.geometry.dispose();
+        }
         this.sectMeshes.delete(id);
       }
       if (!lv) continue;
@@ -134,7 +243,9 @@ export class World {
       s.at(x, 0.15, z, r, () => buildSect(s, id, lv));
       const mesh = s.mesh();
       this.group.add(mesh);
-      this.sectMeshes.set(id, { lv, mesh, solids: s.solids, plats: s.plats, pal: true });
+      const fine: Fine = { site: s, main: mesh, mesh: null };
+      this.fines.add(fine);
+      this.sectMeshes.set(id, { lv, mesh, fine, solids: s.solids, plats: s.plats, lamps: s.lamps, pal: true });
     }
     return changed;
   }
@@ -156,6 +267,8 @@ export class World {
       s.at(0, 0.5, 0, 0.6, () => hall(s, { w: 6, d: 6, pal: SECT_PAL, open: true, plinth: 0.6, fh: 3.1 }));
       for (let i = 0; i < 9; i++) {
         const t = i / 8;
+        // The pier ends where the bank rises to meet it.
+        if (g(-295 + t * 26, 467 - t * 12) > LAKE.level + 0.7) break;
         s.at(5 + t * 26, 0.55, -3 - t * 12, 0.43, () => {
           s.b.box(3.6, 0.14, 2, { c: i % 2 ? '#8a6242' : '#7a5538', p: [0, 0.15, 0] });
           s.b.cyl(0.12, 0.12, 5, 5, { c: '#4d3426', p: [1.4, -2.2, 0.9] }).cyl(0.12, 0.12, 5, 5, { c: '#4d3426', p: [1.4, -2.2, -0.9] });
@@ -165,17 +278,17 @@ export class World {
     }, 600, LAKE.level);
     one(-528, 72, (s) => s.at(0, 0, 0, 0.8, () => hall(s, { w: 6, d: 5, pal: { ...VILLAGE_PAL, wall: '#b9a56a', roof: '#6d6a44', roof2: '#a39a62' }, plinth: 0.5 })));
     one(462, 224, (s) => s.at(0, 0, 0, -0.6, () => hall(s, { w: 7, d: 7, pal: { ...SECT_PAL, roof: '#4a2a26', roof2: '#8a4a36' }, open: true, floors: 2, plinth: 0.8 })));
-    one(-596, -372, (s) => giantSword(s, 96), 1600);
+    one(-606, -339, (s) => giantSword(s, 96), 1600);
     one(70, -460, (s) => {
       s.at(0, 0, 0, 0.3, () => hall(s, { w: 10, d: 10, pal: RUIN_PAL, floors: 5, plinth: 1.2 }));
-      for (let i = 0; i < 6; i++) s.b.add(blob(1, 0.5, i, true), { c: '#8b98a4', c2: '#eef4f8', p: [Math.cos(i) * 11, 0.2, Math.sin(i) * 11], s: 1 + (i % 3) * 0.6 });
+      for (let i = 0; i < 6; i++) s.b.add(boulder(2, i), { c: '#8b98a4', c2: '#eef4f8', kind: 6, p: [Math.cos(i) * 11, 0.2, Math.sin(i) * 11], s: 1 + (i % 3) * 0.6 });
     }, 1300);
     // The demon rift: a broken black arch around a tear in the air.
     one(RIFT.x, RIFT.z, (s) => {
       for (let i = 0; i < 12; i++) {
         const a = Math.PI * (0.02 + (i / 11) * 0.96);
         if (i === 7) continue;
-        s.b.add(blob(1, 0.5, i, true), { c: '#1c1418', c2: '#4a2c34', p: [Math.cos(a) * 9, Math.sin(a) * 12 + 0.4, 0], s: [1.7, 2.1, 1.7], r: [0, i, a] });
+        s.b.add(boulder(2, i), { c: '#2c2026', c2: '#6a3f4a', kind: 6, p: [Math.cos(a) * 9, Math.sin(a) * 12 + 0.4, 0], s: [1.7, 2.1, 1.7], r: [0, i, a] });
       }
       for (let i = 0; i < 10; i++) {
         const a = i * 2.4;
@@ -203,10 +316,12 @@ export class World {
       if (rd < 4.2 || rd > 5.4 || this.hf.slopeAt(x, z).ny < 0.93) continue;
       if (Math.hypot(x - VILLAGE.x, z - VILLAGE.z) < 60 || Math.hypot(x - SECT.x, z - SECT.z) < 60) continue;
       if (lamps.solids.some((q) => Math.hypot(q.x - x, q.z - z) < 38)) continue;
-      lamps.at(x, this.hf.at(x, z), z, rng.range(0, 6), () => lampPost(lamps));
+      const q = new Site(x, this.hf.at(x, z), z);
+      q.at(0, 0, 0, rng.range(0, 6), () => lampPost(q));
+      lamps.solids.push(...q.solids);
+      this.addSite(q, 420);
       placed++;
     }
-    this.addSite(lamps, 1e9);
   }
 
   private isles() {
@@ -242,7 +357,7 @@ export class World {
     const geo = (() => {
       const b = new Builder();
       b.cyl(0.16, 0.34, 4.6, 6, { c: '#5a433a', p: [0, 2, 0] });
-      for (const [x, y, z, s] of [[-1.3, 4.3, 0.6, 1.5], [1.4, 4.6, -0.5, 1.6], [0.1, 5.7, 0, 1.9], [0.5, 4.4, 1.3, 1.2]]) b.add(blob(1, 0.4, x * 9), { c: '#d88ba6', c2: '#ffe9ee', p: [x, y, z], s: [s, s * 0.72, s], sway: 0.1 });
+      for (const [x, y, z, s] of [[-1.3, 4.3, 0.6, 1.5], [1.4, 4.6, -0.5, 1.6], [0.1, 5.7, 0, 1.9], [0.5, 4.4, 1.3, 1.2]]) b.add(blob(1, 0.4, x * 9), { c: '#ee86a8', c2: '#fff1f2', kind: 4, p: [x, y, z], s: [s, s * 0.72, s], sway: 0.1 });
       return b.build();
     })();
     const im = new THREE.InstancedMesh(geo, leafMat, pines.length);
@@ -284,20 +399,61 @@ export class World {
     this.addSite(s, 900);
   }
 
-  private shrines() {
-    const all = new Site(0, 0, 0);
-    const orbGeo = new Builder().add(new THREE.IcosahedronGeometry(0.42, 1), { c: '#6fe8d2', c2: '#eafff8', kind: 5 }).build();
-    const dimGeo = new Builder().add(new THREE.IcosahedronGeometry(0.34, 1), { c: '#6f7a78', c2: '#9aa5a0' }).build();
+  /** Table, stools and folding screen: by the village well, and in the maple pavilion. */
+  private teaCorners(set: Model | null) {
+    if (!set) return;
+    // Place, turn, and the height of the floor above the ground.
+    for (const [x, z, r, up] of [[57.6, 429.6, 2.4, 0], [462, 224, -0.6, 0.87]]) {
+      const y = this.hf.at(x, z);
+      this.place('teaset', set, x, y + up, z, r, 130);
+      const s = new Site(x, y, z);
+      s.at(0, 0, 0, r, () => {
+        s.solid(0, 0.5, 0.48, 0.48, up + 0.57);
+        for (const q of [-1, 1]) s.solid(q * 0.98, 0.48, 0.24, 0.24, up + 0.52);
+        s.solid(0, -0.56, 0.88, 0.2, up + 2.1);
+      });
+      this.solids.push(...s.solids);
+    }
+  }
+
+  /** Stands a sculpted model in the world, hidden beyond `far` metres. */
+  private place(name: string, model: Model, x: number, y: number, z: number, turn: number, far: number) {
+    const body = new THREE.Mesh(model.geo, model.mat);
+    body.name = name;
+    body.position.set(x, y, z);
+    body.rotation.y = turn;
+    body.castShadow = body.receiveShadow = true;
+    body.updateMatrixWorld();
+    body.matrixAutoUpdate = false;
+    this.group.add(body);
+    this.marks.push({ mesh: body, far });
+  }
+
+  private shrines(stone: Model | null) {
+    // A cut jade bead held in crossed bronze rings: dull stone until someone wakes it.
+    const bead = (lit: boolean) => {
+      const b = new Builder().add(crystal(4), lit ? { c: '#12a596', c2: '#a8fff0', kind: 7, s: [0.33, 0.52, 0.33] } : { c: '#5f6c6a', c2: '#9aa8a2', s: [0.31, 0.5, 0.31] });
+      const ring = lit ? { c: '#d9b066', c2: '#ffe6a8' } : { c: '#7d6a48', c2: '#a08a60' };
+      b.add(new THREE.TorusGeometry(0.62, 0.028, 5, 28), { ...ring, r: [1.2, 0.3, 0] }).add(new THREE.TorusGeometry(0.7, 0.024, 5, 28), { ...ring, r: [1.75, -0.5, 0] });
+      if (lit) for (let i = 0; i < 4; i++) b.add(crystal(i + 6), { c: '#6fe8d2', c2: '#eafff8', kind: 5, s: [0.05, 0.13, 0.05], p: [Math.cos((i * TAU) / 4) * 0.66, (i % 2) * 0.3 - 0.15, Math.sin((i * TAU) / 4) * 0.66] });
+      return b.build();
+    };
+    const orbGeo = bead(true);
+    const dimGeo = bead(false);
     for (const q of SHRINES) {
       const y = this.ground(q.x, q.z, q.id === 'isle' ? 400 : 200);
-      all.at(q.x, y, q.z, q.x * 0.1, () => shrine(all));
+      const all = new Site(q.x, y, q.z);
+      all.at(0, 0, 0, q.x * 0.1, () => shrine(all, !!stone));
+      this.addSite(all, 500);
+      if (stone) {
+        this.place('waystone', stone, q.x, y + WAYSTONE_SINK, q.z, q.x * 0.1, 500);
+      }
       const mesh = new THREE.Mesh(dimGeo, propMat);
       mesh.userData.lit = orbGeo;
       mesh.position.set(q.x, y + 2.3, q.z);
       this.group.add(mesh);
-      this.orbs.push({ id: q.id, mesh });
+      this.orbs.push({ id: q.id, mesh, y: y + 2.3 });
     }
-    this.addSite(all, 1e9);
   }
   lightShrine(id: string) {
     const o = this.orbs.find((q) => q.id === id);
@@ -434,6 +590,30 @@ export class World {
     return ZONES.find((q) => q.id === b)?.name ?? 'Azure Plain';
   }
 
+  private near: { l: Lamp; d: number }[] = [];
+  private crystalLamp: Lamp = { x: SECT.x + HEART[0], y: SECT.h + 4.2, z: SECT.z + HEART[1], r: 19, c: TEAL };
+  /** Give the shaders the six nearest lamps, each fading out before another takes its place. */
+  private light(at: THREE.Vector3) {
+    const near = this.near;
+    near.length = 0;
+    const add = (l: Lamp) => {
+      const d = Math.hypot(l.x - at.x, l.y - at.y, l.z - at.z);
+      if (d < 110) near.push({ l, d });
+    };
+    this.lamps.forEach(add);
+    for (const m of this.sectMeshes.values()) m.lamps.forEach(add);
+    if (this.heart.visible) add(this.crystalLamp);
+    near.sort((a, b) => a.d - b.d);
+    const end = Math.min(110, near[6]?.d ?? 110);
+    for (let i = 0; i < 6; i++) {
+      const q = near[i];
+      const k = q ? clamp((end - q.d) / (end * 0.18)) * (q.l.c === WARM ? 0.94 + 0.06 * Math.sin(U.uTime.value * 7 + q.l.x) : 1) : 0;
+      if (q) U.uLampP.value[i].set(q.l.x, q.l.y, q.l.z, q.l.r);
+      if (q) U.uLampC.value[i].set(q.l.c[0], q.l.c[1], q.l.c[2]).multiplyScalar(k);
+      else U.uLampC.value[i].set(0, 0, 0);
+    }
+  }
+
   update(dt: number, cam: THREE.PerspectiveCamera, yaw: number, focus: THREE.Vector3) {
     U.uTime.value += dt;
     const t = U.uTime.value;
@@ -450,10 +630,31 @@ export class World {
       const cz = l.mesh.position.z + bs.center.z;
       l.mesh.visible = Math.hypot(cx - cam.position.x, cz - cam.position.z) < l.far + bs.radius;
     }
+    let next: Fine | null = null;
+    let nd = Infinity;
+    for (const f of this.fines) {
+      const p = f.main.position;
+      const bs = f.main.geometry.boundingSphere!;
+      const d = Math.hypot(p.x + bs.center.x - cam.position.x, p.y + bs.center.y - cam.position.y, p.z + bs.center.z - cam.position.z) - bs.radius;
+      if (f.mesh) f.mesh.visible = d < this.fineR;
+      else if (d < nd) {
+        nd = d;
+        next = f;
+      }
+    }
+    // At most one site a frame: at once when it is wanted, otherwise in the title screen's spare time.
+    if (next && (nd < this.fineR + 25 || this.idle)) {
+      next.mesh = next.site.fine();
+      if (next.mesh) {
+        next.mesh.visible = nd < this.fineR;
+        this.group.add(next.mesh);
+      } else this.fines.delete(next);
+    }
     for (const o of this.orbs) {
       o.mesh.rotation.y = t;
-      o.mesh.position.y += Math.sin(t * 1.6) * 0.0016;
+      o.mesh.position.y = o.y + Math.sin(t * 1.6) * 0.09;
     }
+    if (U.uNight.value > 0.02) this.light(focus);
     this.meadow.visible = cam.position.y > 150;
     this.heart.children[0].rotation.y = t * 0.5;
     this.heart.children[0].position.y = Math.sin(t * 1.3) * 0.18;
@@ -496,53 +697,118 @@ function buildSect(s: Site, id: string, lv: number) {
   const P = SECT_PAL;
   if (id === 'hall') {
     hall(s, { w: 13 + lv, d: 8 + lv * 0.5, floors: lv, pal: P, plinth: 1.3, fh: 3.8 });
+    const f = 4 + lv * 0.25 + 3.9;
+    for (const q of [-1, 1]) {
+      ding(s, q * 4.4, f, 0.8, false);
+      potPlant(s, q * (6.2 + lv * 0.5), f - 0.9, '#ee86a8');
+    }
+    // Colours of the sect, flown round the court. Placed from the sect's centre.
+    for (const [x, z, r] of [[-15.5, 14, 0.4], [16, -6, -0.3], [-16.5, -4, 0.2], [12.5, -17.5, 0]]) s.at(x, 0, z, 0, () => banner(s, 0, 0, r));
   } else if (id === 'alchemy') {
     hall(s, { w: 7.5, d: 5.5, floors: lv > 1 ? 2 : 1, pal: P });
-    const c = (x: number) => {
-      s.b.add(new THREE.SphereGeometry(0.75, 10, 8), { c: '#4c5a4c', c2: '#8aa07a', p: [x, 1.35, 5.8], s: [1, 0.85, 1] }).cyl(0.62, 0.62, 0.12, 10, { c: '#ff8a3a', kind: 5, p: [x, 1.95, 5.8] });
-      for (let i = 0; i < 3; i++) s.b.cyl(0.08, 0.12, 0.9, 5, { c: '#3e4a40', p: [x + Math.cos(i * 2.1) * 0.5, 0.45, 5.8 + Math.sin(i * 2.1) * 0.5] });
-      s.solid(x, 5.8, 0.8, 0, 2);
-    };
-    c(-2.7);
-    if (lv > 1) c(2.7);
+    ding(s, -2.9, 6);
+    if (lv > 1) ding(s, 2.9, 6);
+    if (lv > 2) ding(s, 5.9, 3.4, 0.7);
+    for (let i = 0; i < 4; i++) jar(s, -5.6 + (i % 2) * 0.6, -1.6 + Math.floor(i / 2) * 0.65, 0.8 + (i % 3) * 0.15, ['#4a5a5a', '#6a4a3a', '#5a4a6a'][i % 3]);
+    basket(s, -5.5, 0.6, '#3f8a4c', '#a8e07a');
+    basket(s, -5.5, 1.5, '#c0303a', '#ff8a7a');
+    crate(s, 5.6, -1.6, 0.2);
   } else if (id === 'pavilion') {
     hall(s, { w: 6.5, d: 6.5, floors: lv, pal: P, open: true, plinth: 0.8 });
-    s.b.cyl(1.1, 1.2, 0.22, 16, { c: '#c65a4a', c2: '#e08a6a', p: [0, 0.98, 0] });
-  } else if (id === 'quarters') {
-    hall(s, { w: 11, d: 5, floors: Math.min(lv, 2), pal: { ...P, roof: '#39454f', roof2: '#6f8086' }, plinth: 0.5 });
-    if (lv > 2) s.at(-42 + 0.01, 0.15, 33, Math.PI / 2, () => hall(s, { w: 7, d: 5, pal: { ...P, roof: '#39454f', roof2: '#6f8086' }, plinth: 0.5 }));
-  } else if (id === 'garden') {
-    for (let r = 0; r < 2 + lv; r++) {
-      s.b.box(8, 0.35, 0.95, { c: '#5a4030', c2: '#6d4f38', p: [0, 0.2, -3.4 + r * 1.55] });
-      for (let i = 0; i < 9; i++) s.b.add(new THREE.OctahedronGeometry(0.27, 0), { c: '#3f8a4c', c2: i % 3 ? '#a8e07a' : '#8ff0d0', kind: i % 3 ? 0 : 5, s: [1, 1.5, 1], sway: 0.03, p: [-3.6 + i * 0.9, 0.66, -3.4 + r * 1.55], r: [0, i, 0] });
+    s.b.cyl(1.7, 1.75, 0.05, 28, { c: '#8a2f2a', c2: '#b8483a', p: [0, 0.9, 0] });
+    for (const r of [1.25, 1.6]) s.f.add(new THREE.TorusGeometry(r, 0.025, 4, 36), { c: '#d9b066', p: [0, 0.935, 0], r: [Math.PI / 2, 0, 0], s: [1, 1, 0.4] });
+    // Scroll table with brush, inkstone and open manual, and four cushions.
+    s.b.box(1.3, 0.09, 0.75, { c: '#5a2c20', kind: 9, p: [0, 1.3, 0] });
+    for (const q of [-1, 1]) {
+      s.f.box(0.1, 0.4, 0.66, { c: '#5a2c20', kind: 9, p: [q * 0.55, 1.08, 0] }).cyl(0.045, 0.045, 0.6, 8, { c: '#efe4c8', p: [q * 0.28, 1.39, 0], r: [Math.PI / 2, 0, 0] });
+      for (const e of [-1, 1]) s.b.cyl(0.3, 0.33, 0.13, 14, { c: '#2f6a68', c2: '#5aa89a', p: [q * 1.15, 0.99, e * 0.62] });
     }
-    for (const q of [-1, 1]) for (let i = 0; i < 6; i++) s.b.box(0.12, 1, 0.12, { c: '#7a5538', p: [q * 4.6, 0.5, -4 + i * 1.7] });
-    for (const q of [-1, 1]) s.b.box(0.08, 0.1, 9, { c: '#8a6242', p: [q * 4.6, 0.85, 0.2] });
+    s.f.box(0.54, 0.012, 0.52, { c: '#f6eed8', p: [0, 1.352, 0] });
+    for (let k = 0; k < 5; k++) s.f.box(0.02, 0.006, 0.4, { c: '#3a322c', p: [-0.2 + k * 0.1, 1.362, 0] });
+    s.f.cyl(0.05, 0.06, 0.12, 9, { c: '#5a7a86', p: [0.52, 1.4, -0.24] }).cyl(0.008, 0.012, 0.3, 5, { c: '#8a5e3e', p: [0.52, 1.55, -0.24], r: [0.2, 0, 0.2] }).box(0.16, 0.04, 0.12, { c: '#2a2a2e', p: [0.5, 1.36, 0.16] });
+  } else if (id === 'quarters') {
+    const pal = { ...P, roof: '#39454f', roof2: '#6f8086' };
+    hall(s, { w: 11, d: 5, floors: Math.min(lv, 2), pal, plinth: 0.5 });
+    clothRack(s, -8.2, -0.6, Math.PI / 2);
+    woodpile(s, 7.2, -1.4, Math.PI / 2);
+    barrel(s, 7.2, 0.2);
+    bench(s, 3.4, 4.6, 0);
+    if (lv > 2) s.at(-42 + 0.01, 0.15, 33, Math.PI / 2, () => hall(s, { w: 7, d: 5, pal, plinth: 0.5 }));
+    // Practice yard between the quarters and the hall.
+    s.at(-23, 0.02, -22, 0.7, () => {
+      for (let i = 0; i < Math.min(4, lv + 1); i++) dummy(s, -2.2 + i * 1.5, 0, 0);
+      weaponRack(s, 0, -2.6, 0, 6);
+    });
+  } else if (id === 'garden') {
+    const rows = 2 + lv;
+    for (let r = 0; r < rows; r++) {
+      const z = -3.4 + r * 1.55;
+      s.b.box(8, 0.3, 0.95, { c: '#7a5236', kind: 9, p: [0, 0.15, z] }).box(7.86, 0.1, 0.8, { c: '#3a2a1e', c2: '#4f3a28', p: [0, 0.3, z] });
+      for (let i = 0; i < 26; i++) s.f.ball(0.09, 0, { c: '#3a2a1e', c2: '#5f4632', p: [-3.8 + i * 0.304, 0.34, z + (hash2(i, r) - 0.5) * 0.6], s: [1.2, 0.5, 1] });
+      for (let i = 0; i < 10; i++) for (const e of [-0.2, 0.2]) herb(s, -3.6 + i * 0.8 + (e > 0 ? 0.3 : 0), 0.33, z + e, r % 3, i * 1.7 + e);
+      s.f.box(0.05, 0.6, 0.05, { c: '#7a5236', kind: 9, p: [-4.2, 0.4, z] }).box(0.34, 0.22, 0.03, { c: '#cfae78', kind: 9, p: [-4.2, 0.72, z + 0.03] });
+    }
+    const zz = -4.1 + rows * 1.55;
+    for (const q of [-1, 1]) {
+      const n = Math.ceil((zz + 4) / 1.5);
+      for (let i = 0; i <= n; i++) s.b.cyl(0.07, 0.08, 1.1, 7, { c: '#7a5538', kind: 9, p: [q * 4.7, 0.5, -4.2 + (i / n) * (zz + 4.2)] });
+      for (const y of [0.45, 0.85]) s.b.cyl(0.045, 0.045, zz + 4.4, 7, { c: '#9aa05a', p: [q * 4.7, y, (zz - 4.2) / 2], r: [Math.PI / 2, 0, 0] });
+    }
+    barrel(s, 5.5, -3.2);
+    basket(s, 5.5, -2.2, '#3f8a4c', '#a8e07a');
   } else if (id === 'vein') {
-    for (let i = 0; i < 5 + lv * 3; i++) {
+    for (let i = 0; i < 5 + lv * 2; i++) {
       const a = i * 2.4;
-      const r = 0.4 + i * 0.26;
-      s.b.add(new THREE.ConeGeometry(0.42, 1.6 + ((i * 7) % 5) * 0.4 + lv * 0.3, 5), { c: '#2f9a8c', c2: '#c9fff0', kind: 5, p: [Math.cos(a) * r, 1, Math.sin(a) * r], r: [Math.sin(a) * 0.4, a, -Math.cos(a) * 0.4] });
-      s.b.add(blob(1, 0.5, i, true), { c: '#6d6f68', c2: '#9ea093', p: [Math.cos(a) * (r + 0.7), 0.2, Math.sin(a) * (r + 0.7)], s: 0.7 });
+      const r = i ? 0.9 + i * 0.27 : 0;
+      crystals(s, Math.cos(a) * r, Math.sin(a) * r, (i ? 0.8 + ((i * 7) % 5) * 0.14 : 1.5) + lv * 0.1, i + 1);
     }
     s.solid(0, 0, 2, 0, 4);
+    s.lamp(0, 1.8, 0, 12, TEAL);
+    // Miners' corner.
+    handcart(s, 4.6, 2.6, 0.5);
+    crate(s, -4.6, 2.4, 0.4);
+    for (const q of [0, 1]) s.f.cyl(0.03, 0.035, 1.1, 6, { c: '#8a5e3e', kind: 9, p: [-4 + q * 0.3, 0.55, 2.9], r: [0.25, 0, q * 0.3 - 0.1] }).box(0.6, 0.06, 0.06, { c: '#4c5258', p: [-4 + q * 0.3 - q * 0.12, 1.06, 3.04], r: [0, 0.3, 0.1] });
   } else if (id === 'forge') {
     hall(s, { w: 7, d: 5.5, floors: 1, pal: { ...P, roof: '#3a3436', roof2: '#6e5f5a' }, plinth: 0.4 });
-    s.b.box(1.5, 5.5 + lv, 1.5, { c: '#6b6660', kind: 3, uv: 3, p: [4.6, 2.6, -1] }).box(1, 0.8, 0.2, { c: '#ff6a2a', kind: 5, p: [4.6, 1, -0.2] });
-    s.b.box(1.3, 0.35, 0.55, { c: '#4c5258', p: [-1.6, 0.95, 5.2] }).box(0.5, 0.8, 0.45, { c: '#5a4030', p: [-1.6, 0.4, 5.2] });
-    for (let i = 0; i < lv + 2; i++) s.b.box(0.09, 1.7, 0.03, { c: '#b9c9cc', p: [1 + i * 0.45, 1.1, 4.9], r: [-0.2, 0, 0] });
-    s.solid(4.6, -1, 0.9, 0.9, 6);
+    s.b.box(1.7, 2.2, 1.7, { c: '#7a746a', kind: 3, p: [5, 1.1, -0.6] }).box(1.15, 4 + lv, 1.15, { c: '#6b6660', kind: 3, p: [5, 3.2 + lv / 2, -0.7] }).box(1.35, 0.2, 1.35, { c: '#8f8a7b', p: [5, 5.2 + lv, -0.7] });
+    // Hearth mouth, coals and flame.
+    s.b.box(1, 0.9, 0.1, { c: '#1a1412', p: [5, 0.95, 0.26] }).box(0.9, 0.24, 0.16, { c: '#ff6a2a', c2: '#ffb04a', kind: 5, p: [5, 0.62, 0.28] });
+    for (let i = 0; i < 9; i++) s.f.add(boulder(1, i), { c: i % 3 ? '#2a2422' : '#ff7a2a', kind: i % 3 ? 6 : 5, p: [4.6 + (i % 5) * 0.2, 0.76, 0.34 + (i % 2) * 0.08], s: 0.1 });
+    for (let i = 0; i < 4; i++) s.f.add(new THREE.ConeGeometry(0.11, 0.5, 5), { c: '#ff6a2a', c2: '#ffe08a', kind: 5, p: [4.65 + i * 0.23, 0.98, 0.33], sway: 0.03 });
+    for (const q of [-1, 1]) s.f.box(0.2, 1.1, 0.24, { c: '#a39d8c', kind: 3, p: [5 + q * 0.62, 0.9, 0.3] });
+    s.f.box(1.5, 0.22, 0.3, { c: '#a39d8c', p: [5, 1.5, 0.3] });
+    // Anvil on its stump, hammer and glowing blank on top, quench trough beside it.
+    s.b.cyl(0.36, 0.42, 0.55, 12, { c: '#6a4a36', kind: 9, p: [-1.9, 0.28, 5.6] }).box(0.36, 0.2, 0.3, { c: '#3c4146', p: [-1.9, 0.65, 5.6] }).box(0.8, 0.2, 0.36, { c: '#4c5258', c2: '#7f8890', p: [-1.9, 0.84, 5.6] }).add(new THREE.ConeGeometry(0.17, 0.5, 9), { c: '#4c5258', c2: '#7f8890', p: [-1.28, 0.86, 5.6], r: [0, 0, -Math.PI / 2] });
+    s.f.box(0.6, 0.03, 0.07, { c: '#ff8a3a', c2: '#ffd08a', kind: 5, p: [-1.85, 0.96, 5.62], r: [0, 0.2, 0] }).cyl(0.025, 0.03, 0.5, 6, { c: '#8a5e3e', p: [-2.05, 1.0, 5.45], r: [0, 0.7, 1.5] }).box(0.12, 0.13, 0.24, { c: '#3a3e42', p: [-1.84, 1.03, 5.27], r: [0, 0.7, 0] });
+    s.b.box(1.3, 0.45, 0.6, { c: '#7a5236', kind: 9.5, p: [-3.7, 0.25, 5.4] }).box(1.18, 0.02, 0.48, { c: '#2a5a64', p: [-3.7, 0.46, 5.4] });
+    s.solid(-1.9, 5.6, 0.5, 0, 1.2);
+    s.solid(-3.7, 5.4, 0.7, 0.35, 0.8);
+    weaponRack(s, 2, 5, 0, Math.min(7, lv + 3));
+    barrel(s, 6.5, 0.6);
+    woodpile(s, 6.9, -1.6, Math.PI / 2);
+    s.solid(5, -0.6, 0.95, 0.95, 6);
+    s.lamp(5, 1.2, 1, 8);
   } else if (id === 'ward') {
     const n = 3 + lv;
     for (let i = 0; i < n; i++) {
       const a = (i / n) * TAU;
-      const x = Math.cos(a) * 3.2;
-      const z = Math.sin(a) * 3.2;
-      s.b.add(new THREE.CylinderGeometry(0.28, 0.5, 3 + lv * 0.5, 4), { c: '#5b6470', c2: '#9aa6ae', p: [x, 1.6, z], r: [0, a, 0] });
-      s.b.box(0.12, 1.8, 0.86, { c: '#7fe0ff', kind: 5, p: [x, 1.7, z], r: [0, -a, 0] });
-      s.solid(x, z, 0.5, 0, 3);
+      obelisk(s, Math.cos(a) * 3.2, Math.sin(a) * 3.2, 2.6 + lv * 0.45, -a);
+      // Links of light and bronze chain between neighbours.
+      const b = ((i + 1) / n) * TAU;
+      for (let k = 1; k < 9; k++) {
+        const t = k / 9;
+        const x = Math.cos(a) * 3.2 * (1 - t) + Math.cos(b) * 3.2 * t;
+        const z = Math.sin(a) * 3.2 * (1 - t) + Math.sin(b) * 3.2 * t;
+        s.f.add(new THREE.TorusGeometry(0.1, 0.024, 4, 9), { c: '#a87c3e', c2: '#d9b066', kind: 11, p: [x, 1.75 - Math.sin(t * Math.PI) * 0.45, z], s: [1.4, 0.8, 1], r: [k % 2 ? Math.PI / 2 : 0, -Math.atan2(Math.sin(b) - Math.sin(a), Math.cos(b) - Math.cos(a)), 0] });
+      }
     }
-    s.b.add(new THREE.TorusGeometry(3.2, 0.09, 4, 32), { c: '#7fe0ff', kind: 5, p: [0, 0.3, 0], r: [Math.PI / 2, 0, 0] });
+    s.b.cyl(3.9, 4, 0.12, 40, { c: '#8f979c', kind: 6, p: [0, 0.14, 0] });
+    for (const r of [3.2, 1.7, 0.7]) s.b.add(new THREE.TorusGeometry(r, 0.05, 4, 40), { c: '#7fe0ff', kind: 5, p: [0, 0.21, 0], r: [Math.PI / 2, 0, 0], s: [1, 1, 0.5] });
+    for (let i = 0; i < 8; i++) {
+      const a = (i * TAU) / 8;
+      s.f.box(1.4, 0.03, 0.06, { c: '#7fe0ff', kind: 5, p: [Math.cos(a) * 2.45, 0.22, Math.sin(a) * 2.45], r: [0, -a, 0] });
+      for (let k = 0; k < 3; k++) for (const e of (i >> k) & 1 ? [-1, 1] : [0]) s.f.box(0.05, 0.03, (i >> k) & 1 ? 0.16 : 0.42, { c: '#c9f4ff', kind: 5, p: [Math.cos(a) * (1 + k * 0.17) - Math.sin(a) * e * 0.13, 0.22, Math.sin(a) * (1 + k * 0.17) + Math.cos(a) * e * 0.13], r: [0, -a, 0] });
+    }
   }
   if (id !== 'vein' && id !== 'ward' && id !== 'garden') for (const q of [-1, 1]) lantern(s, q * 1.6, 2.7, 4.4);
 }

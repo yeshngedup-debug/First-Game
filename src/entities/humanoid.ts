@@ -62,55 +62,128 @@ function buildBody(L: Look) {
     const w = smooth(y0, y1, y);
     return [lo, 1 - w, hi, w];
   };
+  const mix = (a: string, c: string, k: number) => '#' + new THREE.Color(a).lerp(new THREE.Color(c), k).getHexString();
+  const lum = (c: string) => { const q = new THREE.Color(c); return q.r * 0.3 + q.g * 0.59 + q.b * 0.11; };
+  // Coat takes the darker of the two cloth colours, so every robe reads as two layers.
+  const deep = lum(L.robe) > lum(L.trim) ? L.trim : mix(L.robe, L.inner.length && lum(L.inner) < lum(L.robe) ? L.inner : '#1c2430', 0.42);
+  const coat = mix(deep, '#101820', 0.12);
   // Torso.
   const waist = f ? 0.108 : 0.128;
-  b.add(lathe([[0.132, 0.96], [waist, 1.05], [f ? 0.122 : 0.14, 1.16], [f ? 0.15 : 0.17, 1.27], [f ? 0.146 : 0.178, 1.37], [f ? 0.115 : 0.14, 1.45], [0.052, 1.505]], 16), {
-    c: L.robe, c2: L.robe, s: [W * 1.03, 1, 0.76], skin: (x, y) => (y < 1.12 ? vert(0.98, 1.12, B.hips, B.spine)(x, y) : vert(1.14, 1.28, B.spine, B.chest)(x, y)),
-  });
-  // Crossed collar.
-  b.box(0.085, 0.17, 0.02, { c: L.inner, p: [0, 1.395, f ? 0.074 : 0.084], r: [-0.3, 0, 0], bone: B.chest, line: false });
-  for (const q of [-1, 1]) b.box(0.034, 0.29, 0.022, { c: L.trim, p: [q * 0.042, 1.355, f ? 0.107 : 0.122], r: [-0.2, 0, q * -0.36], bone: B.chest, line: false });
-  b.cyl(0.045, 0.055, 0.12, 8, { c: skin, p: [0, 1.52, -0.004], bone: B.head }, true);
+  const prof: [number, number][] = [[0.132, 0.96], [waist, 1.05], [f ? 0.122 : 0.14, 1.16], [f ? 0.15 : 0.166, 1.27], [f ? 0.15 : 0.176, 1.36], [f ? 0.128 : 0.152, 1.43], [0.09, 1.478], [0.05, 1.505]];
+  const torsoSkin = (x: number, y: number) => (y < 1.12 ? vert(0.98, 1.12, B.hips, B.spine)(x, y) : vert(1.14, 1.28, B.spine, B.chest)(x, y));
+  b.add(lathe(prof, 18), { c: L.robe, c2: L.robe, kind: 13, s: [W * 1.03, 1, 0.76], skin: torsoSkin });
+  const rad = (y: number) => {
+    let i = 0;
+    while (i < prof.length - 2 && prof[i + 1][1] < y) i++;
+    return lerp(prof[i][0], prof[i + 1][0], clamp((y - prof[i][1]) / (prof[i + 1][1] - prof[i][1])));
+  };
+  /** A strip of cloth lying on the torso: `fn` gives angle, height and half-width along it. */
+  const ribbon = (n: number, off: number, c: string, kind: number, fn: (t: number) => [number, number, number]) => {
+    const pos: number[] = [];
+    const idx: number[] = [];
+    for (let i = 0; i <= n; i++) {
+      const [a, y, w] = fn(i / n);
+      // Enough columns to follow the chest instead of cutting through it.
+      for (const q of [-1, -0.5, 0, 0.5, 1]) {
+        const r = rad(y) + off;
+        const A = a + (q * w) / r;
+        pos.push(Math.sin(A) * r * W * 1.03, y, Math.cos(A) * r * 0.76 + off * 0.3);
+      }
+      if (i < n)
+        for (let k = i * 5; k < i * 5 + 4; k++) idx.push(k, k + 1, k + 5, k + 1, k + 6, k + 5, k, k + 5, k + 1, k + 1, k + 5, k + 6);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    // Both faces share vertices, so the outward normal is set by hand.
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(pos.flatMap((_, i) => (i % 3 ? [] : [pos[i], 0.03, pos[i + 2] * 1.5])), 3));
+    g.setIndex(idx);
+    b.add(g, { c, kind, skin: torsoSkin, line: false });
+  };
+  // Under-robe in the opening, then the crossed collar, left over right.
+  ribbon(12, 0.005, L.inner, 0, (t) => [0, lerp(1.24, 1.485, t), lerp(0.004, 0.062, t)]);
+  const lapel = (q: number) => (t: number): [number, number, number] => [lerp(q * 0.95, q * -0.3, Math.pow(t, 1.25)), lerp(1.492, 1.09, t), 0.019];
+  ribbon(12, 0.008, L.trim, 12, lapel(-1));
+  ribbon(12, 0.013, L.trim, 12, lapel(1));
+  b.add(lathe([[0.06, 1.47], [0.054, 1.5], [0.057, 1.525]], 14, 0.75, Math.PI * 2 - 1.5), { c: L.trim, s: [1.08, 1, 1.02], p: [0, 0, -0.006], bone: B.chest, line: false });
+  b.cyl(0.04, 0.048, 0.12, 10, { c: skin, p: [0, 1.52, -0.004], bone: B.head }, true);
   // Belt and sash.
-  b.cyl(waist + 0.03, waist + 0.04, 0.095, 16, { c: L.trim, p: [0, 1.025, 0], s: [W * 1.03, 1, 0.88], bone: B.hips }, true);
-  b.ball(0.026, 0, { c: '#6fd6bd', p: [0, 1.03, waist * 0.88 + 0.03], bone: B.hips, line: false });
-  for (const q of [-1, 1]) b.box(0.045, 0.44, 0.012, { c: L.trim, c2: L.trim, p: [0.05 + q * 0.026, 0.8, 0.166 + q * 0.004], r: [-0.11, 0, q * 0.05], bone: B.skirtF, line: false });
-  // Robe skirts, open at both sides.
-  const hem: [number, number][] = [[waist + 0.012, 1.05], [0.16, 0.92], [0.185, 0.74], [0.21, 0.5], [0.236, 0.26], [0.252, f ? 0.1 : 0.17]];
+  b.cyl(waist + 0.024, waist + 0.032, 0.1, 18, { c: L.trim, kind: 12, p: [0, 1.03, 0], s: [W * 1.03, 1, 0.88], bone: B.hips }, true);
+  for (const y of [0.988, 1.074]) b.cyl(waist + 0.031, waist + 0.033, 0.014, 18, { c: '#d9b25e', p: [0, y, 0], s: [W * 1.03, 1, 0.88], bone: B.hips, line: false }, true);
+  b.ball(0.024, 1, { c: '#6fd6bd', c2: '#c9fff0', p: [0, 1.03, waist * 0.88 + 0.03], s: [1, 1.1, 0.6], bone: B.hips, line: false });
+  // Belt plaque: a gold setting around the jade, with small studs along the sash.
+  b.add(new THREE.TorusGeometry(0.03, 0.006, 5, 16), { c: '#e9c46a', p: [0, 1.03, waist * 0.88 + 0.034], s: [1, 1.1, 0.7], bone: B.hips, line: false });
+  for (const q of [-1, 1]) for (const k of [1, 2]) b.ball(0.009, 0, { c: '#e9c46a', p: [Math.sin(q * k * 0.34) * (waist + 0.036) * W * 1.03, 1.03, Math.cos(q * k * 0.34) * (waist + 0.036) * 0.88], bone: B.hips, line: false });
+  for (const q of [-1, 1]) b.box(0.036, 0.5, 0.01, { c: mix(L.trim, L.robe, 0.25), c2: L.trim, p: [q * 0.024, 0.77, 0.172 + q * 0.003], r: [-0.12, 0, q * 0.045], bone: B.skirtF, line: false });
+  // Jade pendant and tassel at the hip.
+  b.ball(0.02, 0, { c: '#7fd8be', p: [0.125, 0.86, 0.125], s: [1, 1.2, 0.5], bone: B.skirtF, line: false }).cyl(0.004, 0.012, 0.15, 5, { c: '#c8485a', p: [0.125, 0.765, 0.13], bone: B.skirtF, line: false });
+  // Robe skirts, open at both sides, falling in soft pleats.
+  const hem: [number, number][] = [[waist + 0.012, 1.05], [0.158, 0.92], [0.182, 0.74], [0.208, 0.5], [0.238, 0.26], [0.262, f ? 0.09 : 0.15]];
   const sk = (bone: number) => (_x: number, y: number): [number, number, number, number] => {
     const w = smooth(1.02, 0.72, y);
     return [B.hips, 1 - w, bone, w];
   };
   const half = Math.PI * 0.94;
-  b.add(lathe(hem, 10, -half / 2, half), { c: L.robe, c2: L.robe, s: [W, 1, 0.86], skin: sk(B.skirtF) });
-  b.add(lathe(hem, 10, Math.PI - half / 2, half), { c: L.robe, c2: L.robe, s: [W, 1, 0.86], skin: sk(B.skirtB) });
+  const pleat = (g: THREE.BufferGeometry, n: number, k = 0.085) =>
+    reshape(g, (x, y, z) => {
+      const w = smooth(1.0, 0.3, y);
+      const s = 1 + (Math.sin(Math.atan2(x, z) * n) * k - 0.02) * w;
+      return [x * s, y, z * s];
+    });
   const last = hem[5];
-  const band: [number, number][] = [[last[0] - 0.008, last[1] + 0.055], [last[0] + 0.004, last[1]]];
-  b.add(lathe(band, 10, -half / 2, half), { c: L.trim, s: [W * 1.01, 1, 0.87], skin: sk(B.skirtF) });
-  b.add(lathe(band, 10, Math.PI - half / 2, half), { c: L.trim, s: [W * 1.01, 1, 0.87], skin: sk(B.skirtB) });
+  const band: [number, number][] = [[last[0] - 0.007, last[1] + 0.05], [last[0] + 0.004, last[1]]];
+  const hemC = mix(L.robe, L.trim, 0.3);
+  for (const [bone, mid] of [[B.skirtF, 0], [B.skirtB, Math.PI]] as const) {
+    b.add(pleat(lathe(hem, 26, mid - half / 2, half), 13), { c: hemC, c2: L.robe, kind: 13, s: [W, 1, 0.86], skin: sk(bone) });
+    b.add(pleat(lathe(band, 26, mid - half / 2, half), 13), { c: L.trim, kind: 12, s: [W * 1.01, 1, 0.87], skin: sk(bone) });
+  }
+  // Long open coat over the back.
+  const tail: [number, number][] = hem.map(([r, y], i) => [r + 0.014 + i * 0.004, i === 5 ? 0.24 : y]);
+  tail[4] = [0.242, 0.4];
+  const wide = Math.PI * 0.98;
+  b.add(pleat(lathe(tail, 22, Math.PI - wide / 2, wide), 9, 0.07), { c: mix(coat, L.robe, 0.12), c2: coat, kind: 13, s: [W, 1, 0.88], skin: sk(B.skirtB) });
+  b.add(pleat(lathe([[tail[5][0] - 0.004, 0.275], [tail[5][0] + 0.004, 0.24]], 22, Math.PI - wide / 2, wide), 9, 0.07), { c: '#d9b25e', s: [W * 1.005, 1, 0.885], skin: sk(B.skirtB), line: false });
+  const open = 0.98;
+  b.add(lathe(prof.slice(1, 7).map(([r, y]) => [r + 0.011, y]), 16, open, Math.PI * 2 - open * 2), { c: coat, s: [W * 1.04, 1, 0.79], skin: torsoSkin });
   // Limbs.
   for (const q of [1, -1]) {
     const S = q > 0 ? 'L' : 'R';
     const sx = q * 0.172;
-    b.ball(0.062, 1, { c: L.robe, p: [sx * 0.9, 1.405, 0], s: [1.05, 0.95, 1.02], bone: B[`uArm${S}`] });
-    b.cyl(0.057, 0.054, 0.27, 9, { c: L.robe, p: [sx, 1.285, 0], bone: B[`uArm${S}`] }, true);
-    b.ball(0.053, 0, { c: L.robe, p: [sx, 1.15, 0], bone: B[`fArm${S}`] });
-    // Wide sleeve hangs lower at the back.
-    b.add(reshape(new THREE.CylinderGeometry(0.052, 0.104, 0.27, 10, 2, true), (x, y, z) => [x * 0.82, y - (y < 0 && z < 0 ? -z * 0.9 : 0), z * 1.25]), { c: L.robe, p: [sx, 1.02, -0.008], bone: B[`fArm${S}`] });
-    b.add(reshape(new THREE.CylinderGeometry(0.1, 0.107, 0.035, 10, 1, true), (x, y, z) => [x * 0.84, y - (z < 0 ? -z * 0.9 : 0), z * 1.27]), { c: L.trim, p: [sx, 0.89, -0.008], bone: B[`fArm${S}`] });
-    b.cyl(0.034, 0.03, 0.12, 6, { c: skin, p: [sx, 0.91, 0], bone: B[`fArm${S}`] }, true);
-    b.ball(0.036, 0, { c: skin, p: [sx, 0.845, 0.006], s: [0.8, 1.35, 1], bone: B[`hand${S}`] });
+    const [ua, fa] = [B[`uArm${S}`], B[`fArm${S}`]];
+    // One flowing sleeve from shoulder to cuff, bending with the elbow and draping at the back.
+    const arm = (_x: number, y: number): [number, number, number, number] => {
+      if (y > 1.3) {
+        const w = smooth(1.45, 1.36, y);
+        return [B.chest, 1 - w, ua, w];
+      }
+      const w = smooth(1.21, 1.09, y);
+      return [ua, 1 - w, fa, w];
+    };
+    const drape = (g: THREE.BufferGeometry) => reshape(g, (x, y, z) => {
+      const t = smooth(1.12, 0.88, y);
+      const hi = smooth(1.36, 1.44, y);
+      return [x * (1 - t * 0.2) - q * hi * 0.035, y - (z < 0 ? -z * 1.15 * t : 0), z * (1 + t * 0.32)];
+    });
+    b.add(drape(lathe([[0.012, 1.462], [0.04, 1.45], [0.058, 1.415], [0.063, 1.36], [0.059, 1.27], [0.057, 1.17], [0.064, 1.08], [0.084, 0.98], [0.112, 0.885]], 14)), { c: mix(L.robe, L.trim, 0.16), c2: L.robe, p: [sx, 0, 0], skin: arm });
+    b.add(drape(lathe([[0.108, 0.915], [0.117, 0.88]], 14)), { c: L.trim, kind: 12, p: [sx, 0, 0], skin: arm });
+    // Dark lining, so the open cuff has depth.
+    b.add(drape(lathe([[0.02, 0.96], [0.108, 0.888]], 14)), { c: mix(L.trim, '#14181c', 0.62), p: [sx, 0, 0], bone: fa, line: false });
+    b.cyl(0.032, 0.026, 0.16, 8, { c: skin, p: [sx, 0.905, 0], bone: fa }, true);
+    // Hand: palm, fingers curled as one, thumb.
+    b.ball(0.034, 1, { c: skin, p: [sx, 0.832, 0.004], s: [0.62, 1.05, 0.95], bone: B[`hand${S}`] });
+    b.ball(0.026, 1, { c: skin, p: [sx - q * 0.004, 0.79, 0.01], s: [0.62, 1.25, 1.05], bone: B[`hand${S}`] });
+    b.ball(0.012, 0, { c: skin, p: [sx - q * 0.012, 0.825, 0.036], s: [0.9, 2, 0.9], r: [-0.4, 0, 0], bone: B[`hand${S}`] });
     const lx = q * 0.09;
     b.cyl(0.082, 0.062, 0.45, 8, { c: L.inner, p: [lx, 0.7, 0], bone: B[`thigh${S}`] }, true);
     b.ball(0.063, 0, { c: L.inner, p: [lx, 0.48, 0], bone: B[`shin${S}`] });
-    b.cyl(0.062, 0.052, 0.38, 8, { c: '#2c2a30', c2: '#3c3a42', p: [lx, 0.27, 0], bone: B[`shin${S}`] }, true);
+    b.cyl(0.064, 0.05, 0.38, 10, { c: '#2c2a30', c2: '#3c3a42', p: [lx, 0.27, 0], bone: B[`shin${S}`] }, true);
+    b.cyl(0.067, 0.066, 0.025, 10, { c: L.trim, p: [lx, 0.44, 0], bone: B[`shin${S}`], line: false }, true);
     b.ball(0.055, 1, { c: '#26242a', p: [lx, 0.045, 0.045], s: [0.85, 0.75, 1.95], bone: B[`foot${S}`] });
     b.box(0.09, 0.022, 0.21, { c: '#e6ddc8', p: [lx, 0.011, 0.045], bone: B[`foot${S}`] });
   }
   // Head.
   b.add(reshape(new THREE.SphereGeometry(1, 20, 16), (x, y, z) => headShape(x, y, z, f)), { c: skin, bone: B.head });
   for (const q of [-1, 1]) b.ball(0.024, 0, { c: skin, p: [q * 0.106, 1.625, -0.004], s: [0.45, 1.2, 0.8], bone: B.head });
-  b.add(new THREE.ConeGeometry(0.012, 0.034, 4), { c: skin, p: [0, 1.612, 0.117], r: [0.5, 0, 0], bone: B.head, line: false });
+  b.ball(0.0085, 1, { c: skin, p: [0, 1.603, 0.1135], s: [0.9, 1.1, 1.1], bone: B.head, line: false });
   // Hair cap: the face opening is tucked inside the skull.
   b.add(
     reshape(new THREE.SphereGeometry(1, 24, 18), (x, y, z) => {
@@ -118,10 +191,16 @@ function buildBody(L: Look) {
       const nape = y < -0.55;
       return headShape(x, y, z, f, open || nape ? 0.8 : 1.1 + (y > 0 ? 0.03 : 0));
     }),
-    { c: L.hair, bone: B.head },
+    { c: L.hair, c2: mix(L.hair, '#8fa0b8', 0.16), bone: B.head },
   );
   const strand = (x: number, y: number, z: number, len: number, w: number, rx: number, rz: number, bone = B.head) =>
-    b.add(new THREE.ConeGeometry(w, len, 5), { c: L.hair, p: [x + Math.sin(rz) * len * 0.5, y - (Math.cos(rz) * len) / 2, z + Math.sin(rx) * len * -0.5], r: [Math.PI + rx, 0, -rz], s: [1, 1, 0.45], bone, line: false });
+    b.add(
+      // A lock of hair: rounded where it leaves the scalp, fine at the tip.
+      reshape(new THREE.SphereGeometry(1, 7, 8), (a, u, c) => {
+        const t = (u + 1) / 2;
+        const k = w * (0.35 + 0.75 * t);
+        return [a * k, u * len * 0.5, c * k];
+      }), { c: L.hair, c2: mix(L.hair, '#8fa0b8', 0.1), p: [x + Math.sin(rz) * len * 0.5, y - (Math.cos(rz) * len) / 2, z + Math.sin(rx) * len * -0.5], r: [rx, 0, rz], s: [1, 1, 0.5], bone, line: false });
   for (const [x, l, rz] of f ? [[-0.075, 0.13, -0.25], [-0.045, 0.085, -0.1], [0.05, 0.09, 0.15], [0.08, 0.13, 0.25]] : [[-0.07, 0.1, -0.5], [-0.03, 0.12, -0.2], [0.04, 0.13, 0.35], [0.078, 0.1, 0.5]]) strand(x, 1.745, 0.095 - Math.abs(x) * 0.35, l, 0.026, -0.12, rz);
   for (const q of [-1, 1]) strand(q * 0.103, 1.67, 0.05, f ? 0.36 : 0.26, 0.02, 0.03, q * 0.05);
   const fall = (len: number, w: number, top: number, z: number, th = 0.42) =>
@@ -139,6 +218,20 @@ function buildBody(L: Look) {
         },
       },
     );
+  // Silk ribbons tied into the hair stream with it.
+  const tie = (x: number, y: number, z: number) => {
+    for (const q of [-1, 1])
+      b.add(
+        reshape(new THREE.BoxGeometry(0.02, 0.56, 0.004, 1, 7, 1), (a, u, w) => {
+          const t = 0.28 - u;
+          return [x + q * (0.014 + t * 0.1) + a, y - t, z - Math.sin(t * 5) * 0.02 - t * 0.05 + w];
+        }),
+        { c: L.trim, line: false, skin: (_x, u) => (u > y - 0.26 ? [B.head, 1 - smooth(y - 0.02, y - 0.26, u), B.hair1, smooth(y - 0.02, y - 0.26, u)] : [B.hair1, 1 - smooth(y - 0.26, y - 0.5, u), B.hair2, smooth(y - 0.26, y - 0.5, u)]) },
+      );
+  };
+  if (L.style === 'long') tie(0, 1.79, -0.125);
+  else if (L.style === 'knot') tie(0, 1.785, -0.125);
+  else if (L.style === 'tail') tie(0, 1.79, -0.2);
   if (L.style === 'long') {
     fall(f ? 0.92 : 0.75, 0.108, 1.72, -0.078);
     b.ball(0.045, 0, { c: L.hair, p: [0, 1.8, -0.05], bone: B.head }).cyl(0.008, 0.008, 0.2, 4, { c: '#dfe9ff', p: [0, 1.8, -0.05], r: [0, 0.4, 1.45], bone: B.head });
@@ -166,87 +259,119 @@ function faceTexture(L: Look) {
   const hit = faceCache.get(id);
   if (hit) return hit;
   const c = document.createElement('canvas');
-  c.width = c.height = 256;
+  c.width = c.height = 512;
   const g = c.getContext('2d')!;
+  g.scale(2, 2);
   g.lineCap = 'round';
-  for (const q of [-1, 1]) {
+  const soft = (x: number, y: number, r: number, c: string, sy = 1) => {
     g.save();
-    g.translate(128 + q * 46, 108);
-    g.scale(q * 1.24, 1.3);
-    // Almond eye, outer corner lifted.
-    const h = L.female ? 13 : 9;
-    g.beginPath();
-    g.moveTo(-20, 5);
-    g.quadraticCurveTo(-4, -h - 4, 24, -6);
-    g.quadraticCurveTo(8, h, -20, 5);
-    g.fillStyle = '#fdfaf4';
+    g.translate(x, y);
+    g.scale(1, sy);
+    const gr = g.createRadialGradient(0, 0, 0, 0, 0, r);
+    gr.addColorStop(0, c);
+    gr.addColorStop(1, c.replace(/[\d.]+\)$/, '0)'));
+    g.fillStyle = gr;
+    g.fillRect(-r, -r, r * 2, r * 2);
+    g.restore();
+  };
+  const F = L.female;
+  const iris = new THREE.Color(L.eye);
+  const tone = (k: number) => '#' + iris.clone().multiplyScalar(k).getHexString();
+  for (const q of [-1, 1]) {
+    soft(128 + q * 62, 146, 27, F ? 'rgba(240,120,110,0.34)' : 'rgba(226,120,96,0.16)', 0.62);
+    g.save();
+    g.translate(128 + q * 47, 112);
+    g.scale(q * 1.16, 1.22);
+    // Lid shadow sinks the eye into the face.
+    soft(2, -9, 30, 'rgba(150,84,72,0.26)', 0.6);
+    const h = F ? 19 : 14;
+    const eye = () => {
+      g.beginPath();
+      g.moveTo(-20, 6);
+      g.bezierCurveTo(-14, -h + 1, 8, -h - 4, 24, -5);
+      g.bezierCurveTo(20, 9, 4, 14, -9, 12);
+      g.quadraticCurveTo(-17, 11, -20, 6);
+    };
+    eye();
+    g.fillStyle = '#fbf6f0';
     g.fill();
     g.save();
     g.clip();
-    g.fillStyle = L.eye;
+    const ig = g.createLinearGradient(0, -14, 0, 13);
+    ig.addColorStop(0, tone(0.28));
+    ig.addColorStop(0.5, tone(0.9));
+    ig.addColorStop(1, tone(1.9));
+    g.fillStyle = ig;
     g.beginPath();
-    g.ellipse(2, -1, 9.5, 11.5, 0, 0, 7);
+    g.ellipse(2, -1, F ? 11.5 : 10, F ? 14.5 : 12.5, 0, 0, 7);
     g.fill();
-    g.fillStyle = '#15121a';
+    g.strokeStyle = tone(0.2);
+    g.lineWidth = 1.4;
+    g.stroke();
+    g.fillStyle = '#120f16';
     g.beginPath();
-    g.ellipse(2, -2, 5, 7, 0, 0, 7);
+    g.ellipse(2, -1.5, 4.6, 6.4, 0, 0, 7);
     g.fill();
-    g.fillStyle = 'rgba(20,16,26,.35)';
-    g.fillRect(-24, -20, 54, 13);
+    // Shade cast by the upper lid.
+    const sg = g.createLinearGradient(0, -h, 0, 1);
+    sg.addColorStop(0, 'rgba(30,18,30,.6)');
+    sg.addColorStop(1, 'rgba(30,18,30,0)');
+    g.fillStyle = sg;
+    g.fillRect(-26, -24, 60, 26);
     g.fillStyle = '#fff';
     g.beginPath();
-    g.arc(q > 0 ? 5 : -1, -5, 3, 0, 7);
+    g.ellipse(2 + q * 4, -6.5, 3.5, 4, 0, 0, 7);
+    g.fill();
+    g.globalAlpha = 0.75;
+    g.beginPath();
+    g.arc(2 - q * 4, 6, 1.8, 0, 7);
     g.fill();
     g.restore();
-    g.strokeStyle = '#1c161c';
-    g.lineWidth = L.female ? 5 : 4;
+    // Upper lashes: a tapering stroke, not a uniform line.
+    g.fillStyle = '#1d1419';
     g.beginPath();
-    g.moveTo(-20, 4);
-    g.quadraticCurveTo(-4, -h - 5, 26, -8);
-    g.stroke();
-    if (L.female) {
-      g.lineWidth = 3;
-      g.beginPath();
-      g.moveTo(22, -8);
-      g.lineTo(31, -15);
-      g.stroke();
-    }
-    g.strokeStyle = 'rgba(120,70,60,.45)';
-    g.lineWidth = 1.6;
-    g.beginPath();
-    g.moveTo(-14, 7);
-    g.quadraticCurveTo(6, h + 1, 20, -2);
-    g.stroke();
-    g.strokeStyle = L.hair;
-    g.lineWidth = L.female ? 4.5 : 7;
-    g.beginPath();
-    g.moveTo(-19, -24);
-    g.quadraticCurveTo(4, L.female ? -36 : -34, 29, -25);
-    g.stroke();
-    g.fillStyle = 'rgba(232,120,105,.16)';
-    g.beginPath();
-    g.ellipse(10, 34, 19, 11, 0, 0, 7);
+    g.moveTo(-21, 7);
+    g.bezierCurveTo(-15, -h, 8, -h - 5, F ? 31 : 27, F ? -11 : -7);
+    g.bezierCurveTo(12, -h + 2, -10, -h + 4, -21, 7);
     g.fill();
+    g.strokeStyle = 'rgba(120,64,54,.5)';
+    g.lineWidth = 1.3;
+    g.beginPath();
+    g.moveTo(-9, 13);
+    g.quadraticCurveTo(10, 14.5, 21, 1);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(-14, -h + 3);
+    g.quadraticCurveTo(4, -h - 9, 24, -h + 1);
+    g.stroke();
+    // Brow, thick at the nose and fine at the temple.
+    g.fillStyle = L.hair;
+    g.globalAlpha = 0.86;
+    const w = F ? 3.2 : 5.4;
+    g.beginPath();
+    g.moveTo(-20, -h - 11);
+    g.quadraticCurveTo(4, -h - (F ? 21 : 19), 31, -h - (F ? 11 : 13));
+    g.quadraticCurveTo(4, -h - (F ? 21 : 19) + w * 1.7, -20, -h - 11 + w);
+    g.fill();
+    g.globalAlpha = 1;
     g.restore();
   }
-  g.strokeStyle = 'rgba(150,90,70,.55)';
-  g.lineWidth = 2.4;
+  // Nose and mouth are only hinted at.
+  soft(128, 163, 9, 'rgba(176,96,74,0.4)', 0.5);
+  soft(128, 206, 15, 'rgba(176,96,74,0.2)', 0.4);
+  g.fillStyle = F ? 'rgba(206,84,86,.92)' : 'rgba(184,104,90,.72)';
+  const mw = F ? 12 : 14;
   g.beginPath();
-  g.moveTo(123, 160);
-  g.quadraticCurveTo(128, 164, 133, 160);
-  g.stroke();
-  g.fillStyle = L.female ? '#c65a58' : '#b9776a';
-  g.beginPath();
-  g.moveTo(112, 189);
-  g.quadraticCurveTo(122, 183, 128, 187);
-  g.quadraticCurveTo(134, 183, 144, 189);
-  g.quadraticCurveTo(128, L.female ? 200 : 196, 112, 189);
+  g.moveTo(128 - mw, 189);
+  g.quadraticCurveTo(123, 184.5, 128, 186.5);
+  g.quadraticCurveTo(133, 184.5, 128 + mw, 189);
+  g.quadraticCurveTo(128, F ? 199 : 195, 128 - mw, 189);
   g.fill();
-  g.strokeStyle = '#7c3a38';
-  g.lineWidth = 1.8;
+  g.strokeStyle = 'rgba(112,44,44,.85)';
+  g.lineWidth = 1.5;
   g.beginPath();
-  g.moveTo(111, 189);
-  g.quadraticCurveTo(128, 192, 145, 188);
+  g.moveTo(128 - mw - 1.5, 188);
+  g.quadraticCurveTo(128, 192.5, 128 + mw + 1.5, 188);
   g.stroke();
   if (L.mark) {
     g.fillStyle = L.mark;
@@ -267,6 +392,15 @@ export function swordGeo(tier: number) {
   const b = new Builder();
   const glow = ['#dfeef0', '#9fe8ff', '#ffd877', '#e0a8ff', '#ffb09a', '#fffbe0'][Math.min(5, tier)];
   b.cyl(0.026, 0.03, 0.82, 4, { c: '#9fb4b8', c2: '#eef6f6', p: [0, 0.55, 0], s: [1, 1, 0.24] });
+  // Engraved marks up the blade, a cloud-winged guard set with jade, and a corded grip.
+  for (const q of [-1, 1]) {
+    for (let i = 0; i < 5; i++) b.box(0.016, 0.006, 0.002, { c: glow, kind: 5, p: [0, 0.24 + i * 0.075, q * 0.0085], r: [0, 0, i % 2 ? 0.6 : -0.6] });
+    b.add(new THREE.TorusGeometry(0.03, 0.009, 5, 12, 4.4), { c: '#d9b066', c2: '#f4d68a', p: [q * 0.076, 0.155, 0], r: [0, q > 0 ? 0 : Math.PI, 0.6] });
+    b.ball(0.017, 1, { c: '#3fc0a0', c2: '#c9fff0', p: [0, 0.128, q * 0.026], s: [1, 1, 0.5] });
+  }
+  for (let i = 0; i < 8; i++) b.add(new THREE.TorusGeometry(0.0165, 0.003, 4, 8), { c: '#c9a25a', p: [0, -0.06 + i * 0.022, 0], r: [Math.PI / 2 + (i % 2 ? 0.3 : -0.3), 0, 0] });
+  b.add(new THREE.TorusGeometry(0.02, 0.005, 4, 10), { c: '#ecc46a', p: [0, -0.115, 0] });
+  for (const q of [-1, 0, 1]) b.cyl(0.003, 0.004, 0.16, 4, { c: '#c23a42', p: [q * 0.007, -0.27, 0], r: [0, 0, q * 0.05], sway: 0.012 });
   b.add(new THREE.ConeGeometry(0.0262, 0.12, 4), { c: '#eef6f6', p: [0, 1.02, 0], s: [1, 1, 0.24] });
   b.cyl(0.008, 0.009, 0.78, 4, { c: glow, kind: 5, p: [0, 0.54, 0], s: [1, 1, 0.95] });
   b.box(0.17, 0.028, 0.05, { c: '#b98a3a', c2: '#ecc46a', p: [0, 0.125, 0] });
@@ -322,7 +456,9 @@ export class Humanoid {
     const key = JSON.stringify(look);
     let geo = bodyCache.get(key);
     if (!geo) bodyCache.set(key, (geo = buildBody(look)));
-    this.rig = new Rig(geo, BONES, { outline: opts.outline === false ? 0 : 0.0075, size: 1.8 });
+    this.rig = new Rig(geo, BONES, { outline: opts.outline === false ? 0 : 0.0062, size: 1.8 });
+    // Slightly large heads read better on a small screen.
+    this.rig.bones.head.scale.setScalar(look.female ? 1.12 : 1.1);
     this.group = this.rig.group;
     const f = look.female;
     const patchGeo = reshape(new THREE.SphereGeometry(1, 18, 16, Math.PI / 2 - 0.95, 1.9, Math.PI * 0.3, Math.PI * 0.55), (x, y, z) => {

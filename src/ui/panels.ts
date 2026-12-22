@@ -1,8 +1,8 @@
 import { bus } from '../core/state';
 import { fmt } from '../core/math';
 import { AFF_BOND, AFF_COMPANION, BUILDINGS, ITEMS, JOBS, MAX_BUILDING, PARTNERS, REALMS, RECIPES, SECT_NAMES, SKILLS, STAGES, type Cost } from '../data/content';
-import type { Game } from '../game';
-import { HALF, SHRINES, SIZE, ZONES } from '../world/layout';
+import { TOUCH, type Game } from '../game';
+import { ZONES, HALF, SHRINES, SIZE } from '../world/layout';
 import { FOUND_COST } from '../systems/sect';
 import { icon } from './icons';
 import { clock, el, type UI } from './ui';
@@ -185,8 +185,8 @@ export class Panels {
     const s = this.g.state.s;
     const at = (x: number, z: number) => `left:${((x + HALF) / SIZE) * 100}%;top:${((z + HALF) / SIZE) * 100}%`;
     const cur = this.g.quests.cur;
-    return `<div class="chart"><canvas width="1100" height="1100"></canvas>${ZONES.map((z) => `<span class="zn" style="${at(z.x, z.z - z.r * 0.42)}">${z.name}</span>`).join('')}
-      ${SHRINES.map((q) => `<button class="ws ${s.shrines.includes(q.id) ? 'lit' : ''}" style="${at(q.x, q.z)}" data-a="go" data-v="${q.id}" aria-label="${q.name}">${icon('shrine')}</button>`).join('')}</div>
+    return `<div class="chart"><canvas width="1100" height="1100"></canvas>
+      ${SHRINES.map((q) => `<button class="ws ${s.shrines.includes(q.id) ? 'lit' : ''}" style="${at(q.x, q.z)}" data-a="go" data-v="${q.id}" aria-label="${q.name}">${icon('shrine')}<span class="zn ${q.id === 'isle' || q.id === 'karst' ? 'up' : q.id === 'lake' ? 'left' : ''}">${q.name}</span></button>`).join('')}</div>
       <p class="hint">Tap a lit waystone to travel to it. Walk near a dark one to wake it.</p>${cur ? `<section class="next"><h4>${cur.title}</h4><p>${cur.text}</p></section>` : ''}`;
   }
   private paint() {
@@ -220,6 +220,7 @@ export class Panels {
       <label class="slide">Sound<input type="range" min="0" max="1" step="0.05" value="${o.sound}" data-o="sound" /></label>
       <label class="slide">Camera speed<input type="range" min="0.4" max="2" step="0.1" value="${o.sens}" data-o="sens" /></label>
       ${document.fullscreenEnabled ? '<button class="act wide" data-a="full">Full screen</button>' : ''}
+      ${TOUCH && !this.g.phone.on ? '' : `<h4>Phone controller</h4><p class="hint">Play on this screen with one phone as the gamepad. Both must be on the same Wi-Fi.</p><button class="act wide" data-a="phone">${this.g.phone.on ? 'Stop using the phone' : 'Use your phone as the controller'}</button>`}
       <h4>Controls</h4><p class="hint">Left thumb moves, right thumb turns the view. Hold the sword to keep striking. Dodge just before a blow lands to slow time. Jump twice, then hold jump to glide. While flying, look up to climb and down to dive.</p>
       <p class="hint">Keyboard: WASD, mouse or arrows, J strike, Shift dodge, Space jump, F fly, C sit, E interact, H heal, 1 to 4 arts, Tab menu.</p>
       <h4>Journey</h4><p class="hint">Saved on this device as you play.</p><button class="act wide danger" data-a="wipe">${this.wipeArmed ? 'Tap again to erase everything' : 'Erase and start over'}</button>`;
@@ -284,7 +285,8 @@ export class Panels {
       g.state.s.opts.quality = n;
       g.applyOpts();
     }
-    if (a === 'full') void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+    if (a === 'full') void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => bus.emit('toast', 'Click that one on the computer itself', 'warn'));
+    if (a === 'phone') g.phone.on ? g.phone.stop() : g.phone.open();
     if (a === 'wipe') {
       if (this.wipeArmed) {
         g.state.wipe();

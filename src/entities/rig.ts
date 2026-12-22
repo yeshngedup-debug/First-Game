@@ -56,6 +56,13 @@ export class Rig {
     }
   }
 
+  /** Back to the rest pose, for a body that is used again. */
+  reset() {
+    this.cur.fill(0);
+    this.lift = this.slide = 0;
+    this.fx.uFlash.value = 0;
+    this.fade(0);
+  }
   setOutline(on: boolean) {
     if (this.outline) this.outline.mesh.visible = on;
   }

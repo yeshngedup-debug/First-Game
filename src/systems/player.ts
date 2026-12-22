@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { bus } from '../core/state';
 import { angleDelta, clamp, damp, dampAngle, lerp, rnd, smooth } from '../core/math';
-import { REALMS, SKILLS } from '../data/content';
+import { REALMS, SKILLS, STAGES } from '../data/content';
 import { Humanoid, type Act, type Look } from '../entities/humanoid';
 import type { Game } from '../game';
 import { ISLES, SHRINES } from '../world/layout';
@@ -66,6 +66,7 @@ export class Player implements Actor {
   private arrayT = 0;
   private arrayHit = 0;
   private arraySwords: THREE.Mesh[] = [];
+  private orbit: THREE.Mesh;
   private deadT = 0;
   private bank = 0;
   private safe = new THREE.Vector3();
@@ -78,15 +79,21 @@ export class Player implements Actor {
     this.pos.set(...g.state.s.pos);
     this.pos.y = Math.max(this.pos.y, g.world.ground(this.pos.x, this.pos.z, this.pos.y + 0.6));
     this.safe.copy(this.pos);
+    // The page may have closed at the moment of death.
+    if (g.state.s.hp <= 0) g.state.s.hp = g.state.maxHp * 0.7;
     this.spirit = g.state.maxSpirit;
     g.scene.add(this.trail.mesh, this.wake.mesh);
     for (let i = 0; i < 6; i++) {
       const m = new THREE.Mesh(this.human.weapon.geometry, this.human.weapon.material);
       m.visible = false;
       m.scale.setScalar(1.5);
+      m.add(g.vfx.aura());
       this.arraySwords.push(m);
       g.scene.add(m);
     }
+    this.orbit = g.vfx.orbit();
+    this.orbit.visible = false;
+    g.scene.add(this.orbit);
   }
   setLook(female: boolean) {
     if (this.human) this.g.scene.remove(this.human.group);
@@ -119,6 +126,7 @@ export class Player implements Actor {
     const { g } = this;
     if (this.mode === 'fly') {
       this.mode = 'air';
+      this.jumps = 1;
       return;
     }
     if (!this.canFly) {
@@ -204,6 +212,9 @@ export class Player implements Actor {
     this.deadT = 3.4;
     this.act = null;
     this.mode = 'ground';
+    this.arrayT = 0;
+    this.arraySwords.forEach((m) => (m.visible = false));
+    this.orbit.visible = false;
     g.audio.play('die');
     g.ui.death(true);
   }
@@ -298,7 +309,7 @@ export class Player implements Actor {
     const { g } = this;
     const k = SKILLS[i];
     if (g.state.level < k.level) {
-      bus.emit('toast', `${k.name} opens at ${REALMS[Math.floor(k.level / 4)].name}${k.level % 4 ? ', Late' : ''}`, 'warn');
+      bus.emit('toast', `${k.name} opens at ${REALMS[Math.floor(k.level / 4)].name}${k.level % 4 ? `, ${STAGES[k.level % 4]}` : ''}`, 'warn');
       return;
     }
     if (this.cds[i] > 0 || !this.alive) return;
@@ -323,7 +334,7 @@ export class Player implements Actor {
       if (t) dir.copy(t.center(B)).sub(from).normalize();
       const hit = new Set<Enemy>();
       g.vfx.shot('crescent', {
-        pos: from.addScaledVector(dir, 1), dir, speed: 27, life: 0.85, color: col, size: 2.3,
+        pos: from.addScaledVector(dir, 1), dir, speed: 27, life: 0.85, color: col, size: 2.8,
         step: (s) => {
           for (const e of g.enemies.within(s.pos, 2.3)) {
             if (hit.has(e)) continue;
@@ -340,7 +351,7 @@ export class Player implements Actor {
       at.y = g.world.ground(at.x, at.z, at.y + 2);
       g.vfx.circle(at, 5.4, 0.9, '#8fe8ff');
       g.audio.play('rain');
-      g.vfx.swordRain(at, 5, 18, (p) => {
+      g.vfx.swordRain(at, 5, 18, col, (p) => {
         g.vfx.burst(p, col, { n: 5, speed: 5, up: 2, size: 0.25, life: 0.35 });
         for (const e of g.enemies.within(p, 1.9)) this.strike(e, 0.6);
         g.shake = Math.max(g.shake, 0.09);
@@ -396,6 +407,11 @@ export class Player implements Actor {
     this.calm += dt;
     if (!this.alive) {
       this.deadT -= dt;
+      // Fall if struck down in the air.
+      const h = world.ground(this.pos.x, this.pos.z, this.pos.y + 0.1);
+      this.vel.y -= 25 * dt;
+      this.pos.y = Math.max(h, this.pos.y + this.vel.y * dt);
+      if (this.pos.y === h) this.vel.y = 0;
       this.human.animate(dt, { mode: 'dead', speed: 0 });
       this.place(dt);
       if (this.deadT <= 0) this.respawn();
@@ -484,13 +500,19 @@ export class Player implements Actor {
         m.visible = true;
         m.position.set(this.pos.x + Math.cos(a) * 2.7 * on, this.pos.y + 1.1 + Math.sin(t * 0.7 + i) * 0.25, this.pos.z + Math.sin(a) * 2.7 * on);
         m.rotation.set(Math.PI / 2, 0, -a - Math.PI);
-        m.scale.setScalar(1.5 * on);
+        m.scale.setScalar(1.9 * on);
+        g.vfx.shine(m, REALMS[s.realm].color, 0.85 * on);
         if (rnd.chance(0.3)) g.vfx.mote(m.position.x, m.position.y, m.position.z, REALMS[s.realm].color, 0.25, 0.4, 0);
       });
       if (this.arrayHit <= 0) {
         this.arrayHit = 0.36;
         for (const e of g.enemies.within(A.copy(this.pos).setY(this.pos.y + 1), 3.4)) this.strike(e, 0.55);
       }
+      this.orbit.visible = this.arrayT > 0;
+      this.orbit.position.copy(this.pos).setY(this.pos.y + 1.1);
+      // The tails sit on the swords' own circle.
+      this.orbit.scale.setScalar(Math.max(0.01, (2.7 / 0.86) * on));
+      g.vfx.paint(this.orbit, REALMS[s.realm].color, t);
       if (this.arrayT <= 0) this.arraySwords.forEach((m) => (m.visible = false));
     }
     this.target = g.enemies.pick(this.pos, this.yaw, this.mode === 'fly' ? 42 : 18);
@@ -701,9 +723,9 @@ export class Player implements Actor {
     q.rotation.set(lerp(q.rotation.x, pitch, 1 - Math.exp(-7 * dt)), this.yaw, this.bank);
     q.updateMatrixWorld(true);
     const w = this.human.weapon;
-    this.trail.update(w.localToWorld(A.set(0, 0.35, 0)), this.human.tip.getWorldPosition(B), this.act?.name.startsWith('slash') ? 1 : 0);
+    this.trail.update(dt, w.localToWorld(A.set(0, 0.35, 0)), this.human.tip.getWorldPosition(B), this.act?.name.startsWith('slash') ? 1 : 0);
     const m = this.human.mount;
-    this.wake.update(m.localToWorld(A.set(-0.06, 0.1, 0)), m.localToWorld(B.set(0.06, 0.1, 0)), fly ? clamp(this.speed / 20) : 0);
+    this.wake.update(dt, m.localToWorld(A.set(-0.06, 0.1, 0)), m.localToWorld(B.set(0.06, 0.1, 0)), fly ? clamp(this.speed / 20) : 0);
   }
 }
 

@@ -93,6 +93,7 @@ export class Tribulation {
   blocked(): string | null {
     const { g } = this;
     const s = g.state.s;
+    if (!g.player.alive) return 'You have fallen';
     if (g.state.maxed || !REALMS[s.realm].pill) return 'There is nothing above you';
     if (!g.state.atPeak) return `Fill your qi at ${STAGES[3]} stage first`;
     if (!g.state.count(REALMS[s.realm].pill!)) return 'You need the breakthrough pill';
@@ -228,7 +229,8 @@ export class Invasion {
       return;
     }
     if (this.state === 'warn') {
-      this.t -= dt;
+      // Heaven goes first: the horde waits for a tribulation to pass.
+      if (!g.tribulation.active) this.t -= dt;
       if (this.t <= 0) this.start();
       return;
     }
@@ -355,6 +357,7 @@ export class Invasion {
       bus.emit('invasion', false);
     }
     g.sect.heart.reset();
+    g.sect.people.forEach((p) => p.revive());
     g.state.save();
   }
   get eta() {

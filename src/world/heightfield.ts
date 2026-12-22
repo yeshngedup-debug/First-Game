@@ -1,5 +1,5 @@
 import { clamp, fbm, hash2, lerp, noise2, ridged, Rng, smooth } from '../core/math';
-import { HALF, LAKE, RIFT, ROADS, SECT, SIZE, VILLAGE, VOLCANO, ZONES } from './layout';
+import { FLATS, HALF, LAKE, PADS, ROADS, SECT, SIZE, VILLAGE, VOLCANO, ZONES } from './layout';
 
 export const N = 1024;
 export const CELL = SIZE / N;
@@ -88,12 +88,10 @@ export class Heightfield {
         const ld = Math.hypot(x - LAKE.x, z - LAKE.z) + fbm(x * 0.012, z * 0.012, 3) * 46;
         y = lerp(y, LAKE.level + 3, smooth(LAKE.r + 90, LAKE.r + 8, ld));
         y = lerp(y, LAKE.level - 13, smooth(LAKE.r + 10, LAKE.r - 70, ld));
-        for (const f of [VILLAGE, SECT]) {
+        for (const f of FLATS) {
           const d = Math.hypot(x - f.x, z - f.z);
           y = lerp(y, f.h, smooth(f.r + 34, f.r, d));
         }
-        const rift = Math.hypot(x - RIFT.x, z - RIFT.z);
-        y = lerp(y, 58, smooth(70, 34, rift));
         const rd = this.road[k];
         if (rd < 40) y = lerp(y, this.roadH[k], smooth(20, 4.5, rd));
         const edge = Math.hypot(x, z) + fbm(x * 0.005 + 40, z * 0.005, 4) * 130;
@@ -101,6 +99,7 @@ export class Heightfield {
         h[k] = y;
       }
     }
+    this.pads();
     progress(0.74);
     await pause();
     this.bake();
@@ -151,6 +150,25 @@ export class Heightfield {
     }
   }
 
+  /** Level a footing under each lone landmark so nothing hangs in the air or sinks into a slope. */
+  private pads() {
+    for (const [px, pz, r, blend, from] of PADS) {
+      let top = 0;
+      if (from) top = this.at(from[0], from[1]);
+      else {
+        for (let a = 0; a < 12; a++) top += this.at(px + Math.cos(a * 0.5236) * r * 0.6, pz + Math.sin(a * 0.5236) * r * 0.6);
+        top /= 12;
+      }
+      const R = r + blend;
+      for (let j = Math.ceil((pz - R + HALF) / CELL); j <= (pz + R + HALF) / CELL; j++)
+        for (let i = Math.ceil((px - R + HALF) / CELL); i <= (px + R + HALF) / CELL; i++) {
+          const d = Math.hypot(i * CELL - HALF - px, j * CELL - HALF - pz);
+          // One cell of slack keeps the whole footprint on the flat.
+          this.h[j * N + i] = lerp(this.h[j * N + i], top, smooth(R, r + 1, d));
+        }
+    }
+  }
+
   private roads() {
     const nat = (x: number, z: number) => {
       // Wide average so a road glides over bumps instead of copying them.
@@ -179,6 +197,23 @@ export class Heightfield {
           pts.push([cr(p0[0], p1[0], p2[0], p3[0]), cr(p0[1], p1[1], p2[1], p3[1]), lerp(h1, h2, t)]);
         }
         if (s === road.length - 2) pts.push([p2[0], p2[1], h2]);
+      }
+      // Level across the settlements, then a steady ramp until the road meets its natural height.
+      const flat = pts.map((p) => FLATS.find((f) => Math.hypot(p[0] - f.x, p[1] - f.z) < f.r + 9));
+      pts.forEach((p, i) => flat[i] && (p[2] = flat[i]!.h));
+      for (const dir of [1, -1]) {
+        let ramp = false;
+        for (let i = dir > 0 ? 1 : pts.length - 2; i >= 0 && i < pts.length; i += dir) {
+          const a = pts[i - dir];
+          const p = pts[i];
+          if (flat[i]) continue;
+          if (flat[i - dir]) ramp = true;
+          if (!ramp) continue;
+          const most = Math.hypot(p[0] - a[0], p[1] - a[1]) * 0.32;
+          const to = clamp(p[2], a[2] - most, a[2] + most);
+          ramp = to !== p[2];
+          p[2] = to;
+        }
       }
       for (let s = 0; s < pts.length - 1; s++) {
         const [ax, az, ah] = pts[s];

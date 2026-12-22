@@ -3,7 +3,8 @@ import { bus } from '../core/state';
 import type { Btn } from '../core/input';
 import { clamp, fmt } from '../core/math';
 import { AFF_BOND, AFF_COMPANION, ITEMS, REALMS, SKILLS, STAGES } from '../data/content';
-import type { Game } from '../game';
+import { TOUCH, type Game } from '../game';
+import type { PadState } from '../pad/host';
 import { ISLES } from '../world/layout';
 import type { Choice, Partner } from '../systems/partners';
 import { icon } from './icons';
@@ -52,14 +53,15 @@ export class UI {
   private numI = 0;
   private tags: Tag[] = [];
   private feed: { id: string; n: number; e: HTMLElement; n0: HTMLElement; t: number }[] = [];
-  private banners: { title: string; sub: string; tone: string }[] = [];
+  private banners: { title: string; sub: string; tone: string; place?: boolean }[] = [];
   private bannerT = 0;
   private toasts: HTMLElement[] = [];
   private zone = '';
   private mini: CanvasRenderingContext2D;
   private miniT = 0;
-  private talkEl = el('div', 'talk off');
+  talkEl = el('div', 'talk off');
   private useAct: (() => void) | null = null;
+  private useIcon = '';
 
   constructor(private g: Game) {
     this.map = new MapArt(g);
@@ -186,7 +188,11 @@ export class UI {
   private listen() {
     const { g } = this;
     bus.on('toast', (t: string, tone = 'info') => this.toast(t, tone));
-    bus.on('banner', (title: string, sub: string, tone = 'gold') => this.banners.push({ title, sub, tone }));
+    bus.on('banner', (title: string, sub: string, tone = 'gold', place = false) => {
+      // Only the latest place is worth announcing.
+      if (place) this.banners = this.banners.filter((b) => !b.place);
+      this.banners.push({ title, sub, tone, place });
+    });
     bus.on('item', (id: string, n: number) => this.item(id, n));
     bus.on('stage', () => {
       g.audio.play('stage');
@@ -210,6 +216,25 @@ export class UI {
       this.q.breath.classList.remove('perfect', 'good', 'miss');
       this.q.breathT.textContent = 'Tap as the ring closes';
     });
+  }
+  /** The same controls, for the phone. */
+  press(what: 'use' | 'call' | 'alarm') {
+    if (!this.q[what].classList.contains('off')) this.q[what].click();
+  }
+  padState(): Omit<PadState, 'm'> {
+    const { q } = this;
+    const b: PadState['b'] = {};
+    const add = (k: string, e: HTMLElement) => (b[k] = [['off', 'dry', 'lit', 'climb'].filter((c) => e.classList.contains(c)).join(' '), Number(e.querySelector<HTMLElement>('.cd')!.style.getPropertyValue('--k') || 0), e.querySelector('em')!.textContent!]);
+    for (const [k, v] of this.btns) add(k, v.root);
+    add('heal', q.heal);
+    const on = (e: HTMLElement) => this.g.started && !e.classList.contains('off');
+    const hot = q.call.classList.contains('hot');
+    return {
+      b,
+      use: on(q.use) ? [this.useIcon, q.use.textContent!] : null,
+      call: on(q.call) ? [hot ? 'bolt' : 'pill', q.call.textContent!] : null,
+      alarm: on(q.alarm) && this.g.invasion.state !== 'calm' && !this.g.sect.inside(this.g.player.pos) ? 'Return to your sect' : null,
+    };
   }
   breathe() {
     this.g.meditation.tap();
@@ -263,6 +288,7 @@ export class UI {
     );
   }
   hurt() {
+    this.g.phone.buzz(45);
     this.q.vig.animate([{ opacity: 0.95 }, { opacity: 0 }], { duration: 480, easing: 'ease-out' });
   }
   death(on: boolean) {
@@ -358,7 +384,7 @@ export class UI {
     }
 
     // Break through.
-    const ready = st.atPeak && !st.maxed && !!REALMS[s.realm].pill && !g.tribulation.active && !g.invasion.fighting && p.mode !== 'fly';
+    const ready = p.alive && st.atPeak && !st.maxed && !!REALMS[s.realm].pill && !g.tribulation.active && !g.invasion.fighting && p.mode !== 'fly';
     show(q.call, ready);
     if (ready) {
       const pill = REALMS[s.realm].pill!;
@@ -369,6 +395,7 @@ export class UI {
     // Context action.
     const c = p.alive && !sit && p.mode !== 'fly' && !g.tribulation.active ? g.context() : null;
     this.useAct = c?.act ?? null;
+    this.useIcon = c?.icon ?? '';
     show(q.use, !!c);
     if (c) put(q.use, 'html', c.icon + c.label, () => (q.use.innerHTML = `${icon(c.icon)}<span>${esc(c.label)}</span>`));
 
@@ -531,7 +558,11 @@ export class UI {
     const home = () => {
       const st = g.state;
       t.innerHTML = `<div class="logo"><h1>Ninefold Sky</h1><p>Hunt spirit beasts. Raise a sect. Ride your sword above the clouds.</p></div>
-        <div class="acts">${st.hadSave ? `<button class="big go">Continue<em>${st.realmName}${st.s.sect.founded ? `, ${esc(st.s.sect.name)}` : ''}</em></button><button class="big ghost new">New path</button>` : '<button class="big new">Begin the path</button>'}</div>`;
+        <div class="acts">${st.hadSave ? `<button class="big go">Continue<em>${st.realmName}${st.s.sect.founded ? `, ${esc(st.s.sect.name)}` : ''}</em></button><button class="big ghost new">New path</button>` : '<button class="big new">Begin the path</button>'}${TOUCH ? '' : `<button class="big ghost phonebtn">${g.phone.label}</button>`}</div>`;
+      t.querySelector('.phonebtn')?.addEventListener('click', () => {
+        g.audio.start();
+        g.phone.open();
+      });
       t.querySelector<HTMLElement>('.go')?.addEventListener('click', () => {
         g.audio.start();
         t.remove();

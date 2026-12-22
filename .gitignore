@@ -6,3 +6,7 @@ artifacts
 .agents
 .claude
 skills-lock.json
+
+# Downloaded source models (art/teaset.py fetches them again)
+art/.cache
+__pycache__

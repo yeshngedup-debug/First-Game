@@ -22,6 +22,8 @@ export class Input {
   private look: { id: number; x: number; y: number; moved: number; mouse: boolean } | null = null;
   private sx = 0;
   private sy = 0;
+  /** A phone used as the controller: stick, and view movement still to be applied. */
+  private far = { x: 0, y: 0, lx: 0, ly: 0, t: 0 };
   onStick: (on: boolean, x: number, y: number, dx: number, dy: number) => void = () => {};
 
   constructor(surface: HTMLElement) {
@@ -104,6 +106,16 @@ export class Input {
   tap(b: Btn) {
     this.pressed.add(b);
   }
+  /** One message from the phone controller. */
+  pad(x: number, y: number, lx: number, ly: number) {
+    const f = this.far;
+    f.x = x;
+    f.y = y;
+    f.lx += lx;
+    f.ly += ly;
+    f.t = 0.5;
+    if (lx || ly) this.lookIdle = 0;
+  }
   /** True once per press. */
   take(b: Btn) {
     return this.pressed.delete(b);
@@ -120,8 +132,17 @@ export class Input {
   update(dt: number) {
     this.lookIdle += dt;
     const k = (c: string) => (this.keys.has(c) ? 1 : 0);
-    let x = this.sx + k('KeyD') - k('KeyA');
-    let y = this.sy + k('KeyW') - k('KeyS');
+    const f = this.far;
+    // Messages stop when the connection does. Never keep walking on an old one.
+    if ((f.t -= dt) < 0 || !this.enabled) f.x = f.y = f.lx = f.ly = 0;
+    // Spread uneven network arrival over a few frames.
+    const part = 1 - Math.exp(-dt * 38);
+    this.lookX += f.lx * part;
+    this.lookY += f.ly * part;
+    f.lx -= f.lx * part;
+    f.ly -= f.ly * part;
+    let x = this.sx + f.x + k('KeyD') - k('KeyA');
+    let y = this.sy + f.y + k('KeyW') - k('KeyS');
     const l = Math.hypot(x, y);
     if (l > 1) {
       x /= l;

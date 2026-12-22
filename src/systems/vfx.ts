@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, lerp, rnd, smooth, TAU } from '../core/math';
 import { swordGeo } from '../entities/humanoid';
 import { Builder, propMat, qiMat, U } from '../world/materials';
@@ -134,13 +135,43 @@ export class Vfx {
     f(0, o, 0);
     return { stop: () => (t.t = t.dur) };
   }
+  /** A sword wrapped in light. Colour it with `shine`. */
+  private glowSword() {
+    const m = new THREE.Mesh(this.swordG, propMat);
+    m.add(this.aura());
+    return m;
+  }
+  /** Soft light around a blade, brightest at its heart. */
+  aura() {
+    const q = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10), this.fxMat(`float a=pow(vF,2.6)*uK; gl_FragColor=vec4(mix(uC,vec3(1.0),pow(vF,9.0)*0.7)*a,a*0.18);`, THREE.FrontSide));
+    q.scale.set(0.13, 0.66, 0.13);
+    q.position.y = 0.56;
+    q.renderOrder = 6;
+    (q.material as THREE.ShaderMaterial).uniforms.uK.value = 0.75;
+    return q;
+  }
+  shine(sword: THREE.Object3D, c: string, k = 0.75) {
+    this.tint(sword.children[0], c).uniforms.uK.value = k;
+  }
+  /** Comet tails that chase six circling swords. Turn it with uK, in radians. */
+  orbit() {
+    const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), this.fxMat(`vec2 p=(vU-0.5)*2.0; float r=length(p); float g=fract((atan(-p.y,p.x)-uK)/1.0471976);
+      float w=mix(0.012,0.075,g); float a=smoothstep(w,0.0,abs(r-0.86-g*0.02))*pow(1.0-g,1.8); a+=smoothstep(0.88,0.2,abs(r-0.45)*2.0)*0.05; if(a<0.004) discard;
+      gl_FragColor=vec4(mix(uC,vec3(1.0),pow(1.0-g,6.0)*0.7)*a*1.3,a*0.5);`));
+    q.renderOrder = 5;
+    q.frustumCulled = false;
+    return q;
+  }
+  paint(o: THREE.Object3D, c: string, k: number) {
+    this.tint(o, c).uniforms.uK.value = k;
+  }
   private fxMat(frag: string, side: THREE.Side = THREE.DoubleSide) {
     return new THREE.ShaderMaterial({
       ...BLEND,
       side,
       uniforms: { uC: { value: new THREE.Color() }, uK: { value: 0 }, uTime: U.uTime, uDetail: U.uDetail },
-      vertexShader: 'varying vec2 vU; void main(){ vU=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-      fragmentShader: `varying vec2 vU; uniform vec3 uC; uniform float uK,uTime; uniform sampler2D uDetail; void main(){ ${frag} }`,
+      vertexShader: 'varying vec2 vU; varying float vF; void main(){ vU=uv; vec4 mv=modelViewMatrix*vec4(position,1.0); vec3 n=normalize((modelViewMatrix*vec4(normal/vec3(dot(modelMatrix[0].xyz,modelMatrix[0].xyz),dot(modelMatrix[1].xyz,modelMatrix[1].xyz),dot(modelMatrix[2].xyz,modelMatrix[2].xyz)),0.0)).xyz); vF=abs(dot(n,normalize(mv.xyz))); gl_Position=projectionMatrix*mv; }',
+      fragmentShader: `varying vec2 vU; varying float vF; uniform vec3 uC; uniform float uK,uTime; uniform sampler2D uDetail; void main(){ ${frag} }`,
     });
   }
   private tint(o: THREE.Object3D, c: string) {
@@ -244,7 +275,7 @@ export class Vfx {
   /** Column of light. */
   beam(at: THREE.Vector3, color: string, r: number, h: number, dur: number) {
     const m = this.take('beam', () => {
-      const q = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 20, 1, true).translate(0, 0.5, 0), this.fxMat(`float n=texture2D(uDetail,vec2(vU.x*2.0,vU.y*0.7-uTime*0.5)).r; float a=(0.12+0.5*n)*pow(1.0-vU.y,1.3)*sin(uK*3.1416); gl_FragColor=vec4(mix(uC,vec3(1.0),0.35)*a,a*0.45);`));
+      const q = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 20, 1, true).translate(0, 0.5, 0), this.fxMat(`float n=texture2D(uDetail,vec2(vU.x*2.0,vU.y*0.7-uTime*0.5)).r; float a=(0.05+0.42*n)*pow(1.0-vU.y,1.5)*smoothstep(0.05,0.85,vF)*sin(uK*3.1416)*0.8; gl_FragColor=vec4(mix(uC,vec3(1.0),0.3)*a,a*0.2);`));
       q.renderOrder = 5;
       return q;
     });
@@ -295,14 +326,15 @@ export class Vfx {
   }
 
   /** Swords dropping out of the sky onto a circle. */
-  swordRain(at: THREE.Vector3, r: number, n: number, land: (p: THREE.Vector3) => void) {
+  swordRain(at: THREE.Vector3, r: number, n: number, color: string, land: (p: THREE.Vector3) => void) {
     for (let i = 0; i < n; i++) {
       const a = i * 2.4;
       const d = Math.sqrt((i + 0.5) / n) * r;
       const x = at.x + Math.cos(a) * d;
       const z = at.z + Math.sin(a) * d;
       const y = this.world.ground(x, z, at.y + 2);
-      const m = this.take('fall', () => new THREE.Mesh(this.swordG, propMat));
+      const m = this.take('fall', () => this.glowSword());
+      this.shine(m, color, 0);
       const delay = i / n;
       const rx = rnd.range(-0.16, 0.16);
       let hit = false;
@@ -310,11 +342,15 @@ export class Vfx {
         const t = k * 1.55 - delay * 0.55;
         const f = clamp(t / 0.32);
         o.visible = t > 0;
+        // The light flares as the sword falls, then dies in the ground.
+        this.shine(o, color, f < 1 ? 1 : 0.7 * (1 - smooth(0.55, 0.95, k)));
+        o.children[0].scale.y = 0.66 + (1 - f) * 0.9;
         o.scale.setScalar(2.1 * (k > 0.85 ? (1 - k) / 0.15 : 1));
         o.rotation.set(Math.PI + rx, a, rx);
         o.position.set(x + rx * (1 - f) * 20, y + 1.7 + (1 - f) * 22, z);
         if (f >= 1 && !hit) {
           hit = true;
+          this.ring(tmp.set(x, y + 0.15, z), color, 1.5, 0.35);
           land(new THREE.Vector3(x, y, z));
         }
       });
@@ -359,18 +395,22 @@ export class Vfx {
 
   shot(kind: 'crescent' | 'sword' | 'orb', o: Omit<Shot, 'mesh' | 'trail'> & { size?: number }) {
     const mesh = this.take(kind, () => {
-      if (kind === 'sword') return new THREE.Mesh(this.swordG, propMat);
+      if (kind === 'sword') return this.glowSword();
       if (kind === 'orb') {
         const q = new THREE.Mesh(new THREE.IcosahedronGeometry(0.24, 2), new THREE.MeshBasicMaterial({ fog: false }));
         return q;
       }
-      const g = new THREE.RingGeometry(0.72, 1, 26, 2, Math.PI * 0.16, Math.PI * 0.68);
-      const q = new THREE.Mesh(g.rotateX(-Math.PI / 2).rotateY(Math.PI), this.fxMat(`vec2 p=(vU-0.5)*2.0; float d=length(p); float e=abs(atan(p.x,p.y)); float a=smoothstep(0.7,0.98,d)*smoothstep(1.12,0.6,e); gl_FragColor=vec4(mix(uC,vec3(1.0),smoothstep(0.85,1.0,d))*a*1.5,a*0.75);`));
+      // Two crossed blades of qi, tilted so they read from behind, with light tearing off their backs.
+      const g = new THREE.RingGeometry(0.42, 1, 30, 3, Math.PI * 0.14, Math.PI * 0.72).rotateX(-Math.PI / 2).rotateY(Math.PI);
+      const q = new THREE.Mesh(mergeGeometries([g.clone().rotateZ(0.62), g.clone().scale(0.8, 0.8, 0.8).rotateZ(-0.5)]), this.fxMat(`vec2 p=(vU-0.5)*2.0; float d=length(p); float ang=atan(p.x,p.y); float e=smoothstep(1.13,0.45,abs(ang));
+        float edge=smoothstep(0.8-0.14*e,0.96,d)*smoothstep(1.0,0.98,d); float n=texture2D(uDetail,vec2(ang*0.9,d*0.35-uTime*1.4)).r; float back=smoothstep(0.42,0.95,d)*smoothstep(0.28,0.75,n+(d-0.7)*0.6);
+        float a=min(1.0,(edge*1.2+back*1.1)*e); gl_FragColor=vec4(mix(uC*1.15,vec3(1.0),edge*edge*0.85)*a*1.5,a*0.92);`));
       q.renderOrder = 6;
       return q;
     }) as THREE.Mesh;
     if (kind === 'orb') (mesh.material as THREE.MeshBasicMaterial).color.set(o.color).lerp(new THREE.Color('#ffffff'), 0.4);
     if (kind === 'crescent') this.tint(mesh, o.color);
+    if (kind === 'sword') this.shine(mesh, o.color, 0.9);
     mesh.scale.setScalar(o.size ?? 1);
     mesh.position.copy(o.pos);
     mesh.userData.kind = kind;
@@ -422,6 +462,12 @@ export class Vfx {
       s.trail += dt;
       if (s.trail > 0.022) {
         s.trail = 0;
+        if (s.mesh.userData.kind === 'crescent')
+          for (const q of [-1, 1]) {
+            // Sparks peel off along the whole edge.
+            const w = q * rnd.range(0.3, 1) * s.mesh.scale.x;
+            this.spawn(s.pos.x + s.dir.z * w, s.pos.y + rnd.range(-0.8, 0.8), s.pos.z - s.dir.x * w, s.dir.x * 5, rnd.range(-0.5, 1.5), s.dir.z * 5, this.col(s.color), 0.34, 0.45, 0, 1.5);
+          }
         this.spawn(s.pos.x, s.pos.y, s.pos.z, rnd.range(-0.5, 0.5), rnd.range(-0.5, 0.5), rnd.range(-0.5, 0.5), this.col(s.color), 0.3, 0.38, 0, 0);
       }
       if (s.step(s, dt) || s.life <= 0) {
@@ -440,6 +486,7 @@ export class Trail {
   private a: THREE.Vector3[] = [];
   private b: THREE.Vector3[] = [];
   private pos: Float32Array;
+  private acc = 0;
   constructor(private n: number, color: string, private max = 0.75) {
     this.pos = new Float32Array(n * 6);
     const g = new THREE.BufferGeometry();
@@ -476,19 +523,24 @@ export class Trail {
       this.b[i].copy(b);
     }
   }
-  update(a: THREE.Vector3, b: THREE.Vector3, on: number) {
+  update(dt: number, a: THREE.Vector3, b: THREE.Vector3, on: number) {
     if (this.a[0].distanceToSquared(a) > 900) this.reset(a, b);
-    const la = this.a.pop()!;
-    const lb = this.b.pop()!;
-    this.a.unshift(la.copy(a));
-    this.b.unshift(lb.copy(b));
+    // Sixty samples a second at most, so the ribbon is as long on a fast screen as on a slow one.
+    this.acc += dt;
+    if (this.acc >= 0.0155) {
+      this.acc = Math.min(this.acc - 0.0155, 0.0155);
+      this.a.unshift(this.a.pop()!);
+      this.b.unshift(this.b.pop()!);
+    }
+    this.a[0].copy(a);
+    this.b[0].copy(b);
     for (let i = 0; i < this.n; i++) {
       this.a[i].toArray(this.pos, i * 6);
       this.b[i].toArray(this.pos, i * 6 + 3);
     }
     this.mesh.geometry.attributes.position.needsUpdate = true;
     const u = (this.mesh.material as THREE.ShaderMaterial).uniforms.uO;
-    u.value += (on * this.max - u.value) * 0.2;
+    u.value += (on * this.max - u.value) * (1 - Math.exp(-13.4 * dt));
     this.mesh.visible = u.value > 0.01;
   }
 }

@@ -1,0 +1,8 @@
+node_modules
+dist
+artifacts
+
+# Local assistant skills: third-party, and linked by absolute path
+.agents
+.claude
+skills-lock.json

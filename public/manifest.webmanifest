@@ -1,0 +1,12 @@
+{
+  "name": "Ninefold Sky",
+  "short_name": "Ninefold Sky",
+  "description": "Open-world cultivation: hunt, ascend, build a sect, ride the sword.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#16302f",
+  "theme_color": "#16302f",
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

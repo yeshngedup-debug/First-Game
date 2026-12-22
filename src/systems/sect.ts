@@ -1,0 +1,320 @@
+import * as THREE from 'three';
+import { bus } from '../core/state';
+import { clamp, dampAngle, rnd, TAU } from '../core/math';
+import { BUILDINGS, hpFor, JOBS, MAX_BUILDING, RECIPES, type Cost } from '../data/content';
+import { Humanoid, type Act } from '../entities/humanoid';
+import type { Game } from '../game';
+import { HEART, PLOTS, SECT } from '../world/layout';
+import { nearLens, type Actor } from './player';
+
+export const FOUND_COST: Cost = { stone: 60 };
+const A = new THREE.Vector3();
+
+/** The crystal at the centre of the sect. */
+class Heart implements Actor {
+  pos: THREE.Vector3;
+  radius = 1.6;
+  alive = true;
+  hp = 1;
+  max = 1;
+  constructor(private g: Game) {
+    this.pos = new THREE.Vector3(SECT.x + HEART[0], SECT.h + 0.6, SECT.z + HEART[1]);
+  }
+  reset() {
+    this.max = this.hp = hpFor(this.g.state.level) * 5 * (1 + this.g.state.lv('ward') * 0.5);
+    this.alive = true;
+  }
+  hurt(d: number) {
+    if (!this.alive) return;
+    this.hp -= d;
+    this.g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 3), '#8ff5df', { n: 10, speed: 5, size: 0.3 });
+    if (this.hp <= 0) {
+      this.hp = 0;
+      this.alive = false;
+    }
+  }
+}
+
+/** A disciple of the sect: practises, sits, strolls, and fights when demons come. */
+class Disciple implements Actor {
+  pos = new THREE.Vector3();
+  radius = 0.4;
+  alive = true;
+  human: Humanoid;
+  hp = 1;
+  private yaw = rnd.range(0, TAU);
+  private goal = new THREE.Vector3();
+  private task: 'walk' | 'sit' | 'drill' | 'stand' = 'stand';
+  private t = rnd.range(0, 3);
+  private act: (Act & { d: number }) | null = null;
+  private cd = 0;
+  constructor(private g: Game, i: number) {
+    const f = i % 2 === 1;
+    this.human = new Humanoid({ female: f, robe: ['#dfe8e2', '#c9dcd6'][(i >> 1) % 2], trim: '#3f7f86', inner: '#4a5f68', hair: ['#1d1a20', '#3a2a22', '#23262e'][i % 3], eye: '#4a6a6a', style: (['knot', 'long', 'tail'] as const)[i % 3] }, 'sword', { outline: false });
+    const a = i * 2.4;
+    this.pos.set(SECT.x + Math.cos(a) * (12 + i * 2.4), SECT.h, SECT.z + Math.sin(a) * (12 + i * 2.4));
+    g.scene.add(this.human.group);
+  }
+  revive() {
+    this.alive = true;
+    this.hp = hpFor(this.g.state.level) * 0.7;
+  }
+  hurt(d: number) {
+    if (!this.alive) return;
+    this.hp -= d;
+    this.human.rig.fx.uFlash.value = 0.7;
+    if (this.hp <= 0) this.alive = false;
+  }
+  update(dt: number, fighting: boolean) {
+    const { g } = this;
+    this.t -= dt;
+    this.cd -= dt;
+    let speed = 0;
+    let mode: 'ground' | 'sit' | 'dead' = this.alive ? 'ground' : 'dead';
+    if (this.act) {
+      this.act.t += dt / this.act.d;
+      if (this.act.t >= 1) this.act = null;
+    }
+    const e = fighting && this.alive ? g.enemies.pick(this.pos, this.yaw, 36) : null;
+    if (e) {
+      const dx = e.pos.x - this.pos.x;
+      const dz = e.pos.z - this.pos.z;
+      const d = Math.hypot(dx, dz);
+      this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 9, dt);
+      if (d > e.radius + 1.8) speed = 6.4;
+      else if (this.cd <= 0) {
+        this.cd = rnd.range(0.9, 1.5);
+        this.act = { name: rnd.chance(0.5) ? 'slash1' : 'slash2', t: 0, d: 0.4 };
+        this.human.draw(true);
+        e.hurt(g.state.atk * 0.3 * rnd.range(0.8, 1.2), this.pos);
+      }
+    } else if (this.alive) {
+      if (this.t <= 0) {
+        this.t = rnd.range(6, 14);
+        this.task = rnd.pick(['walk', 'walk', 'sit', 'drill', 'stand'] as const);
+        const a = rnd.range(0, TAU);
+        const r = rnd.range(9, 40);
+        this.goal.set(SECT.x + Math.cos(a) * r, 0, SECT.z + Math.sin(a) * r);
+        this.human.draw(this.task === 'drill');
+      }
+      if (this.task === 'walk') {
+        const dx = this.goal.x - this.pos.x;
+        const dz = this.goal.z - this.pos.z;
+        if (Math.hypot(dx, dz) > 1.2) {
+          this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 5, dt);
+          speed = 2;
+        }
+      } else if (this.task === 'sit') mode = 'sit';
+      else if (this.task === 'drill' && !this.act && this.cd <= 0) {
+        this.act = { name: rnd.pick(['slash1', 'slash2', 'slash3'] as const), t: 0, d: 0.7 };
+        this.cd = 1.1;
+      }
+    }
+    if (speed) {
+      this.pos.x += Math.sin(this.yaw) * speed * dt;
+      this.pos.z += Math.cos(this.yaw) * speed * dt;
+      g.world.collide(this.pos, 0.4);
+    }
+    this.pos.y = g.world.ground(this.pos.x, this.pos.z, this.pos.y + 0.3);
+    this.human.group.position.copy(this.pos);
+    this.human.group.rotation.y = this.yaw;
+    this.human.animate(dt, { mode, speed, act: this.act });
+    this.human.rig.fade(nearLens(g, this.pos));
+  }
+}
+
+export class Sect {
+  heart: Heart;
+  people: Disciple[] = [];
+  private recruit = 60;
+  private near = false;
+  constructor(private g: Game) {
+    this.heart = new Heart(g);
+    this.heart.reset();
+    const s = g.state.s.sect;
+    g.world.setSect(s.founded, s.lv);
+  }
+  get s() {
+    return this.g.state.s.sect;
+  }
+  get cap() {
+    return this.g.state.lv('quarters') * 6;
+  }
+  get idle() {
+    return this.s.disciples - JOBS.reduce((n, j) => n + (this.s.jobs[j.id] ?? 0), 0);
+  }
+  /** Disciples standing guard, available as fighters during an invasion. */
+  get guards(): Actor[] {
+    return this.g.invasion.fighting ? this.people.slice(0, this.guardCount) : [];
+  }
+  get guardCount() {
+    return Math.min(this.s.jobs.guard ?? 0, this.people.length);
+  }
+  inside(p: THREE.Vector3) {
+    return Math.hypot(p.x - SECT.x, p.z - SECT.z) < SECT.r + 8 && Math.abs(p.y - SECT.h) < 30;
+  }
+
+  found(name: string) {
+    const { g } = this;
+    if (this.s.founded || !g.state.pay(FOUND_COST)) return false;
+    this.s.founded = true;
+    this.s.name = name;
+    this.s.lv.hall = 1;
+    g.state.s.nextInvasion = 420;
+    g.world.setSect(true, this.s.lv);
+    this.raise('hall');
+    this.heart.reset();
+    bus.emit('banner', name, 'A new sect rises on Cloudrest Terrace', 'good');
+    bus.emit('sect', 'found');
+    g.audio.play('gong');
+    return true;
+  }
+  private raise(id: string) {
+    const { g } = this;
+    const p = g.world.plotPos(id);
+    g.audio.play('build');
+    g.shake = Math.max(g.shake, 0.3);
+    g.vfx.ring(A.copy(p).setY(p.y + 0.4), '#ffe0a0', 12, 0.9);
+    g.vfx.burst(A.copy(p).setY(p.y + 1), '#e8d8b0', { n: 50, speed: 7, up: 3, size: 0.7, spread: 5, life: 1, grav: 2 });
+    g.vfx.beam(p, '#ffe9b8', 4, 26, 1.4);
+  }
+  /** Why a building cannot be raised right now, or null. */
+  blocked(id: string): string | null {
+    const lv = this.s.lv[id] ?? 0;
+    if (this.s.broken[id]) return null;
+    if (lv >= MAX_BUILDING) return 'Fully raised';
+    if (id !== 'hall' && lv >= (this.s.lv.hall ?? 0)) return `Needs Sect Hall level ${lv + 1}`;
+    if (id === 'hall' && lv >= 1 && this.g.state.s.realm < lv) return lv === 1 ? 'Needs Foundation Establishment' : 'Needs Golden Core';
+    return null;
+  }
+  build(id: string) {
+    const { g } = this;
+    if (this.blocked(id) || !g.state.pay(g.state.buildCost(id))) {
+      g.audio.play('deny');
+      return false;
+    }
+    const b = BUILDINGS.find((q) => q.id === id)!;
+    if (this.s.broken[id]) {
+      delete this.s.broken[id];
+      bus.emit('toast', `${b.name} repaired`, 'good');
+    } else {
+      this.s.lv[id] = (this.s.lv[id] ?? 0) + 1;
+      this.s.renown += 10;
+      bus.emit('toast', `${b.name} raised to level ${this.s.lv[id]}`, 'good');
+    }
+    g.world.setSect(true, this.s.lv);
+    this.raise(id);
+    if (id === 'ward') this.heart.reset();
+    bus.emit('sect', id);
+    g.state.save();
+    return true;
+  }
+  brew(id: string) {
+    const { g } = this;
+    const r = RECIPES.find((q) => q.id === id)!;
+    if (g.state.lv('alchemy') < r.hall || !g.state.pay(r.cost)) {
+      g.audio.play('deny');
+      return false;
+    }
+    g.state.add(id, r.make);
+    g.audio.play('chest');
+    bus.emit('brew', id);
+    return true;
+  }
+  forgeCost(): Cost {
+    const l = this.g.state.s.sword;
+    return { stone: Math.round(30 * Math.pow(1.45, l)), ore: Math.round(4 + l * 3), ...(l >= 4 ? { core: 2 + l } : {}), ...(l >= 8 ? { ember: l - 6 } : {}) };
+  }
+  forge() {
+    const { g } = this;
+    if (g.state.s.sword >= g.state.lv('forge') * 4 || !g.state.pay(this.forgeCost())) {
+      g.audio.play('deny');
+      return false;
+    }
+    g.state.s.sword++;
+    g.player.syncSword();
+    g.audio.play('build');
+    bus.emit('toast', `Your sword is now rank ${g.state.s.sword}`, 'good');
+    bus.emit('forge');
+    return true;
+  }
+  assign(job: string, d: number) {
+    const j = this.s.jobs;
+    if (d > 0 && this.idle <= 0) return;
+    j[job] = Math.max(0, (j[job] ?? 0) + d);
+  }
+
+  /** Income per minute. */
+  rates(): Record<string, number> {
+    if (!this.s.founded) return {};
+    const st = this.g.state;
+    const j = this.s.jobs;
+    return {
+      herb: st.lv('garden') * 2 + (j.gather ?? 0) * 0.5,
+      bamboo: (j.gather ?? 0) * 0.4,
+      stone: st.lv('vein') * 6 + (j.mine ?? 0) * 1.2,
+      ore: (j.mine ?? 0) * 0.45,
+      qi: (j.train ?? 0) * st.need * 0.006,
+    };
+  }
+  private produce(sec: number) {
+    const got: Record<string, number> = {};
+    for (const [id, r] of Object.entries(this.rates())) {
+      if (!r) continue;
+      if (id === 'qi') {
+        this.g.state.gainQi((r / 60) * sec);
+        continue;
+      }
+      const f = (this.s.frac[id] ?? 0) + (r / 60) * sec;
+      const n = Math.floor(f);
+      this.s.frac[id] = f - n;
+      if (n) {
+        this.g.state.add(id, n, true);
+        got[id] = n;
+      }
+    }
+    return got;
+  }
+  /** Goods gathered while the game was closed, up to eight hours. */
+  offline() {
+    if (!this.s.founded) return null;
+    const sec = clamp((Date.now() - this.g.state.s.t) / 1000, 0, 8 * 3600);
+    if (sec < 120) return null;
+    const got = this.produce(sec * 0.6);
+    return Object.keys(got).length ? { min: Math.round(sec / 60), got } : null;
+  }
+
+  update(dt: number) {
+    if (!this.s.founded) return;
+    const { g } = this;
+    this.produce(dt);
+    this.recruit -= dt * (1 + this.s.renown / 200);
+    if (this.recruit <= 0) {
+      this.recruit = 55;
+      if (this.s.disciples < this.cap) {
+        this.s.disciples++;
+        const j = JOBS.reduce((a, b) => ((this.s.jobs[a.id] ?? 0) <= (this.s.jobs[b.id] ?? 0) ? a : b));
+        this.s.jobs[j.id] = (this.s.jobs[j.id] ?? 0) + 1;
+        bus.emit('toast', `A disciple has joined and will ${j.name.toLowerCase()}`, 'good');
+        bus.emit('sect', 'disciple');
+      }
+    }
+    const d = Math.hypot(g.player.pos.x - SECT.x, g.player.pos.z - SECT.z);
+    this.near = this.near ? d < 210 : d < 180;
+    const want = this.near ? Math.min(this.s.disciples, g.quality === 0 ? 4 : 8) : 0;
+    while (this.people.length < want) this.people.push(new Disciple(g, this.people.length));
+    this.people.forEach((p, i) => {
+      p.human.group.visible = i < want;
+      if (i < want) p.update(dt, g.invasion.fighting);
+    });
+    // Smoke, sparks and drifting qi show which halls are working.
+    if (this.near && rnd.chance(dt * 5)) {
+      const id = rnd.pick(Object.keys(PLOTS));
+      if (g.state.lv(id)) {
+        const p = g.world.plotPos(id);
+        const c = { alchemy: '#ffb070', forge: '#ff8a4a', vein: '#8ff5df', ward: '#8fe0ff', garden: '#c9ffb0' }[id];
+        if (c) g.vfx.mote(p.x + rnd.range(-3, 3), p.y + 1.2, p.z + rnd.range(-3, 3), c, 0.24, 2.4, 0.9);
+      }
+    }
+  }
+}

@@ -1,0 +1,326 @@
+import * as THREE from 'three';
+import { bus, type Bond } from '../core/state';
+import { clamp, damp, dampAngle, rnd } from '../core/math';
+import { AFF_BOND, AFF_COMPANION, ITEMS, PARTNERS, PENDANT, type PartnerDef } from '../data/content';
+import { Humanoid, type Act, type Mode } from '../entities/humanoid';
+import type { Game } from '../game';
+import { SECT } from '../world/layout';
+import { nearLens, type Actor } from './player';
+
+const A = new THREE.Vector3();
+const STYLE: Record<string, { cd: number; mult: number; aoe: number; reach: number }> = {
+  shen: { cd: 1.5, mult: 0.4, aoe: 0, reach: 11 },
+  lin: { cd: 0.75, mult: 0.42, aoe: 0, reach: 2 },
+  bai: { cd: 1.5, mult: 0.7, aoe: 2, reach: 2.4 },
+  yan: { cd: 1.25, mult: 0.75, aoe: 2.6, reach: 2.8 },
+};
+
+export class Partner implements Actor {
+  pos = new THREE.Vector3();
+  radius = 0.4;
+  alive = true;
+  human: Humanoid;
+  yaw = rnd.range(0, 6);
+  hp = 1;
+  private vel = new THREE.Vector3();
+  private act: (Act & { d: number }) | null = null;
+  private cd = 0;
+  private down = 0;
+  private heal = 6;
+  private calm = 9;
+  private side = 1;
+  constructor(private g: Game, public def: PartnerDef) {
+    this.human = new Humanoid(def.look, def.weapon);
+    this.goHome();
+    g.scene.add(this.human.group);
+  }
+  get bond(): Bond {
+    const b = this.g.state.s.bonds;
+    return (b[this.def.id] ??= { met: false, aff: 0, bonded: false, request: 0, talkAt: 0 });
+  }
+  get follows() {
+    return this.g.state.s.companion === this.def.id;
+  }
+  goHome() {
+    // Once bonded, a partner waits at the sect rather than the wilds.
+    const at = this.bond.bonded && this.g.state.s.sect.founded ? { x: SECT.x + 24 + PARTNERS.indexOf(this.def) * 3.2, z: SECT.z - 16 - PARTNERS.indexOf(this.def) * 3 } : this.def;
+    this.pos.set(at.x, this.g.world.ground(at.x, at.z, this.g.world.hf.at(at.x, at.z) + 2), at.z);
+  }
+  hurt(d: number) {
+    if (!this.alive) return;
+    this.hp -= d * 0.7;
+    this.calm = 0;
+    this.human.rig.fx.uFlash.value = 0.7;
+    if (this.hp <= 0) {
+      this.alive = false;
+      this.down = 9;
+      bus.emit('toast', `${this.def.name} is down, and will rise shortly`, 'warn');
+    }
+  }
+  join() {
+    this.hp = this.g.state.maxHp * 0.9;
+    this.alive = true;
+  }
+
+  update(dt: number) {
+    const { g, def } = this;
+    const p = g.player;
+    const dist = this.pos.distanceTo(p.pos);
+    if (!this.follows && dist > 150) {
+      this.human.group.visible = false;
+      return;
+    }
+    this.human.group.visible = true;
+    this.cd -= dt;
+    this.calm += dt;
+    if (this.act) {
+      this.act.t += dt / this.act.d;
+      if (this.act.t >= 1) this.act = null;
+    }
+    let mode: Mode = 'ground';
+    let speed = 0;
+    if (!this.alive) {
+      mode = 'dead';
+      this.down -= dt;
+      if (this.down <= 0) this.join();
+    } else if (this.follows) {
+      const st = STYLE[def.id];
+      if (this.calm > 5) this.hp = Math.min(g.state.maxHp * 0.9, this.hp + g.state.maxHp * 0.06 * dt);
+      const foe = p.mode === 'fly' || g.ui.talking ? null : g.enemies.list.filter((e) => !e.dead && e.st !== 'idle' && e.st !== 'home' && e.pos.distanceTo(p.pos) < 22).sort((a, b) => a.pos.distanceTo(this.pos) - b.pos.distanceTo(this.pos))[0];
+      const fly = p.mode === 'fly' && p.pos.y - g.world.ground(this.pos.x, this.pos.z, this.pos.y) > 2;
+      if (def.id === 'shen' && g.state.hurtRatio() < 0.75) {
+        this.heal -= dt;
+        if (this.heal <= 0) {
+          this.heal = 8;
+          this.act = { name: 'cast', t: 0, d: 0.7 };
+          g.state.s.hp = Math.min(g.state.maxHp, g.state.s.hp + g.state.maxHp * 0.09);
+          g.vfx.ring(A.copy(p.pos).setY(p.pos.y + 0.3), '#9ff0c0', 2.6, 0.6);
+          g.vfx.burst(A.copy(p.pos).setY(p.pos.y + 1), '#9ff0c0', { n: 18, speed: 2, up: 2, grav: -1, size: 0.28, life: 0.9 });
+        }
+      }
+      if (dist > 60 || (dist > 26 && !fly && p.mode !== 'fly')) {
+        this.pos.copy(p.pos).add(A.set(Math.cos(p.yaw) * 2, 0, -Math.sin(p.yaw) * 2));
+        this.pos.y = p.mode === 'fly' ? p.pos.y : g.world.ground(this.pos.x, this.pos.z, p.pos.y + 1);
+        g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 1), def.color, { n: 18, speed: 4 });
+      }
+      if (foe) {
+        const dx = foe.pos.x - this.pos.x;
+        const dz = foe.pos.z - this.pos.z;
+        const d = Math.hypot(dx, dz);
+        this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 10, dt);
+        this.human.draw(true);
+        this.calm = 0;
+        if (d > foe.radius + st.reach) speed = 9.2;
+        else if (this.cd <= 0) {
+          this.cd = st.cd * rnd.range(0.85, 1.2);
+          this.act = { name: st.reach > 5 ? 'cast' : rnd.chance(0.5) ? 'slash1' : 'slash2', t: 0, d: 0.42 };
+          const dmg = g.state.atk * st.mult * (this.bond.bonded ? 1.35 : 1) * rnd.range(0.9, 1.1);
+          if (st.reach > 5) {
+            const from = new THREE.Vector3().copy(this.pos).setY(this.pos.y + 1.2);
+            const dir = foe.center(new THREE.Vector3()).sub(from).normalize();
+            g.vfx.shot('orb', { pos: from, dir, speed: 24, life: 1, color: def.color, step: (s) => {
+              const e = g.enemies.touch(s.pos, 0.4);
+              e?.hurt(dmg, this.pos);
+              return !!e;
+            } });
+          } else {
+            g.vfx.arc(A.copy(this.pos).setY(this.pos.y + 1), this.yaw, rnd.range(-0.4, 0.4), def.color, st.reach + 0.6, rnd.chance(0.5) ? 1 : -1);
+            if (st.aoe) for (const e of g.enemies.within(A, st.reach + 0.4)) e.hurt(dmg, this.pos, false, def.id === 'bai');
+            else foe.hurt(dmg, this.pos);
+          }
+        }
+      } else if (fly || (p.mode === 'fly' && dist > 5)) {
+        mode = 'fly';
+        A.set(p.pos.x - Math.sin(p.yaw) * 2 - Math.cos(p.yaw) * 3.4, p.pos.y + 0.4 + Math.sin(g.time * 1.3) * 0.4, p.pos.z - Math.cos(p.yaw) * 2 + Math.sin(p.yaw) * 3.4);
+        this.vel.copy(A).sub(this.pos).multiplyScalar(3.4);
+        this.pos.addScaledVector(this.vel, dt);
+        this.yaw = dampAngle(this.yaw, p.yaw, 5, dt);
+        this.human.group.rotation.x = damp(this.human.group.rotation.x, 0, 5, dt);
+        this.pos.y = Math.max(this.pos.y, g.world.ground(this.pos.x, this.pos.z, this.pos.y + 1) + 0.5);
+        this.finish(dt, 'fly', this.vel.length());
+        return;
+      } else if (p.mode === 'sit') {
+        // Sit back to back while the other breathes.
+        A.set(p.pos.x - Math.sin(p.yaw) * 1.15, 0, p.pos.z - Math.cos(p.yaw) * 1.15);
+        const dx = A.x - this.pos.x;
+        const dz = A.z - this.pos.z;
+        if (Math.hypot(dx, dz) > 0.35) {
+          this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 10, dt);
+          speed = Math.min(5, Math.hypot(dx, dz) * 4);
+        } else {
+          mode = 'sit';
+          this.yaw = dampAngle(this.yaw, p.yaw + Math.PI, 5, dt);
+        }
+      } else {
+        if (this.calm > 6) this.human.draw(false);
+        A.set(p.pos.x - Math.sin(p.yaw) * 1.4 - Math.cos(p.yaw) * 1.9 * this.side, 0, p.pos.z - Math.cos(p.yaw) * 1.4 + Math.sin(p.yaw) * 1.9 * this.side);
+        const dx = A.x - this.pos.x;
+        const dz = A.z - this.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 1.6) {
+          this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 9, dt);
+          speed = clamp(d * 1.8, 2, 17);
+        } else if (p.speed < 0.5) this.yaw = dampAngle(this.yaw, Math.atan2(p.pos.x - this.pos.x, p.pos.z - this.pos.z), 3, dt);
+      }
+    } else {
+      this.human.draw(false);
+      if (dist < 9) this.yaw = dampAngle(this.yaw, Math.atan2(p.pos.x - this.pos.x, p.pos.z - this.pos.z), 4, dt);
+    }
+    if (speed) {
+      this.pos.x += Math.sin(this.yaw) * speed * dt;
+      this.pos.z += Math.cos(this.yaw) * speed * dt;
+      g.world.collide(this.pos, 0.35);
+    }
+    const h = g.world.ground(this.pos.x, this.pos.z, this.pos.y + 0.6);
+    this.pos.y = h > this.pos.y ? h : Math.max(h, this.pos.y - 24 * dt);
+    this.finish(dt, mode, speed);
+  }
+  private finish(dt: number, mode: Mode, speed: number) {
+    const q = this.human.group;
+    q.position.copy(this.pos);
+    q.rotation.y = this.yaw;
+    this.human.animate(dt, { mode, speed, act: this.act });
+    this.human.rig.fade(this.g.ui.talking ? 0 : nearLens(this.g, this.pos));
+  }
+}
+
+export interface Choice {
+  label: string;
+  hint?: string;
+  tone?: 'gold' | 'rose' | 'dim';
+  off?: boolean;
+  act: () => void;
+}
+
+export class Partners {
+  list: Partner[];
+  constructor(private g: Game) {
+    this.list = PARTNERS.map((d) => new Partner(g, d));
+    this.companion?.join();
+  }
+  get companion() {
+    return this.list.find((p) => p.follows) ?? null;
+  }
+  get fighters(): Actor[] {
+    const c = this.companion;
+    return c?.alive ? [c] : [];
+  }
+  /** A bonded partner close by takes part of the blow when you are weak. */
+  get shielded() {
+    const c = this.companion;
+    return !!c && c.alive && c.bond.bonded && this.g.state.hurtRatio() < 0.4 && c.pos.distanceTo(this.g.player.pos) < 9;
+  }
+  near(p: THREE.Vector3) {
+    // A companion is always near, so they are spoken to from the Bonds panel instead.
+    return this.list.find((q) => !q.follows && q.human.group.visible && q.alive && q.pos.distanceTo(p) < 3.2) ?? null;
+  }
+  update(dt: number) {
+    for (const p of this.list) p.update(dt);
+  }
+  kill() {
+    const c = this.companion;
+    if (c) this.gain(c, 0.35, true);
+  }
+  gain(p: Partner, n: number, quiet = false) {
+    const b = p.bond;
+    const was = b.aff;
+    b.aff = clamp(b.aff + n, 0, 100);
+    if (!quiet && b.aff > was) this.g.vfx.burst(A.copy(p.pos).setY(p.pos.y + 1.9), '#ffb0c4', { n: 10, speed: 1.4, up: 1.4, grav: -0.6, size: 0.3, life: 1.1 });
+    for (const [lim, text] of [[AFF_COMPANION, 'would travel with you now'], [AFF_BOND, 'would accept a Dao bond']] as const) if (was < lim && b.aff >= lim) bus.emit('toast', `${p.def.name} ${text}`, 'good');
+  }
+
+  talk(p: Partner) {
+    const { g } = this;
+    const b = p.bond;
+    if (g.player.mode === 'sit') return;
+    p.yaw = Math.atan2(g.player.pos.x - p.pos.x, g.player.pos.z - p.pos.z);
+    const L = p.def.lines;
+    let line: string;
+    if (!b.met) {
+      b.met = true;
+      line = L.first;
+      this.gain(p, 5, true);
+      bus.emit('met', p.def.id);
+    } else line = rnd.pick(b.bonded ? L.bonded : b.aff >= 60 ? L.high : b.aff >= 25 ? L.mid : L.low);
+    if (g.state.s.play >= b.talkAt) {
+      b.talkAt = g.state.s.play + 75;
+      this.gain(p, 4);
+    }
+    this.menu(p, line);
+  }
+  private menu(p: Partner, line: string) {
+    const { g } = this;
+    const b = p.bond;
+    const d = p.def;
+    const s = g.state;
+    const c: Choice[] = [];
+    if (b.request < 2) {
+      const have = s.count(d.request.item) >= d.request.n;
+      if (b.request === 0) c.push({ label: 'Can I help with anything?', act: () => { b.request = 1; this.menu(p, d.request.ask); } });
+      else c.push({
+        label: `Hand over ${d.request.n} ${ITEMS[d.request.item].name}`, hint: `${s.count(d.request.item)} of ${d.request.n}`, off: !have, tone: 'gold',
+        act: () => {
+          if (!s.pay({ [d.request.item]: d.request.n })) return;
+          b.request = 2;
+          this.gain(p, 26);
+          g.audio.play('chest');
+          bus.emit('bond', 'request');
+          this.menu(p, d.request.thanks);
+        },
+      });
+    }
+    c.push({ label: 'Give a gift', act: () => this.gifts(p) });
+    if (p.follows) c.push({ label: 'Let us part ways for now', tone: 'dim', act: () => { s.s.companion = null; p.goHome(); bus.emit('bond', 'part'); g.ui.closeTalk(); } });
+    else c.push({
+      label: 'Travel with me', hint: b.aff >= AFF_COMPANION ? undefined : `Needs ${AFF_COMPANION} affinity`, off: b.aff < AFF_COMPANION,
+      act: () => {
+        const old = this.companion;
+        s.s.companion = d.id;
+        old?.goHome();
+        p.join();
+        bus.emit('bond', 'join');
+        bus.emit('toast', `${d.name} walks beside you. ${d.bonus}`, 'good');
+        g.audio.play('stage');
+        g.ui.closeTalk();
+      },
+    });
+    if (!b.bonded) {
+      const ok = b.aff >= AFF_BOND && s.has(PENDANT);
+      c.push({ label: 'Offer the twin jade pendants', tone: 'rose', off: !ok, hint: b.aff < AFF_BOND ? `Needs ${AFF_BOND} affinity` : s.has(PENDANT) ? 'Become Dao partners' : `Missing ${s.missing(PENDANT)}`, act: () => this.bondWith(p) });
+    }
+    c.push({ label: 'Farewell', tone: 'dim', act: () => g.ui.closeTalk() });
+    g.ui.talk(p, line, c);
+  }
+  private gifts(p: Partner) {
+    const { g } = this;
+    const s = g.state;
+    const ids = Object.keys(ITEMS).filter((i) => !ITEMS[i].pill && i !== 'stone' && s.count(i) > 0);
+    const sorted = ids.sort((a, b) => Number(p.def.likes.includes(b)) - Number(p.def.likes.includes(a))).slice(0, 5);
+    const c: Choice[] = sorted.map((i) => ({
+      label: ITEMS[i].name, hint: `${s.count(i)} held`, tone: p.bond.met && p.def.likes.includes(i) && p.bond.aff > 12 ? 'gold' : undefined,
+      act: () => {
+        if (!s.pay({ [i]: 1 })) return;
+        const like = p.def.likes.includes(i);
+        this.gain(p, like ? 7 : 2);
+        g.audio.play(like ? 'breath' : 'pickup');
+        if (like) this.menu(p, `${ITEMS[i].name}. You remembered. Thank you.`);
+        else this.menu(p, 'That is kind of you. I will find a use for it.');
+      },
+    }));
+    if (!c.length) c.push({ label: 'My bag is empty', off: true, act: () => {} });
+    c.push({ label: 'Never mind', tone: 'dim', act: () => this.menu(p, 'Another time, then.') });
+    g.ui.talk(p, 'For me?', c);
+  }
+  private bondWith(p: Partner) {
+    const { g } = this;
+    if (!g.state.pay(PENDANT)) return;
+    p.bond.bonded = true;
+    g.audio.play('bond');
+    for (let i = 0; i < 3; i++) g.vfx.burst(A.copy(p.pos).setY(p.pos.y + 1 + i), '#ffd0dc', { n: 40, speed: 5, up: 3, grav: 1, size: 0.17, life: 2.4 });
+    bus.emit('banner', 'Dao Partners', `You and ${p.def.name} walk one path`, 'rose');
+    bus.emit('bond', 'bonded');
+    g.state.s.hp = g.state.maxHp;
+    g.state.save();
+    g.ui.talk(p, p.def.lines.accept, [{ label: 'Until the sky falls', tone: 'rose', act: () => g.ui.closeTalk() }]);
+  }
+}

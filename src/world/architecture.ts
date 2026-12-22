@@ -269,6 +269,42 @@ export interface HallOpts {
   fh?: number;
   plinth?: number;
 }
+/** Floor and steps that can be walked on, shared by built and sculpted houses. */
+function stand(s: Site, w: number, d: number, ph: number) {
+  s.plat(0, 0, w / 2 + 1.25, d / 2 + 1.25, ph + 0.07);
+  const st = Math.max(2, Math.round(ph / 0.22));
+  for (let i = 0; i < st; i++) s.plat(0, d / 2 + 1.4 + i * 0.4, Math.min(w * 0.21, 2), 0.22, (ph * (st - i)) / (st + 1));
+}
+
+/** Footprints of the houses sculpted by art/house.py. */
+export const HOUSES = { cottage: [8, 6], farmhouse: [8, 6], manor: [11, 7] } as const;
+export type HouseKind = keyof typeof HOUSES;
+/** What a sculpted village house needs from the game: collisions, lanterns, and paper that glows behind its lattices. */
+export function house(s: Site, kind: HouseKind, stretch: number) {
+  const [w0, d] = HOUSES[kind];
+  const w = w0 * stretch;
+  stand(s, w, d, 0.45);
+  s.solid(0, 0, w / 2 - 0.35, d / 2 - 0.35, 6.45);
+  for (const q of [-1, 1]) lantern(s, q * (w / 2 - 0.5), 3.17, d / 2 + 0.75);
+  const pane = (x: number, y: number, z: number, r: number, pw: number, ph: number, round = false) => {
+    const o = { c: '#f5dfa6', kind: 2, p: [x, y, z] as [number, number, number], r: [0, r, 0] as [number, number, number] };
+    if (round) s.b.add(new THREE.CylinderGeometry(0.7, 0.7, 0.03, 18).rotateX(Math.PI / 2), o);
+    else s.b.box(pw, ph, 0.03, o);
+  };
+  const storey = (fw: number, fd: number, y: number, h: number, wide: number, door: boolean) => {
+    const moon = kind === 'farmhouse';
+    const [ex, ez] = [fw / 2 - 0.33, fd / 2 - 0.33];
+    for (const q of [-1, 0, 1]) {
+      if (q || !door) pane((q * fw) / 3, y, ez, 0, wide * stretch, h, moon);
+      pane((q * fw) / 3, y, -ez, 0, wide * stretch, h);
+    }
+    for (const q of [-1, 1]) for (const e of [-1, 1]) pane(q * ex, y, (e * fd) / 4, Math.PI / 2, 1.35, h, moon);
+  };
+  storey(w, d, 2.14, 1.32, kind === 'manor' ? 2.1 : 1.35, true);
+  for (const q of [-1, 1]) pane(q * 0.475 * stretch, 2.22, d / 2 - 0.3, 0, 0.74 * stretch, 0.96);
+  if (kind === 'manor') storey(w * 0.72, d * 0.72, 5.904, 1.03, 1.35, false);
+}
+
 /** Timber hall on a stone plinth, front facing +z. */
 export function hall(s: Site, o: HallOpts) {
   const { w, d, pal } = o;
@@ -280,12 +316,11 @@ export function hall(s: Site, o: HallOpts) {
   // Stepped moulding, and cheek stones either side of the stair.
   s.f.box(w + 2.36, 0.09, d + 2.36, { c: '#8f8a7b', c2: '#b9b3a2', p: [0, ph - 0.12, 0] });
   if (ph > 0.55) for (const q of [-1, 1]) s.f.box(0.26, ph * 0.9, Math.max(2, Math.round(ph / 0.22)) * 0.4 + 0.2, { c: '#a39d8c', kind: 3, p: [q * (Math.min(w * 0.21, 2) + 0.12), ph * 0.32, d / 2 + 1.25 + Math.max(2, Math.round(ph / 0.22)) * 0.2], r: [Math.atan2(ph, Math.max(2, Math.round(ph / 0.22)) * 0.4) * 0.5, 0, 0] });
-  s.plat(0, 0, w / 2 + 1.25, d / 2 + 1.25, ph + 0.07);
+  stand(s, w, d, ph);
   const st = Math.max(2, Math.round(ph / 0.22));
   for (let i = 0; i < st; i++) {
     const y = (ph * (st - i)) / (st + 1);
     s.b.box(Math.min(w * 0.42, 4), y + 0.7, 0.4, { c: '#bdb7a5', kind: 3, p: [0, (y - 0.7) / 2, d / 2 + 1.4 + i * 0.4] });
-    s.plat(0, d / 2 + 1.4 + i * 0.4, Math.min(w * 0.21, 2), 0.22, y);
   }
   let y = ph + 0.07;
   let fw = w;

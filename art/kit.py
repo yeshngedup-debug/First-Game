@@ -25,6 +25,9 @@ def put(kind, bm, m=None, tidy=True):
     """Adds a finished piece to everything made of the same material. `tidy` turns its faces outward."""
     if m:
         bm.transform(m)
+        if m.determinant() < 0:
+            bmesh.ops.reverse_faces(bm, faces=bm.faces)
+        bm.normal_update()
     if tidy:
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     me = bpy.data.meshes.new('t')
@@ -189,11 +192,11 @@ def paint(image, name, dark, mid, light, grime, moss=0.0, cracks=0.0, edge=0.6, 
     return mat
 
 
-def drop_hidden(me, around, keep=()):
+def drop_hidden(me, around, keep=(), under=()):
     """Drops every face of `me` that nothing outside could ever see: block backs, buried ends, undersides.
 
     `around` lists everything that can hide it, as (mesh, x sign, y sign). Upward faces of the materials
-    numbered in `keep` always stay: the slopes under roof tiles show only through narrow gaps.
+    numbered in `keep` always stay, as does all of those in `under`: roofs show through narrow gaps.
     """
     verts, faces = [], []
     for q, sx, sy in around:
@@ -210,7 +213,9 @@ def drop_hidden(me, around, keep=()):
     def seen(p):
         if p.material_index in keep and p.normal.z > 0.3:
             return True
-        for c in [p.center] + [p.center.lerp(me.vertices[i].co, 0.85) for i in p.vertices]:
+        if p.material_index in under:
+            return True
+        for c in [p.center] + [p.center.lerp(me.vertices[i].co, k) for k in (0.85, 0.45) for i in p.vertices]:
             c = c + p.normal * 0.002
             for r in rays:
                 # Anything heading into the ground meets the ground first.
@@ -243,18 +248,19 @@ def final_material(name, image):
     return mat
 
 
-def finish(name, mats, out, size, floor=0.0, half=(), whole=(), keep=()):
+def finish(name, mats, out, size, floor=0.0, half=(), whole=(), keep=(), far=0.0):
     """Joins the parts, paints them into one texture, mirrors them and saves the GLB.
 
     Parts are sculpted for x > 0, y > 0 and mirrored both ways. Materials in `half` are mirrored in x only,
     and those in `whole` not at all. The file holds each piece once and places it again for every mirrored copy. Downward faces below `floor` are dropped.
+    `far` adds a second, simplified copy with that share of the faces, which the game shows at a distance.
     """
     scene = bpy.context.scene
     names = list(PARTS)
     joined = bmesh.new()
     for i, kind in enumerate(names):
         bm = PARTS[kind]
-        for no in ((1, 0, 0), (0, 1, 0))[:0 if kind in half or kind in whole else 2]:
+        for no in ((1, 0, 0), (0, 1, 0))[:0 if kind in whole else 1 if kind in half else 2]:
             bmesh.ops.bisect_plane(bm, geom=[*bm.verts, *bm.edges, *bm.faces], dist=1e-5, plane_co=(0, 0, 0), plane_no=no, clear_inner=True)
             j = no.index(1)
             bmesh.ops.delete(bm, geom=[f for f in bm.faces if all(abs(v.co[j]) < 1e-4 for v in f.verts)], context='FACES')
@@ -290,7 +296,7 @@ def finish(name, mats, out, size, floor=0.0, half=(), whole=(), keep=()):
         every.to_mesh(t)
         return t
 
-    drop_hidden(me, [(me, 1, 1), (twins(me), 1, 1)], [names.index(q) for q in keep])
+    drop_hidden(me, [(me, 1, 1), (twins(me), 1, 1)], [names.index(q) for q in keep], [i for i, q in enumerate(names) if q == 'under'])
     copies = {q: 1 if q in whole else 2 if q in half else 4 for q in names}
     count = dict.fromkeys(names, 0)
     for p in me.polygons:
@@ -347,7 +353,22 @@ def finish(name, mats, out, size, floor=0.0, half=(), whole=(), keep=()):
             o.scale = (sx, sy, 1)
             scene.collection.objects.link(o)
             o.select_set(True)
+        if not far:
+            continue
+        o = bpy.data.objects.new('thin', part)
+        scene.collection.objects.link(o)
+        thin = o.modifiers.new('thin', 'DECIMATE')
+        thin.ratio = far
+        bpy.context.view_layer.update()
+        light = bpy.data.meshes.new_from_object(o.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+        bpy.data.objects.remove(o)
+        say(f'light copy: {len(light.polygons) * len(signs)} triangles')
+        for sx, sy in signs:
+            o = bpy.data.objects.new(name + '_far', light)
+            o.scale = (sx, sy, 1)
+            scene.collection.objects.link(o)
+            o.select_set(True)
     image.pack()
-    bpy.ops.export_scene.gltf(filepath=out, export_format='GLB', use_selection=True, export_image_format='JPEG', export_image_quality=88, export_animations=False)
+    bpy.ops.export_scene.gltf(filepath=out, export_format='GLB', use_selection=True, export_image_format='WEBP', export_image_quality=86, export_animations=False)
     zs = [v.co.z for v in me.vertices]
     say('saved: %d triangles, bottom %.3f, top %.3f' % (sum(count.values()), min(zs), max(zs)))

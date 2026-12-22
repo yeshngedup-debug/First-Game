@@ -14,70 +14,13 @@ from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kit import DRAFT, ball, box, finish, paint, put, tube
+from timber import Q, X, Y, Z, bracket, disc, ease, glyph, roof, scroll, spike
 
 SIZE = int(os.environ.get('SIZE') or (512 if DRAFT else 1024))
 OUT = sys.argv[sys.argv.index('--') + 1]
 bpy.ops.wm.read_factory_settings(use_empty=True)
 
-Q = math.pi / 2
-X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
 MAIN, SIDE = 4.0, 6.4
-
-
-def ease(v):
-    return min(1.0, max(0.0, v))
-
-
-def sheet(kind, rows, m=None):
-    """A surface through a grid of points."""
-    bm = bmesh.new()
-    vs = [[bm.verts.new(p) for p in r] for r in rows]
-    for a, b in zip(vs, vs[1:]):
-        for i in range(len(a) - 1):
-            bm.faces.new((a[i], a[i + 1], b[i + 1], b[i]))
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)
-    return kind, bm, m
-
-
-def lay(kind, bm, up):
-    """Adds an open surface with its outside facing `up`."""
-    bm.normal_update()
-    turned = [f for f in bm.faces if f.normal.dot(up) < 0]
-    bmesh.ops.reverse_faces(bm, faces=turned)
-    put(kind, bm, tidy=False)
-
-
-def scroll(kind, x, y, z, r, s=1, turn=0.0, thick=0.035, n=9, tail=0.0):
-    """A cloud curl lying against a wall: a spiral with an optional tail running off along x."""
-    pts = [Vector((x - s * (tail * (1 - i / 3)), y, z - r + 0.02 * i)) for i in range(3)] if tail else []
-    for i in range(n):
-        t = i / (n - 1)
-        a = -Q + turn + t * math.tau * 1.15
-        q = r * (1 - 0.82 * t)
-        pts.append(Vector((x + s * math.cos(a) * q, y, z + math.sin(a) * q)))
-    k = len(pts) - 1
-    tube(kind, pts, [thick * (0.45 + 0.55 * math.sin(math.pi * min(1, 0.25 + i / k))) for i in range(k + 1)], 4, 0.8)
-
-
-def disc(kind, c, r, w, axis, sides=8):
-    bm = bmesh.new()
-    bmesh.ops.create_cone(bm, cap_ends=True, segments=sides, radius1=r, radius2=r, depth=w)
-    put(kind, bm, Matrix.Translation(c) @ Z.rotation_difference(axis).to_matrix().to_4x4())
-
-
-def plate(kind, c, r, out, sides):
-    """A flat face looking along `out`."""
-    bm = bmesh.new()
-    bmesh.ops.create_circle(bm, cap_ends=True, segments=sides, radius=r)
-    bm.transform(Matrix.Translation(c) @ Z.rotation_difference(out).to_matrix().to_4x4())
-    lay(kind, bm, out)
-
-
-def spike(kind, base, tip, r, sides=4):
-    d = tip - base
-    bm = bmesh.new()
-    bmesh.ops.create_cone(bm, cap_ends=False, segments=sides, radius1=r, radius2=0, depth=d.length)
-    put(kind, bm, Matrix.Translation((base + tip) / 2) @ Z.rotation_difference(d).to_matrix().to_4x4())
 
 
 # Posts --------------------------------------------------------------------------
@@ -170,17 +113,6 @@ box('gold', (SIDE + 0.36, 0, 3.55), (0.08, 0.38, 0.36), w=0.02)
 
 
 # Bracket sets carry the eaves -------------------------------------------------------
-def bracket(x, z, k):
-    box('blue', (x, 0, z + 0.07 * k), (0.28 * k, 0.28 * k, 0.14 * k), (1.35, 1.35), 0)
-    for dz, wx, wy in ((0.2, 0.42, 0.44), (0.41, 0.58, 0.76)):
-        h = z + dz * k
-        box('green', (x, 0, h), (2 * wx * k, 0.12 * k, 0.11 * k), (1.08, 1), 0)
-        box('green', (x, 0, h), (0.12 * k, 2 * wy * k, 0.11 * k), (1, 1.06), 0)
-        for px, py in ((wx, 0), (-wx, 0), (0, wy)):
-            box('blue', (x + px * 0.92 * k, py * 0.94 * k, h + 0.1 * k), (0.15 * k, 0.15 * k, 0.09 * k), (1.35, 1.35), 0)
-        ball('gold', (x, wy * k + 0.01, h), 0.05 * k)
-
-
 for x in (0, 1.33, 2.67, MAIN):
     bracket(x, 6.46, 1.0)
 for x in (4.75, 5.6, SIDE):
@@ -188,113 +120,6 @@ for x in (4.75, 5.6, SIDE):
 
 
 # Roofs ------------------------------------------------------------------------------
-def roof(x0, xe, xr, ly, z0, h, lift, gable):
-    """One end of a tiled roof: eaves reach x = xe and y = ly, the ridge stops at xr, corners sweep up."""
-    def at(x, y, t):
-        a, b = ease((x - xe + 1.7) / 1.7), y / ly
-        return Vector((x, y, z0 + h * (0.45 * t + 0.55 * t * t) + lift * a ** 2.2 * b ** 2))
-
-    front = lambda x, t: at(x, ly * (1 - t), t)
-    side = lambda y, t: at(xe - (xe - xr) * t, y, t)
-    hip = lambda t: xe - (xe - xr) * t
-    ts = [i / 5 for i in range(6)]
-    us = [1 - (1 - i / 7) ** 1.5 for i in range(8)]
-    F = [[front(x0 + (hip(t) - x0) * u, t) for u in us] for t in ts]
-    S = [[side(ly * (1 - t) * i / 4, t) for i in range(5)] for t in ts]
-    lay('tile', sheet('', F)[1], Z)
-    lay('tileside', sheet('', S)[1], Z)
-    drop = Vector((0, 0, -0.1))
-    lay('beam', sheet('', [[p + drop for p in r] for r in F])[1], -Z)
-    lay('beam', sheet('', [[p + drop for p in r] for r in S])[1], -Z)
-    edge = Vector((0, 0, -0.055))
-    tube('beam', [p + edge - Y * 0.03 for p in F[0]], [0.075] * 8, 4, 0.8)
-    tube('beam', [p + edge - X * 0.03 for p in S[0]], [0.075] * 5, 4, 0.8, None, X)
-
-    def row(kind, pts, across, out):
-        """Round cover tiles down the slope, ending in a gilt disc."""
-        bm = bmesh.new()
-        rings = []
-        for i, p in enumerate(pts):
-            d = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
-            n = d.cross(across).normalized()
-            n = n if n.z > 0 else -n
-            rings.append([bm.verts.new(p + across * math.cos(a) * 0.072 + n * (math.sin(a) * 0.085 - 0.01)) for a in (0, math.pi / 3, 2 * math.pi / 3, math.pi)])
-        for a, b in zip(rings, rings[1:]):
-            for i in range(3):
-                bm.faces.new((a[i], a[i + 1], b[i + 1], b[i]))
-        lay(kind, bm, Z)
-        plate('gold', pts[0] + Z * 0.02 + out * 0.03, 0.095, out, 7)
-
-    def drip(p, across, out):
-        bm = bmesh.new()
-        vs = [bm.verts.new(p + out * 0.035 + q) for q in (across * -0.06 + Z * 0.0, across * 0.06, Z * -0.12)]
-        bm.faces.new(vs)
-        lay('tile', bm, out)
-
-    step = 0.25
-    x = x0 + step / 2
-    while x < xe - 0.12:
-        top = min(1, (xe - x) / (xe - xr))
-        n = 4 if top > 0.6 else 2
-        row('tile', [front(x, top * i / n) for i in range(n + 1)], X, Y)
-        if x + step < xe - 0.12:
-            drip(front(x + step / 2, 0), X, Y)
-        # Rafters show under the eaves, each with a gilt end.
-        if top > 0.2:
-            a, b = front(x, 0.03) + drop * 1.35, front(x, min(top, 0.5)) + drop * 1.35
-            tube('green', [a, b], [0.045, 0.045], 4, 1, None, X)
-            plate('gold', a + Y * 0.01, 0.06, Y, 4)
-        x += step
-    y = step / 2
-    while y < ly - 0.12:
-        top = 1 - y / ly
-        n = 3 if top > 0.5 else 2
-        row('tileside', [side(y, top * i / n) for i in range(n + 1)], Y, X)
-        drip(side(y + step / 2, 0) if y + step / 2 < ly else side(ly, 0), Y, X)
-        a, b = side(y, 0.03) + drop * 1.35, side(y, min(top, 0.6)) + drop * 1.35
-        tube('green', [a, b], [0.045, 0.045], 4)
-        y += step
-    # Ridge: glazed courses under a gilt cap, rising a little to the ends.
-    crown = lambda x: Vector((x, 0, z0 + h + 0.1 * ease((x - x0) / (xr - x0)) ** 2))
-    line = [crown(x0 + (xr - x0) * i / 6) for i in range(7)]
-    tube('tile', [p + Z * 0.08 for p in line], [0.17] * 7, 8, 0.6)
-    tube('gold', [p + Z * 0.27 for p in line], [0.055] * 7, 5, 1.7)
-    tube('gold', [p + Z * 0.03 + Y * 0.11 for p in line], [0.035] * 7, 4)
-    # Ridge dragon: jaws on the ridge, tail curling up and in.
-    k = 1.0 if h > 1 else 0.72
-    e = crown(xr)
-    tail = []
-    for i in range(12):
-        t = i / 11
-        a = -0.9 + t * 4.3
-        tail.append(e + Vector((0.02 + math.cos(a) * 0.27 * (1 - 0.6 * t), 0, 0.52 + 0.1 * t + math.sin(a) * 0.36 * (1 - 0.55 * t))) * k)
-    tube('gold', tail, [k * (0.17 * (1 - t / 11) ** 0.7 + 0.025) for t in range(12)], 6, 0.75)
-    ball('gold', e + Vector((-0.05, 0, 0.17)) * k, 0.22 * k, (1.15, 0.8, 0.9))
-    for q in (0.02, 0.13):
-        spike('gold', e + Vector((-0.2, q, 0.24)) * k, e + Vector((-0.42, q * 1.6, 0.38)) * k, 0.05 * k, 5)
-    for i in range(2, 8):
-        out = (tail[i] - (e + Vector((0, 0, 0.55)) * k)).normalized()
-        spike('gold', tail[i] + out * 0.06 * k, tail[i] + out * 0.26 * k, 0.06 * k)
-    # Hip ridge, running off the corner in a rising curl.
-    line = [front(hip(t), t) + Z * 0.07 for t in (1, 0.8, 0.6, 0.4, 0.2, 0)]
-    c = line[-1]
-    d = Vector((c.x - line[-2].x, c.y - line[-2].y, 0)).normalized()
-    line += [c + d * 0.16 * k + Z * 0.12 * k, c + d * 0.27 * k + Z * 0.3 * k, c + d * 0.27 * k + Z * 0.48 * k, c + d * 0.17 * k + Z * 0.56 * k]
-    tube('gold', line, [0.085] * 6 + [0.08 * k, 0.065 * k, 0.045 * k, 0.018], 5, 1, None, Vector((d.y, -d.x, 0)))
-    for t in (0.06, 0.2, 0.34):
-        p = front(hip(t), t) + Z * 0.16
-        spike('gold', p - Z * 0.03, p + Z * 0.22, 0.07, 5)
-        ball('gold', p + Z * 0.19 + d * 0.03, 0.055)
-        spike('gold', p + Z * 0.2, p + Z * 0.29 - d * 0.07, 0.025)
-    if gable:
-        # Where the side roofs meet the tall posts: a closed end under its own sloping ridge.
-        bm = bmesh.new()
-        vs = [bm.verts.new(front(x0, t) + drop * 0.4) for t in ts] + [bm.verts.new((x0, 0, z0 - 0.1))]
-        bm.faces.new(vs)
-        lay('beam', bm, -X)
-        tube('gold', [front(x0 + 0.03, t) + Z * 0.05 for t in (1, 0.75, 0.5, 0.25, 0)] + [front(x0 + 0.03, 0) + Vector((0, 0.13, 0.16))], [0.08] * 5 + [0.03], 6, 1, None, X)
-
-
 roof(0, 5.2, 3.95, 1.5, 6.78, 1.2, 0.6, False)
 roof(4.24, 7.55, 6.55, 1.3, 4.82, 0.95, 0.5, True)
 # Beams that carry the rafters.
@@ -318,25 +143,9 @@ for z, t in ((6.38, 0.0), (5.48, math.pi)):
     scroll('gold', 1.9, 0.3, z, 0.13, -1, t, 0.05, 8)
 
 # The name of the sect's sky, read from the right as on old gates.
-font = bpy.data.fonts.load(os.path.join(bpy.utils.resource_path('LOCAL'), 'datafiles', 'fonts', 'Noto Sans CJK Regular.woff2'))
 for i, ch in enumerate('九霄仙門'):
-    cu = bpy.data.curves.new('glyph', 'FONT')
-    cu.body, cu.font, cu.size = ch, font, 0.64
-    cu.align_x, cu.align_y = 'CENTER', 'CENTER'
-    cu.extrude, cu.offset, cu.resolution_u = 0.014, 0.003, 2
-    o = bpy.data.objects.new('glyph', cu)
-    bpy.context.scene.collection.objects.link(o)
-    bpy.context.view_layer.update()
-    me = bpy.data.meshes.new_from_object(o.evaluated_get(bpy.context.evaluated_depsgraph_get()))
-    xs, ys = [v.co.x for v in me.vertices], [v.co.y for v in me.vertices]
-    k = 0.6 / (max(ys) - min(ys))
-    me.transform(Matrix.Diagonal((k, k, 1, 1)) @ Matrix.Translation((-(min(xs) + max(xs)) / 2, -(min(ys) + max(ys)) / 2, 0)))
-    bpy.data.objects.remove(o)
-    for turn in (0, math.pi):
-        bm = bmesh.new()
-        bm.from_mesh(me)
-        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.normal.z < -0.5], context='FACES')
-        put('glyph', bm, Matrix.Rotation(turn, 4, 'Z') @ Matrix.Translation((1.23 - i * 0.82, -0.32, 5.93)) @ Matrix.Rotation(Q, 4, 'X'), tidy=False)
+    at = Matrix.Translation((1.23 - i * 0.82, -0.32, 5.93)) @ Matrix.Rotation(Q, 4, 'X')
+    glyph(ch, 0.6, [at, Matrix.Rotation(math.pi, 4, 'Z') @ at])
 
 # Dragons climb the tall posts, heads out over the road ------------------------------------
 N = 50
@@ -391,4 +200,4 @@ MATS = {
     'cream': paint(image, 'cream', '#dccba4', '#f0e4c4', '#fff8e4', '#8f7a52', edge=0.5, tone=0.05),
     'lacquer': paint(image, 'lacquer', '#132226', '#1a2e33', '#2c474c', '#0a1214', edge=0.4, tone=0.0),
 }
-finish('sectgate', MATS, OUT, SIZE, 0.15, ('dragon',), ('glyph',), ('tile', 'tileside'))
+finish('sectgate', MATS, OUT, SIZE, 0.15, ('dragon',), ('glyph',), ('tile', 'tileside'), far=0.2)

@@ -270,7 +270,11 @@ const JOURNEYS = {
       // How far the sect gate's posts, at 4 and 6.4 m either side, are sunk below the ground.
       const gate = of('sectgate').map((q) => [-6.4, -4, 4, 6.4].map((x) => +(w.hf.at(q.position.x + Math.cos(q.rotation.y) * x, q.position.z - Math.sin(q.rotation.y) * x) - q.position.y).toFixed(2)));
       const h = game.player.human, blade = !!h.weapon.material.map && !!h.mount.material.map;
-      return { blade, tea: of('teaset').length, gate, n: m.length, low: m.every((q) => { const h = w.hf.at(q.position.x, q.position.z); return h > 0 && (q.position.y > 200 || Math.abs(q.position.y + 0.36 - h) < 0.3); }), tris: m.length ? m[0].geometry.index.count / 3 : 0, solid: w.solids.length };
+      const homes = ['cottage', 'farmhouse', 'manor'].flatMap(of);
+      // How far each house's footing is sunk at its corners, and whether a lighter shape stands in from afar.
+      const sunk = homes.flatMap((q) => [-4.5, 4.5].flatMap((x) => [-3.5, 3.5].map((z) => w.hf.at(q.position.x + Math.cos(q.rotation.y) * x + Math.sin(q.rotation.y) * z, q.position.z - Math.sin(q.rotation.y) * x + Math.cos(q.rotation.y) * z) - q.position.y)));
+      const light = homes.every((q) => { const s = w.marks.find((m) => m.mesh === q).shapes; return s && s[1].index.count < s[0].index.count * 0.4; });
+      return { homes: homes.length, sunk: [Math.min(...sunk), Math.max(...sunk)].map((v) => +v.toFixed(2)), light, blade, tea: of('teaset').length, gate, n: m.length, low: m.every((q) => { const h = w.hf.at(q.position.x, q.position.z); return h > 0 && (q.position.y > 200 || Math.abs(q.position.y + 0.36 - h) < 0.3); }), tris: m.length ? m[0].geometry.index.count / 3 : 0, solid: w.solids.length };
     });
     const real = await stones();
     ok('nine sculpted waystones on the ground', real.n === 9 && real.low && real.tris < 15000, JSON.stringify(real));
@@ -283,12 +287,13 @@ const JOURNEYS = {
     });
     ok('the sculpted sword carries its rider', real.blade && ride.fly === 'fly' && ride.seen && ride.tail < -1.2 && ride.tip > 1.2 && ride.trim === 1, JSON.stringify(ride));
     ok('two tea corners set out', real.tea === 2);
+    ok('seven sculpted houses on the ground', real.homes === 7 && real.light && real.sunk[0] > -0.9 && real.sunk[1] < 0.45, JSON.stringify([real.homes, real.light, real.sunk]));
     ok('the sculpted sect gate has all four posts in the ground', real.gate.length === 1 && real.gate[0].every((h) => h > 0.1 && h < 0.7), JSON.stringify(real.gate));
     await t.ctx.route('**/*.glb', (r) => r.fulfill({ body: 'damaged' }));
     await t.page.reload();
     await t.page.waitForSelector('.title', { timeout: 60000 });
     const spare = await stones();
-    ok('a damaged model file still opens the game', spare.n === 0 && !spare.blade && spare.tea === 0 && spare.gate.length === 0 && spare.solid === real.solid - 8, JSON.stringify(spare));
+    ok('a damaged model file still opens the game', spare.n === 0 && !spare.blade && spare.tea === 0 && spare.gate.length === 0 && spare.homes === 0 && spare.solid === real.solid - 8, JSON.stringify(spare));
     return t;
   },
 

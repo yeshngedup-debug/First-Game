@@ -44,7 +44,9 @@ The link is part of the game's own server (`npm run dev` or `npm run preview`), 
 - `art/waystone.py`: sculpts, paints and exports that model with the free program Blender (made with 5.3): `blender -b --factory-startup --python art/waystone.py -- src/assets/waystone.glb`. Set `DRAFT=1` for a quick look.
 - `art/sectgate.py`: the same for the sect gate, saved to `src/assets/sectgate.glb`. The name on its sign is near the end of the file.
 - `art/sword.py`: the hero's sword, as a broad one to ride (`flysword.glb`) and a slender one for the hand (`sword.glb`); the commands are at the top of the file. The parts that glow or swing are `swordTrim` in `src/entities/humanoid.ts`.
-- `art/kit.py`: the sculpting, painting and saving tools these share.
+- `art/house.py`: the three village houses, `cottage`, `farmhouse` and `manor`; the commands are at the top of the file. What the game adds (glowing windows, lanterns, collisions) is `house` in `src/world/architecture.ts`, and where each stands is `village` in `src/world/world.ts`.
+- `art/timber.py`: tiled roofs, brackets and carved lettering, shared by the gate and the houses.
+- `art/kit.py`: the sculpting, painting and saving tools these share. Buildings and waystones are saved with a light copy (`_far`) that the game draws from a distance.
 - `art/teaset.py`: downloads furniture from Poly Haven, thins it and paints it into `src/assets/teaset.glb`, the tea corners by the village well and in the maple pavilion. Change `PIECES` to build other groups. 3D assets from [Poly Haven](https://polyhaven.com), free and CC0 thanks to donations: https://polyhaven.com/support-us
 - `src/systems`: player, enemies, sect, partners, tribulation, invasion, quests.
 - `src/ui`: HUD, panels, map.

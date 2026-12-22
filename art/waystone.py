@@ -169,4 +169,4 @@ MATS = {
     'bronze': paint(image, 'bronze', '#5f5a3c', '#8a6b38', '#c9a45a', '#2f3a30', 0.0, 0.0, 0.8, 0.1),
 }
 
-finish('waystone', MATS, OUT, SIZE, 0.5)
+finish('waystone', MATS, OUT, SIZE, 0.5, far=0.25)

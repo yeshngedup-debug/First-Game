@@ -7,6 +7,8 @@ import { GLSL_LAMP, inject, patch } from './materials';
 export interface Model {
   geo: THREE.BufferGeometry;
   mat: THREE.MeshLambertMaterial;
+  /** A lighter copy to show at a distance, when the file has one. */
+  far?: THREE.BufferGeometry;
 }
 
 /** Painted texture under the game's own sun, fog and lamplight. */
@@ -21,9 +23,10 @@ function paintedMat(map: THREE.Texture | null, color: THREE.Color) {
 
 /**
  * Loads a GLB, stands it on the ground at its centre and scales it to `height` metres.
+ * Without a height it keeps the size and origin it was made with.
  * Gives null when the file is missing, broken or slow, so the caller can build its own shape instead.
  */
-export async function loadModel(url: string | undefined, height: number, turn = 0): Promise<Model | null> {
+export async function loadModel(url: string | undefined, height = 0, turn = 0): Promise<Model | null> {
   if (!url) return null;
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
@@ -31,6 +34,7 @@ export async function loadModel(url: string | undefined, height: number, turn = 
     const { scene } = await new GLTFLoader().parseAsync(await res.arrayBuffer(), '');
     scene.updateMatrixWorld(true);
     const parts: THREE.BufferGeometry[] = [];
+    const light: THREE.BufferGeometry[] = [];
     let src: THREE.MeshStandardMaterial | null = null;
     scene.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -55,21 +59,26 @@ export async function loadModel(url: string | undefined, height: number, turn = 
           ix.setX(i + 1, t);
         }
       }
-      parts.push(g.applyMatrix4(m.matrixWorld));
+      (m.name.includes('_far') ? light : parts).push(g.applyMatrix4(m.matrixWorld));
       src ??= (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
     });
     const geo = parts.length ? mergeGeometries(parts) : null;
     if (!geo) throw new Error('no shape inside');
+    const far = light.length ? mergeGeometries(light) : undefined;
     geo.rotateY(turn);
     geo.computeBoundingBox();
     const b = geo.boundingBox!;
     const k = height / (b.max.y - b.min.y);
-    geo.translate(-(b.min.x + b.max.x) / 2, -b.min.y, -(b.min.z + b.max.z) / 2).scale(k, k, k);
-    geo.computeBoundingSphere();
+    const [x, y, z] = [-(b.min.x + b.max.x) / 2, -b.min.y, -(b.min.z + b.max.z) / 2];
+    far?.rotateY(turn);
+    for (const q of [geo, far]) {
+      if (q && height) q.translate(x, y, z).scale(k, k, k);
+      q?.computeBoundingSphere();
+    }
     const from = src as THREE.MeshStandardMaterial | null;
     const map = from?.map ?? null;
     if (map) map.anisotropy = 4;
-    return { geo, mat: paintedMat(map, from?.color ?? new THREE.Color(1, 1, 1)) };
+    return { geo, far, mat: paintedMat(map, from?.color ?? new THREE.Color(1, 1, 1)) };
   } catch (e) {
     console.warn(`Model ${url} was not used:`, e);
     return null;

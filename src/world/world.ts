@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clamp, hash2, Rng, TAU } from '../core/math';
-import { gate, giantSword, hall, isleEdge, isleGeo, isleTop, lampPost, lantern, RUIN_PAL, SECT_PAL, shrine, Site, stall, TEAL, VILLAGE_PAL, WARM, well, type Lamp, type Platform, type Solid } from './architecture';
+import { gate, giantSword, hall, house, HOUSES, isleEdge, isleGeo, isleTop, lampPost, lantern, RUIN_PAL, SECT_PAL, shrine, Site, stall, TEAL, VILLAGE_PAL, WARM, well, type Lamp, type HouseKind, type Platform, type Solid } from './architecture';
 import { Flora } from './flora';
 import { Heightfield } from './heightfield';
 import { GATE, HEART, ISLES, LAKE, PLOTS, RIFT, SECT, SHRINES, VILLAGE, ZONES } from './layout';
@@ -20,6 +20,8 @@ interface Fine {
 interface Landmark {
   mesh: THREE.Mesh;
   far: number;
+  /** The full shape, and the lighter one that replaces it at a distance. */
+  shapes?: [THREE.BufferGeometry, THREE.BufferGeometry];
 }
 
 /** Sculpted models are optional: without `src/assets/waystone.glb` the waystones are built in code. */
@@ -68,6 +70,7 @@ export class World {
       }
       SWORDS[k] = m;
     });
+    const homes = Promise.all((Object.keys(HOUSES) as HouseKind[]).map(async (k) => [k, await loadModel(MODELS[`../assets/${k}.glb`])] as const));
     await this.hf.generate((p) => progress(p * 0.78, 'Raising the mountains'));
     uploadWorld(this.hf);
     progress(0.8, 'Gathering the clouds');
@@ -80,7 +83,7 @@ export class World {
     this.group.add(this.sky.group, this.terrain.group, this.flora.group, makeCloudSea(), makeLake());
     progress(0.93, 'Hanging the lanterns');
     await new Promise((r) => setTimeout(r, 0));
-    this.village();
+    this.village(Object.fromEntries(await homes));
     this.sectGrounds(await sectgate);
     this.landmarks();
     this.isles();
@@ -105,16 +108,21 @@ export class World {
     this.lamps.push(...s.lamps);
   }
 
-  private village() {
+  private village(models: Record<string, Model | null>) {
     const s = new Site(VILLAGE.x, VILLAGE.h, VILLAGE.z);
     const V = VILLAGE_PAL;
-    const houses: [number, number, number, number, number][] = [
-      [-32, -22, 0.9, 8, 6], [-38, 8, 1.6, 9, 6], [-28, 34, 2.3, 7, 6], [2, 44, 3.1, 11, 7], [32, 32, -2.2, 8, 6], [42, 2, -1.5, 9, 6], [34, -28, -0.8, 8, 6],
+    const houses: [number, number, number, number, number, HouseKind][] = [
+      [-32, -22, 0.9, 8, 6, 'cottage'], [-38, 8, 1.6, 9, 6, 'farmhouse'], [-28, 34, 2.3, 7, 6, 'cottage'], [2, 44, 3.1, 11, 7, 'manor'],
+      [32, 32, -2.2, 8, 6, 'farmhouse'], [42, 2, -1.5, 9, 6, 'cottage'], [34, -28, -0.8, 8, 6, 'farmhouse'],
     ];
-    houses.forEach(([x, z, r, w, d], i) => {
+    houses.forEach(([x, z, r, w, d, kind], i) => {
+      const model = models[kind];
+      const stretch = w / HOUSES[kind][0];
+      if (model) this.place(kind, model, VILLAGE.x + x, VILLAGE.h, VILLAGE.z + z, r, 520, stretch);
       const q = new Site(VILLAGE.x, VILLAGE.h, VILLAGE.z);
       q.at(x, 0, z, r, () => {
-        hall(q, { w, d, pal: V, floors: i === 3 ? 2 : 1, plinth: 0.45 });
+        if (model) house(q, kind, stretch);
+        else hall(q, { w, d, pal: V, floors: i === 3 ? 2 : 1, plinth: 0.45 });
         // Every household keeps its own things along the side walls and by the step.
         const e = w / 2 + 1.75;
         const back = -d / 2;
@@ -431,16 +439,17 @@ export class World {
   }
 
   /** Stands a sculpted model in the world, hidden beyond `far` metres. */
-  private place(name: string, model: Model, x: number, y: number, z: number, turn: number, far: number) {
+  private place(name: string, model: Model, x: number, y: number, z: number, turn: number, far: number, stretch = 1) {
     const body = new THREE.Mesh(model.geo, model.mat);
     body.name = name;
     body.position.set(x, y, z);
     body.rotation.y = turn;
+    body.scale.x = stretch;
     body.castShadow = body.receiveShadow = true;
     body.updateMatrixWorld();
     body.matrixAutoUpdate = false;
     this.group.add(body);
-    this.marks.push({ mesh: body, far });
+    this.marks.push({ mesh: body, far, shapes: model.far && [model.geo, model.far] });
   }
 
   private shrines(stone: Model | null) {
@@ -638,11 +647,14 @@ export class World {
     const pitch = Math.asin(clamp(cam.matrixWorld.elements[9], -1, 1));
     this.flora.update(cam.position, yaw, hf + Math.max(0, pitch - 0.3) * 1.4, focus);
     for (const l of this.marks) {
-      if (!l.mesh.geometry.boundingSphere) l.mesh.geometry.computeBoundingSphere();
-      const bs = l.mesh.geometry.boundingSphere!;
+      const geo = l.shapes?.[0] ?? l.mesh.geometry;
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      const bs = geo.boundingSphere!;
       const cx = l.mesh.position.x + bs.center.x;
       const cz = l.mesh.position.z + bs.center.z;
-      l.mesh.visible = Math.hypot(cx - cam.position.x, cz - cam.position.z) < l.far + bs.radius;
+      const away = Math.hypot(cx - cam.position.x, cz - cam.position.z) - bs.radius;
+      l.mesh.visible = away < l.far;
+      if (l.shapes) l.mesh.geometry = l.shapes[away < this.fineR ? 0 : 1];
     }
     let next: Fine | null = null;
     let nd = Infinity;

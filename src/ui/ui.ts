@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import { bus } from '../core/state';
-import type { Btn } from '../core/input';
-import { clamp, fmt } from '../core/math';
-import { AFF_BOND, AFF_COMPANION, ITEMS, REALMS, SKILLS, STAGES } from '../data/content';
-import { TOUCH, type Game } from '../game';
+import { ARTS, type Act } from '../core/keys';
+import { clamp, damp, fmt } from '../core/math';
+import { AFF_BOND, AFF_COMPANION, HEROES, ITEMS, REALMS, SKILLS, STAGES } from '../data/content';
+import type { Game } from '../game';
 import type { PadState } from '../pad/host';
-import { ISLES } from '../world/layout';
-import type { Choice, Partner } from '../systems/partners';
+import { PILLAR } from '../world/layout';
+import type { Bond } from '../core/state';
+import type { Choice } from '../systems/partners';
 import { icon } from './icons';
+import { bagua, brush } from './ink';
 import { MapArt } from './map';
 import { Panels, type Tab } from './panels';
 
@@ -19,10 +21,12 @@ export const el = <T extends HTMLElement = HTMLElement>(tag: string, cls = '', h
 };
 export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 export const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+/** The emblem of each realm. */
+export const SEALS = ['qi', 'base', 'core', 'soul', 'spirit', 'void', 'unity', 'vast', 'storm', 'immortal'];
 
 /** Only touch the DOM when a value really changed. */
-const memo = new WeakMap<HTMLElement, Record<string, string>>();
-function put(e: HTMLElement, key: string, v: string, apply: (v: string) => void) {
+const memo = new WeakMap<Element, Record<string, string>>();
+function put(e: Element, key: string, v: string, apply: (v: string) => void) {
   let m = memo.get(e);
   if (!m) memo.set(e, (m = {}));
   if (m[key] === v) return;
@@ -35,11 +39,53 @@ const show = (e: HTMLElement, on: boolean) => put(e, 'show', String(on), () => e
 const flag = (e: HTMLElement, c: string, on: boolean) => put(e, 'c:' + c, String(on), () => e.classList.toggle(c, on));
 
 const V = new THREE.Vector3();
+/** Anybody who can be spoken to. Those who keep a bond with the hero show it; children and people on benches are framed lower. */
+export interface Speaker {
+  human: { group: THREE.Object3D };
+  yaw: number;
+  def: { name: string; title: string };
+  bond?: Bond;
+  tall?: number;
+  /** Where the face will be turned, if not straight ahead. */
+  front?: number;
+  /** Stands in a narrow room: the camera comes nearer. */
+  close?: boolean;
+}
 interface Tag {
   root: HTMLElement;
   fill: HTMLElement;
   name: HTMLElement;
 }
+/** Which button on the phone does the same as a key. */
+const ON_PHONE: Partial<Record<Act, string>> = { use: 'hand', sit: 'sit', jump: 'jump', fly: 'fly', attack: 'sword', dodge: 'dodge', menu: 'dao', heal: 'pill', rise: 'bolt', home: 'skull', ...Object.fromEntries(SKILLS.map((k, i) => [ARTS[i], k.icon])) };
+const PAGES: Act[] = ['dao', 'bag', 'sect', 'bonds', 'map'];
+
+/** Hints that go away once a thing has been done often enough. `need` counts presses, or seconds for moving and looking. */
+interface Lesson {
+  id: string;
+  acts: Act[];
+  say: string;
+  need: number;
+  when: (g: Game) => boolean;
+}
+const afoot = (g: Game) => !g.player.aloft && g.player.mode !== 'sit' && g.player.mode !== 'swim';
+const LESSONS: Lesson[] = [
+  { id: 'look', acts: [], say: 'Look around', need: 5, when: () => true },
+  { id: 'move', acts: ['north', 'west', 'south', 'east'], say: 'Walk', need: 6, when: afoot },
+  { id: 'jump', acts: ['jump'], say: 'Jump', need: 4, when: afoot },
+  { id: 'attack', acts: ['attack'], say: 'Strike', need: 8, when: afoot },
+  { id: 'dodge', acts: ['dodge'], say: 'Dodge', need: 4, when: (g) => afoot(g) },
+  { id: 'menu', acts: ['menu'], say: 'Open the scroll', need: 3, when: afoot },
+  { id: 'map', acts: ['map'], say: 'Map', need: 2, when: (g) => afoot(g) && g.state.s.quest > 1 },
+  { id: 'dive', acts: ['sit'], say: 'Dive', need: 4, when: (g) => g.player.mode === 'swim' },
+  { id: 'surface', acts: ['jump'], say: 'Swim up', need: 4, when: (g) => g.player.mode === 'swim' && g.player.sunk },
+  { id: 'leap', acts: ['jump'], say: 'Leap out of the water', need: 3, when: (g) => g.player.mode === 'swim' && !g.player.sunk },
+  { id: 'wind', acts: ['jump'], say: 'Leap into the rising wind', need: 3, when: (g) => g.player.lifted && afoot(g) },
+  { id: 'climb', acts: ['jump'], say: 'Rise', need: 4, when: (g) => g.player.mode === 'fly' },
+  { id: 'land', acts: ['fly'], say: 'Land', need: 3, when: (g) => g.player.mode === 'fly' },
+  { id: 'step', acts: ['fly'], say: 'Void Step where you look. Hold it to go on', need: 6, when: (g) => g.player.canStep },
+  { id: 'walk', acts: ['jump', 'sit'], say: 'Rise and sink', need: 5, when: (g) => g.player.mode === 'void' },
+];
 
 export class UI {
   root = document.getElementById('ui')!;
@@ -47,8 +93,10 @@ export class UI {
   panels: Panels;
   map: MapArt;
   talking = false;
+  /** The game waits behind this card. */
+  resting: HTMLElement | null = null;
   private q: Record<string, HTMLElement> = {};
-  private btns = new Map<Btn, { root: HTMLElement; cd: HTMLElement; n: HTMLElement }>();
+  private tokens = new Map<Act, { root: HTMLElement; cd: HTMLElement; n: HTMLElement }>();
   private nums: HTMLElement[] = [];
   private numI = 0;
   private tags: Tag[] = [];
@@ -59,130 +107,87 @@ export class UI {
   private zone = '';
   private mini: CanvasRenderingContext2D;
   private miniT = 0;
+  private lessons = new Map<string, HTMLElement>();
   talkEl = el('div', 'talk off');
   private useAct: (() => void) | null = null;
   private useIcon = '';
+  private blur = 0;
 
   constructor(private g: Game) {
     this.map = new MapArt(g);
     this.panels = new Panels(g, this);
     this.root.append(this.hud, this.talkEl, this.panels.root);
     this.hud.innerHTML = `
-      <button class="me" data-r="me" aria-label="Cultivation">
-        <span class="seal" data-r="seal"><i data-r="stageNo"></i></span>
-        <span class="bars">
-          <b data-r="realm"></b>
-          <span class="bar hp"><i data-r="hpLag" class="lag"></i><i data-r="hp"></i><em data-r="hpT"></em></span>
-          <span class="bar sp"><i data-r="sp"></i></span>
-        </span>
-      </button>
-      <button class="quest" data-r="quest"><b data-r="qT"></b><span data-r="qD"></span></button>
-      <div class="corner">
-        <button class="mini" data-r="mini" aria-label="Map"><canvas width="176" height="176"></canvas></button>
-        <span class="zone" data-r="zoneT"></span>
-        <div class="menu" data-r="menu"></div>
-      </div>
+      <section class="tale off" data-r="quest"><b data-r="qT"></b><p data-r="qD"></p><span class="beads off" data-r="qN"></span></section>
+      <section class="luopan">
+        <div class="dial"><canvas data-r="mini" width="400" height="400"></canvas>${bagua('', 87, 0.62)}<span class="day" data-r="day"><i></i></span></div>
+        <b class="zone" data-r="zoneT"></b>
+        <div class="tallies" data-r="tallies"></div>
+      </section>
       <div class="top">
-        <div class="boss off" data-r="boss"><b data-r="bossN"></b><span class="bar"><i data-r="bossF"></i></span></div>
-        <button class="alarm off" data-r="alarm"><b data-r="alarmT"></b><span class="bar"><i data-r="alarmF"></i></span><em data-r="alarmS"></em></button>
+        <div class="boss off" data-r="boss"><b data-r="bossN"></b><span class="rail"><i data-r="bossF"></i></span></div>
+        <div class="alarm off" data-r="alarm"><b data-r="alarmT"></b><span class="rail"><i data-r="alarmF"></i></span><em data-r="alarmS"></em></div>
         <div class="toasts" data-r="toasts"></div>
       </div>
       <div class="banner off" data-r="banner"><b></b><i></i><span></span></div>
       <div class="feed" data-r="feed"></div>
       <div class="mark off" data-r="mark"><i></i><span data-r="markT"></span></div>
-      <div class="lock off" data-r="lock"></div>
-      <button class="call off" data-r="call"></button>
-      <button class="use off" data-r="use"></button>
-      <div class="stick" data-r="stick"><i></i></div>
-      <div class="pads" data-r="pads"></div>
-      <button class="breath off" data-r="breath"><span class="target"></span><span class="ring" data-r="ring"></span><b data-r="breathT"></b><em data-r="rate"></em></button>
-      <button class="rise off" data-r="rise">Rise</button>
+      <div class="lock off" data-r="lock"><svg viewBox="-20 -20 40 40"><path d="M-17 0A17 17 0 0 1-12-12M0-17A17 17 0 0 1 12-12M17 0A17 17 0 0 1 12 12M0 17A17 17 0 0 1-12 12"/></svg></div>
+      <section class="sitting off" data-r="breath">
+        <div class="wheel" data-r="wheel"><span class="rim"></span>${bagua('', 90, 0.5)}<span class="target"></span><span class="ring" data-r="ring"></span></div>
+        <div class="say"><b data-r="breathT"></b><span data-r="rate"></span><span data-r="riseT"></span></div>
+      </section>
+      <section class="belt" data-r="belt">
+        <div class="blade hp" data-r="hpB"><span class="edge"></span><span class="well"><i class="lag" data-r="hpLag"></i><i class="now" data-r="hp"></i></span><em data-r="hpT"></em></div>
+        <div class="core" data-r="core"><svg class="qi" viewBox="0 0 100 100"><circle class="bed" cx="50" cy="50" r="28"/><circle class="run" cx="50" cy="50" r="28" pathLength="100" data-r="qi"/></svg><span data-r="glyph"></span><span class="stages" data-r="stages">${[0, 1, 2, 3].map((i) => `<i style="transform:rotate(${(i - 1.5) * 27}deg) translateY(3.05rem)"></i>`).join('')}</span></div>
+        <div class="blade sp"><span class="edge"></span><span class="well"><i class="now" data-r="sp"></i></span><em data-r="spT"></em></div>
+        <div class="arts l" data-r="artsL"></div><div class="arts r" data-r="artsR"></div>
+      </section>
+      <div class="lungs off" data-r="lungs">${'<i></i>'.repeat(10)}</div>
+      <div class="asks"><div class="ask call off" data-r="call"></div><div class="ask use off" data-r="use"></div></div>
+      <ul class="lessons" data-r="lessons"></ul>
       <div class="vig" data-r="vig"></div>`;
     this.hud.querySelectorAll<HTMLElement>('[data-r]').forEach((e) => (this.q[e.dataset.r!] = e));
-    this.mini = this.q.mini.querySelector('canvas')!.getContext('2d')!;
-    for (let i = 0; i < 26; i++) {
+    this.mini = (this.q.mini as HTMLCanvasElement).getContext('2d')!;
+    for (let i = 0; i < 30; i++) {
       const e = el('div', 'num');
       this.nums.push(e);
       this.hud.append(e);
     }
-    for (let i = 0; i < 7; i++) {
-      const root = el('div', 'tag off', '<b></b><span class="bar"><i></i></span>');
+    for (let i = 0; i < 9; i++) {
+      const root = el('div', 'tag off', '<b></b><span><i></i></span>');
       this.tags.push({ root, name: root.children[0] as HTMLElement, fill: root.querySelector('i')! });
       this.hud.prepend(root);
     }
-    this.pads();
-    const tabs: [Tab, string, string][] = [['dao', 'dao', 'Cultivation'], ['bag', 'bag', 'Bag'], ['sect', 'hall', 'Sect'], ['bonds', 'bond', 'Bonds']];
-    for (const [t, ic, label] of tabs) {
-      const b = el<HTMLButtonElement>('button', `round m-${t}`, icon(ic));
-      b.setAttribute('aria-label', label);
-      b.onclick = () => this.panels.open(t);
-      this.q.menu.append(b);
+    const token = (a: Act, ic: string, side: 'artsL' | 'artsR', extra = '') => {
+      const root = el('div', `token t-${a}`, `<span class="disc">${icon(ic)}</span><i class="cd"></i><em></em>${extra}<span class="key"></span>`);
+      this.q[side].append(root);
+      this.tokens.set(a, { root, cd: root.querySelector('.cd')!, n: root.querySelector('em')! });
+    };
+    token('heal', 'pill', 'artsL', '<u></u>');
+    SKILLS.slice(0, 5).forEach((k, i) => token(ARTS[i], k.icon, 'artsL'));
+    token('fly', 'fly', 'artsR');
+    SKILLS.slice(5).forEach((k, i) => token(ARTS[i + 5], k.icon, 'artsR'));
+    for (const [t, ic] of [['dao', 'dao'], ['bag', 'bag'], ['sect', 'hall'], ['bonds', 'bond'], ['map', 'map']] as const) {
+      const b = el('div', `tally m-${t}`, `${icon(ic)}<span class="key"></span>`);
+      this.q.tallies.append(b);
       this.q['m-' + t] = b;
     }
-    this.q.me.onclick = () => this.panels.open('dao');
-    this.q.mini.onclick = () => this.panels.open('map');
-    this.q.quest.onclick = () => this.panels.open('map');
-    this.q.use.onclick = () => this.useAct?.();
-    this.q.rise.onclick = () => g.player.sit(false);
-    this.q.breath.addEventListener('pointerdown', () => this.breathe());
-    this.q.call.onclick = () => {
-      if (g.tribulation.blocked()) this.panels.open('dao');
-      else g.tribulation.begin();
-    };
-    this.q.alarm.onclick = () => g.rushHome();
-    g.input.onStick = (on, x, y, dx, dy) => {
-      const s = this.q.stick;
-      s.classList.toggle('on', on);
-      s.style.cssText = on ? `left:${x}px;top:${y}px;bottom:auto` : '';
-      (s.firstElementChild as HTMLElement).style.transform = on ? `translate(${dx}px,${dy}px)` : '';
-    };
     this.listen();
   }
 
-  private pads() {
-    const defs: [Btn, string, string][] = [
-      ['attack', 'sword', 'Attack'], ['dodge', 'dodge', 'Dodge'], ['s0', SKILLS[0].icon, SKILLS[0].name], ['s1', SKILLS[1].icon, SKILLS[1].name], ['jump', 'jump', 'Jump'],
-      ['sit', 'sit', 'Meditate'], ['s2', SKILLS[2].icon, SKILLS[2].name], ['s3', SKILLS[3].icon, SKILLS[3].name], ['fly', 'fly', 'Ride sword'],
-    ];
-    for (const [b, ic, label] of defs) {
-      const root = el('button', `pad p-${b}`, `${icon(ic)}<i class="cd"></i><em></em>`);
-      root.setAttribute('aria-label', label);
-      let last: { x: number; y: number } | null = null;
-      root.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        root.setPointerCapture(e.pointerId);
-        root.classList.add('down');
-        last = { x: e.clientX, y: e.clientY };
-        this.g.input.press(b, true);
-      });
-      // Sliding off the attack button keeps attacking and turns the camera.
-      root.addEventListener('pointermove', (e) => {
-        if (!last || (b !== 'attack' && b !== 'jump')) return;
-        const k = 5.2 / Math.max(520, Math.min(innerWidth, 1200));
-        this.g.input.lookX += (e.clientX - last.x) * k;
-        this.g.input.lookY += (e.clientY - last.y) * k;
-        if (Math.abs(e.clientX - last.x) > 1) this.g.input.lookIdle = 0;
-        last = { x: e.clientX, y: e.clientY };
-      });
-      const up = () => {
-        last = null;
-        root.classList.remove('down');
-        this.g.input.press(b, false);
-      };
-      root.addEventListener('pointerup', up);
-      root.addEventListener('pointercancel', up);
-      root.addEventListener('contextmenu', (e) => e.preventDefault());
-      this.q.pads.append(root);
-      this.btns.set(b, { root, cd: root.querySelector('.cd')!, n: root.querySelector('em')! });
-    }
-    const heal = el('button', 'pad p-heal', `${icon('pill')}<i class="cd"></i><em></em>`);
-    heal.setAttribute('aria-label', 'Take a Mending Pill');
-    heal.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      this.g.heal();
-    });
-    this.q.pads.append(heal);
-    this.q.heal = heal;
+  /** The key, mouse button or phone button for an action, as a small picture. */
+  glyph(a: Act) {
+    if (this.g.input.by === 'phone') return `<kbd class="cap pad">${icon(ON_PHONE[a] ?? 'dao')}</kbd>`;
+    return this.g.keys.label(a);
+  }
+  /** Text in which {use} and the like stand for whatever the player presses. */
+  say(t: string) {
+    return esc(t).replace(/\{(\w+)\}/g, (_, a: string) => this.glyph(a as Act));
+  }
+  /** Changes whenever key pictures have to be drawn again. */
+  private get ver() {
+    return `${this.g.keys.version}${this.g.input.by}`;
   }
 
   private listen() {
@@ -191,9 +196,17 @@ export class UI {
     bus.on('banner', (title: string, sub: string, tone = 'gold', place = false) => {
       // Only the latest place is worth announcing.
       if (place) this.banners = this.banners.filter((b) => !b.place);
+      // A new realm has an announcement of its own.
+      if (REALMS.some((r) => r.name === title)) return;
       this.banners.push({ title, sub, tone, place });
     });
     bus.on('item', (id: string, n: number) => this.item(id, n));
+    bus.on('realm', (r: number) => {
+      const h = el('div', 'heaven', `${bagua('', 90, 0.6)}${brush(SEALS[r], '', 2.1, 0.5)}<b>${REALMS[r].name}</b><span>${this.say(REALMS[r].unlock)}</span>`);
+      h.style.setProperty('--c', REALMS[r].color);
+      this.hud.append(h);
+      setTimeout(() => h.remove(), 6500);
+    });
     bus.on('stage', () => {
       g.audio.play('stage');
       this.toast(`${STAGES[g.state.s.stage]} stage reached`, 'good');
@@ -204,66 +217,213 @@ export class UI {
       g.audio.play('gong');
       this.toast('Your qi is full. The next realm is in reach', 'good');
     });
-    bus.on('quest', (t: string) => this.toast(`Done: ${t}`, 'good'));
-    bus.on('breath', (q: string) => {
+    bus.on('quest', (t: string) => {
+      this.toast(`Done: ${t}`, 'good');
+      const e = this.q.quest;
+      e.classList.remove('new');
+      void e.offsetWidth;
+      e.classList.add('new');
+    });
+    bus.on('breath', (k: string) => {
       const b = this.q.breath;
       b.classList.remove('perfect', 'good', 'miss');
       void b.offsetWidth;
-      b.classList.add(q);
-      this.q.breathT.textContent = q === 'perfect' ? 'Perfect' : q === 'good' ? 'Good' : 'Too early';
+      b.classList.add(k);
+      this.word = { t: 1.1, v: k === 'perfect' ? 'Perfect' : k === 'good' ? 'Good' : 'Too early' };
     });
     bus.on('sit', () => {
       this.q.breath.classList.remove('perfect', 'good', 'miss');
-      this.q.breathT.textContent = 'Tap as the ring closes';
+      this.word.t = 0;
     });
+    // Using a thing is how its hint is learned.
+    g.input.onUse = (a) => g.opts.lessons && this.learn(this.meant(a), 1);
+    g.input.onBy = () => this.remote();
   }
-  /** The same controls, for the phone. */
+  /** The hint a key press belongs to: some keys do another thing in the air and in the water. */
+  private meant(a: Act) {
+    const p = this.g.player;
+    if (a === 'fly') return p.canStep ? 'step' : 'land';
+    if (p.mode === 'void' && (a === 'jump' || a === 'sit')) return 'walk';
+    if (p.mode === 'swim') return a === 'sit' ? 'dive' : a !== 'jump' ? a : p.sunk ? 'surface' : 'leap';
+    return a !== 'jump' ? a : p.mode === 'fly' ? 'climb' : p.lifted ? 'wind' : a;
+  }
+  private word = { t: 0, v: '' };
+
+  // Keys -----------------------------------------------------------------------
+  /** Whatever is on top and wants the keys, or null while playing. */
+  layer(): HTMLElement | null {
+    const modals = this.root.querySelectorAll<HTMLElement>('.modal');
+    if (modals.length) return modals[modals.length - 1];
+    if (this.talking) return this.talkEl;
+    if (this.panels.isOpen) return this.panels.root;
+    return this.root.querySelector<HTMLElement>('.title');
+  }
+  /** Every key comes here before it reaches the hero. */
+  key(code: string, acts: Act[]): boolean {
+    const { g, panels } = this;
+    if (panels.catching) return panels.caught(code);
+    const top = this.layer();
+    if (code === 'Escape') {
+      this.back();
+      return true;
+    }
+    if (!top) {
+      if (!g.started || !g.player.alive) return false;
+      const page = acts.find((a) => PAGES.includes(a));
+      if (acts.includes('menu')) panels.toggle();
+      else if (page) panels.open(page as Tab);
+      else return false;
+      return true;
+    }
+    const at = document.activeElement as HTMLElement | null;
+    if (code.startsWith('Arrow')) {
+      // A slider takes left and right for itself.
+      if (at instanceof HTMLInputElement && at.type === 'range' && /Left|Right/.test(code)) return false;
+      this.roam(top, code);
+      return true;
+    }
+    if (code === 'Enter' || code === 'NumpadEnter' || code === 'Space') {
+      if (at && top.contains(at) && at.tagName === 'BUTTON') return false;
+      top.querySelector<HTMLElement>('.first:not(:disabled)')?.click();
+      return true;
+    }
+    const n = /^(?:Digit|Numpad)([1-9])$/.exec(code);
+    if (n) {
+      top.querySelectorAll<HTMLButtonElement>('.pick')[Number(n[1]) - 1]?.click();
+      return true;
+    }
+    if (top === panels.root && g.started) {
+      const page = acts.find((a) => PAGES.includes(a));
+      if (acts.includes('menu')) panels.close();
+      else if (page) panels.at === page ? panels.close() : panels.open(page as Tab);
+      else if (code === 'KeyQ') panels.step(-1);
+      else if (code === 'KeyE') panels.step(1);
+    }
+    return true;
+  }
+  /** Moves the choice to the nearest button that way. */
+  private roam(top: HTMLElement, code: string) {
+    const all = [...top.querySelectorAll<HTMLElement>('button:not(:disabled), input')].filter((e) => e.offsetParent);
+    if (!all.length) return;
+    const at = document.activeElement as HTMLElement | null;
+    if (!at || !top.contains(at)) return (top.querySelector<HTMLElement>('.first') ?? all[0]).focus();
+    const [dx, dy] = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[code] ?? [0, 0];
+    const mid = (e: HTMLElement) => {
+      const r = e.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    };
+    const [x, y] = mid(at);
+    let best: HTMLElement | null = null;
+    let bd = Infinity;
+    for (const e of all) {
+      const [a, b] = mid(e);
+      const along = (a - x) * dx + (b - y) * dy;
+      const off = Math.abs((a - x) * dy) + Math.abs((b - y) * dx);
+      if (e === at || along < 4 || along + off * 2.2 > bd) continue;
+      bd = along + off * 2.2;
+      best = e;
+    }
+    best?.focus();
+    best?.scrollIntoView({ block: 'nearest' });
+  }
+  /** One step back: out of a card, a talk, the scroll. While playing, it stops to rest. */
+  back() {
+    const top = this.layer();
+    if (!top) return this.rest();
+    if (top.classList.contains('modal')) (top.querySelector<HTMLElement>('.end') ?? top.querySelector<HTMLElement>('button'))?.click();
+    else if (this.talking) this.closeTalk();
+    else if (this.panels.isOpen) this.panels.close();
+    else top.querySelector<HTMLElement>('.back')?.click();
+  }
+  /** Stops the world until the player comes back. */
+  rest() {
+    const { g } = this;
+    if (this.resting || !g.started || !g.player.alive || this.layer()) return;
+    const m = (this.resting = el('div', 'modal rest', `<div>${brush('rest', '', 1.1, 0.1)}<section><h2>At rest</h2><nav class="ways">
+      <button class="way end first">Continue</button><button class="way open">Open the scroll</button><button class="way set">Settings and keys</button><button class="way phonebtn">${g.phone.label}</button><button class="way leave">Return to the title</button></nav></section></div>`));
+    g.input.enabled = false;
+    g.audio.play('page');
+    this.root.append(m);
+    const on = (c: string, f: () => void) => (m.querySelector<HTMLElement>(c)!.onclick = () => {
+      g.audio.play('ui');
+      f();
+    });
+    on('.end', () => this.wake());
+    on('.open', () => { this.wake(false); this.panels.open('dao'); });
+    on('.set', () => { this.wake(false); this.panels.open('opts'); });
+    on('.phonebtn', () => { if (g.phone.on) g.phone.stop(); else { this.wake(false); g.phone.open(); } });
+    on('.leave', () => { this.wake(false); g.leave(); });
+  }
+  private wake(play = true) {
+    this.resting?.remove();
+    this.resting = null;
+    if (play) this.g.input.enabled = true;
+  }
+  /** The same prompts for the keyboard and the phone. */
   press(what: 'use' | 'call' | 'alarm') {
-    if (!this.q[what].classList.contains('off')) this.q[what].click();
+    const { g } = this;
+    if (this.q[what].classList.contains('off')) return;
+    if (what === 'use') this.useAct?.();
+    else if (what === 'alarm') g.rushHome();
+    else if (g.tribulation.blocked()) this.panels.open('dao');
+    else g.tribulation.begin();
   }
-  padState(): Omit<PadState, 'm'> {
+  /** A card lies over the game, and the world waits for an answer. */
+  get carded() {
+    return !!this.root.querySelector('.modal');
+  }
+  /** Signs change with the thing in the player's hands, and grow for someone playing from the sofa. */
+  remote() {
+    document.documentElement.classList.toggle('far', !!this.g.phone?.on);
+    this.hud.classList.toggle('remote', this.g.input.by === 'phone');
+    this.resize();
+  }
+
+  padState(): Omit<PadState, 'm' | 'list' | 'tabs'> {
     const { q } = this;
+    const { g } = this;
     const b: PadState['b'] = {};
-    const add = (k: string, e: HTMLElement) => (b[k] = [['off', 'dry', 'lit', 'climb'].filter((c) => e.classList.contains(c)).join(' '), Number(e.querySelector<HTMLElement>('.cd')!.style.getPropertyValue('--k') || 0), e.querySelector('em')!.textContent!]);
-    for (const [k, v] of this.btns) add(k, v.root);
-    add('heal', q.heal);
-    const on = (e: HTMLElement) => this.g.started && !e.classList.contains('off');
+    for (const [k, v] of this.tokens) b[k] = [['off', 'shut', 'dry', 'lit'].filter((c) => v.root.classList.contains(c)).join(' '), Number(v.cd.style.getPropertyValue('--k') || v.root.style.getPropertyValue('--k') || 0), k === 'heal' ? v.root.querySelector('u')!.textContent! : v.n.textContent!];
+    const p = g.player;
+    b.dodge = ['', clamp(p.dodgeCd / 0.75), ''];
+    const swim = p.mode === 'swim';
+    b.jump = ['', 0, '', p.aloft ? 'Climb' : swim ? (p.sunk ? 'Swim up' : 'Leap') : p.mode === 'air' || p.mode === 'glide' ? 'Glide' : 'Jump'];
+    b.sit = [p.mode === 'fly' ? 'off' : '', 0, '', swim ? 'Dive' : p.mode === 'void' ? 'Sink' : 'Meditate'];
+    b.fly = [b.fly[0], b.fly[1], '', p.canStep ? 'Void Step' : 'Ride'];
+    const on = (e: HTMLElement) => g.started && !e.classList.contains('off');
     const hot = q.call.classList.contains('hot');
+    const words = (e: HTMLElement) => e.querySelector('span')?.textContent ?? '';
     return {
       b,
-      use: on(q.use) ? [this.useIcon, q.use.textContent!] : null,
-      call: on(q.call) ? [hot ? 'bolt' : 'pill', q.call.textContent!] : null,
-      alarm: on(q.alarm) && this.g.invasion.state !== 'calm' && !this.g.sect.inside(this.g.player.pos) ? 'Return to your sect' : null,
+      use: on(q.use) ? [this.useIcon, words(q.use)] : null,
+      call: on(q.call) ? [hot ? 'bolt' : 'pill', words(q.call)] : null,
+      alarm: on(q.alarm) && g.invasion.state !== 'calm' && !g.sect.inside(p.pos) ? 'Return to your sect' : null,
     };
-  }
-  breathe() {
-    this.g.meditation.tap();
   }
 
   toast(t: string, tone: string) {
-    const old = this.toasts.find((e) => e.textContent === t);
-    old?.remove();
-    const e = el('div', `toast ${tone}`);
-    e.textContent = t;
-    // Toasts must stay visible while a panel covers the HUD.
+    this.toasts.find((e) => e.dataset.t === t)?.remove();
+    const e = el('div', `toast ${tone}`, this.say(t));
+    e.dataset.t = t;
+    // Toasts must stay visible while the scroll covers the game.
     (this.panels.isOpen ? this.panels.toasts : this.q.toasts).append(e);
     this.toasts = this.toasts.filter((x) => x.isConnected);
     this.toasts.push(e);
-    if (this.toasts.length > 2) this.toasts.shift()!.remove();
+    if (this.toasts.length > 3) this.toasts.shift()!.remove();
     setTimeout(() => e.remove(), 3400);
   }
   private item(id: string, n: number) {
     let f = this.feed.find((x) => x.id === id);
     if (f) {
       f.n += n;
-      f.t = 2.4;
+      f.t = 3.2;
     } else {
       const it = ITEMS[id];
       const e = el('div', 'got', `<span style="color:${it.color}">${icon(it.icon)}</span><b></b> ${it.name}`);
       this.q.feed.append(e);
-      f = { id, n, e, n0: e.querySelector('b')!, t: 2.4 };
+      f = { id, n, e, n0: e.querySelector('b')!, t: 3.2 };
       this.feed.push(f);
-      if (this.feed.length > 5) this.feed.shift()!.e.remove();
+      if (this.feed.length > 7) this.feed.shift()!.e.remove();
     }
     f.n0.textContent = `+${fmt(f.n)}`;
   }
@@ -274,30 +434,33 @@ export class UI {
     const n = Number(t);
     e.textContent = cls === 'hurt' ? `-${fmt(n)}` : Number.isFinite(n) ? fmt(n) : t;
     e.className = `num ${cls}`;
-    const dx = (Math.random() - 0.5) * 46;
-    const big = cls === 'crit' ? 1.5 : 1;
+    const u = this.unit;
+    const dx = (Math.random() - 0.5) * 3.4 * u;
+    const big = cls === 'crit' ? 1.6 : 1;
     const at = (x: number, y: number, k: number) => `translate(${s.x + x}px,${s.y + y}px) translate(-50%,-50%) scale(${k})`;
     e.animate(
       [
         { transform: at(0, 0, big * 1.7), opacity: 0 },
-        { transform: at(dx * 0.3, -16, big), opacity: 1, offset: 0.14 },
-        { transform: at(dx * 0.8, -42, big * 0.95), opacity: 1, offset: 0.6 },
-        { transform: at(dx, -62, big * 0.75), opacity: 0 },
+        { transform: at(dx * 0.3, -1.1 * u, big), opacity: 1, offset: 0.14 },
+        { transform: at(dx * 0.8, -2.9 * u, big * 0.95), opacity: 1, offset: 0.6 },
+        { transform: at(dx, -4.2 * u, big * 0.75), opacity: 0 },
       ],
       { duration: cls === 'step' ? 1100 : 760, easing: 'cubic-bezier(.2,.8,.3,1)' },
     );
   }
+  /** One rem in pixels. */
+  private unit = 16;
+  resize() {
+    this.unit = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  }
   hurt() {
     this.g.phone.buzz(45);
     this.q.vig.animate([{ opacity: 0.95 }, { opacity: 0 }], { duration: 480, easing: 'ease-out' });
+    this.q.hpB.animate([{ transform: 'translateX(-.4rem)' }, { transform: 'translateX(.35rem)' }, { transform: 'none' }], { duration: 180 });
   }
   death(on: boolean) {
-    let d = this.q.death;
-    if (!d) {
-      d = this.q.death = el('div', 'death off', '<b>Your body fails</b><span>Your spirit drifts to the nearest waystone</span>');
-      this.root.append(d);
-    }
-    d.classList.toggle('off', !on);
+    this.q.death?.remove();
+    if (on) this.root.append((this.q.death = el('div', 'death', `${brush('gone', '', 1.5, 0.2)}<b>Your body fails</b><span>Your spirit drifts to the nearest waystone</span>`)));
   }
 
   project(p: THREE.Vector3) {
@@ -307,23 +470,21 @@ export class UI {
   }
 
   // Conversation --------------------------------------------------------------
-  talk(p: Partner, line: string, choices: Choice[]) {
+  talk(p: Speaker, line: string, choices: Choice[]) {
     const { g } = this;
     this.talking = true;
-    g.input.reset();
     g.input.enabled = false;
-    g.cam.talk = p.human.group;
+    g.cam.face(p.human.group, p.front ?? p.yaw, p.tall ?? 1, p.close);
     p.human.group.rotation.y = p.yaw;
     this.hud.classList.add('hush');
     const b = p.bond;
     const T = this.talkEl;
-    T.innerHTML = `<div class="say"><header><b>${p.def.name}</b><span>${p.def.title}</span></header>
-      <div class="aff" style="--c:${p.def.color}"><i style="width:${b.aff}%"></i><u style="left:${AFF_COMPANION}%"></u><u style="left:${AFF_BOND}%"></u></div>
-      <small>${b.bonded ? 'Dao partner' : `Affinity ${Math.floor(b.aff)}`}</small><p></p></div><div class="picks"></div>`;
+    T.innerHTML = `<div class="said"><header><b>${p.def.name}</b><span>${p.def.title}</span></header>${b ? `${thread(b.aff)}
+      <small>${b.bonded ? 'Dao partner' : `Affinity ${Math.floor(b.aff)}`}</small>` : ''}<p></p></div><div class="picks"></div>`;
     T.querySelector('p')!.textContent = line;
     const box = T.querySelector('.picks')!;
-    for (const c of choices) {
-      const e = el<HTMLButtonElement>('button', `pick ${c.tone ?? ''}`, `<span></span>${c.hint ? '<em></em>' : ''}`);
+    choices.forEach((c, i) => {
+      const e = el<HTMLButtonElement>('button', `pick ${c.tone ?? ''} ${i ? '' : 'first'}`, `${i < 9 ? `<kbd class="cap">${i + 1}</kbd>` : ''}<span></span>${c.hint ? '<em></em>' : ''}`);
       e.querySelector('span')!.textContent = c.label;
       if (c.hint) e.querySelector('em')!.textContent = c.hint;
       e.disabled = !!c.off;
@@ -332,8 +493,27 @@ export class UI {
         c.act();
       };
       box.append(e);
-    }
+    });
     T.classList.remove('off');
+  }
+  /** Words called out in passing, over the head of whoever calls. */
+  bark(who: () => THREE.Vector3, line: string) {
+    const e = el('div', 'bark');
+    e.textContent = line;
+    this.hud.append(e);
+    this.barks.push({ e, who, t: 2.2 + line.length * 0.045 });
+  }
+  private barks: { e: HTMLElement; who: () => THREE.Vector3; t: number }[] = [];
+  private calls(dt: number) {
+    for (const b of [...this.barks]) {
+      b.t -= dt;
+      const at = b.t > 0 && !this.talking ? this.project(b.who()) : null;
+      if (at) b.e.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px) translate(-50%, -100%)`;
+      b.e.style.opacity = at ? String(clamp(b.t * 2.5)) : '0';
+      if (b.t > 0) continue;
+      b.e.remove();
+      this.barks.splice(this.barks.indexOf(b), 1);
+    }
   }
   closeTalk() {
     this.talking = false;
@@ -350,56 +530,75 @@ export class UI {
     const s = st.s;
     const p = g.player;
     const hp = st.hurtRatio();
-    text(q.realm, st.realmName);
-    text(q.stageNo, String(s.stage + 1));
-    css(q.seal, '--c', REALMS[s.realm].color);
-    css(q.seal, '--q', (clamp(s.qi / st.need) * 100).toFixed(1));
+    const c = REALMS[s.realm].color;
+    css(q.core, '--c', c);
+    css(q.wheel, '--c', c);
+    put(q.glyph, 'g', SEALS[s.realm], (v) => (q.glyph.innerHTML = brush(v)));
+    put(q.stages, 'n', String(s.stage), () => [...q.stages.children].forEach((e, i) => e.classList.toggle('on', i <= s.stage)));
+    put(q.qi, 'd', (clamp(s.qi / st.need) * 100).toFixed(1), (v) => q.qi.setAttribute('stroke-dasharray', `${v} 100`));
+    flag(q.core, 'full', st.atPeak && !st.maxed);
     css(q.hp, 'transform', `scaleX(${hp.toFixed(3)})`);
     css(q.hpLag, 'transform', `scaleX(${hp.toFixed(3)})`);
     text(q.hpT, `${fmt(Math.ceil(Math.max(0, s.hp)))} / ${fmt(st.maxHp)}`);
-    flag(q.hp, 'low', hp < 0.3);
+    flag(q.hpB, 'low', hp < 0.3);
     flag(q.vig, 'low', hp < 0.25 && p.alive);
     css(q.sp, 'transform', `scaleX(${clamp(p.spirit / st.maxSpirit).toFixed(3)})`);
+    text(q.spT, `${Math.floor(p.spirit)} / ${Math.round(st.maxSpirit)}`);
 
-    // Quest.
+    this.calls(dt);
+
+    // Breath, for whoever still needs it.
+    const lungs = p.lungs;
+    const air = lungs === Infinity ? 1 : clamp(p.air / lungs);
+    show(q.lungs, p.alive && lungs !== Infinity && (p.sunk || air < 0.99));
+    put(q.lungs, 'n', String(Math.ceil(air * 10)), (v) => [...q.lungs.children].forEach((e, i) => e.classList.toggle('pop', (i < 5 ? 9 - 2 * i : 2 * i - 10) >= Number(v))));
+    flag(q.lungs, 'low', air < 0.3);
+
+    // What to do next.
     const cur = g.quests.cur;
     show(q.quest, !!cur && !g.tribulation.active && !g.invasion.fighting);
     if (cur) {
       text(q.qT, cur.title);
-      text(q.qD, cur.text + (cur.n ? `  ${s.prog}/${cur.n}` : ''));
+      put(q.qD, 'html', this.ver + cur.text, () => (q.qD.innerHTML = this.say(cur.text)));
+      show(q.qN, !!cur.n);
+      if (cur.n) put(q.qN, 'n', `${s.prog}/${cur.n}`, () => (q.qN.innerHTML = Array.from({ length: cur.n! }, (_, i) => `<i class="${i < s.prog ? 'on' : ''}"></i>`).join('')));
     }
     const sit = p.mode === 'sit';
     this.marker(sit);
-    this.padsUpdate(sit);
+    this.tokensUpdate();
 
     // Meditation.
     show(q.breath, sit);
-    show(q.rise, sit);
     if (sit) {
       const m = g.meditation;
-      css(q.ring, 'transform', `scale(${clamp(2.5 - m.phase * 1.5, 0.7, 2.5).toFixed(3)})`);
+      css(q.ring, 'transform', `scale(${clamp(2.2 - m.phase * 1.2, 0.8, 2.2).toFixed(3)})`);
       css(q.ring, 'opacity', clamp(m.phase * 2).toFixed(2));
       const src = m.sources();
+      this.word.t -= dt;
+      const w = this.word.t > 0 ? this.word.v : '';
+      put(q.breathT, 'html', this.ver + w, () => (q.breathT.innerHTML = w || `Breathe with ${this.glyph('use')} as the ring closes`));
       text(q.rate, `${fmt(m.rate * 60)} qi a minute${src.length ? '  ·  ' + src.map(([n, v]) => `${n} +${Math.round(v * 100)}%`).join('  ·  ') : ''}`);
+      put(q.riseT, 'html', this.ver, () => (q.riseT.innerHTML = `${this.glyph('sit')} Rise`));
     }
 
     // Break through.
-    const ready = p.alive && st.atPeak && !st.maxed && !!REALMS[s.realm].pill && !g.tribulation.active && !g.invasion.fighting && p.mode !== 'fly';
+    const ready = p.alive && st.atPeak && !st.maxed && !!REALMS[s.realm].pill && !g.tribulation.active && !g.invasion.fighting && !p.aloft && p.mode !== 'swim' && !sit;
     show(q.call, ready);
     if (ready) {
       const pill = REALMS[s.realm].pill!;
-      put(q.call, 'html', st.count(pill) ? 'go' : pill, (v) => (q.call.innerHTML = v === 'go' ? `${icon('bolt')}<span>Break through</span>` : `${icon('pill')}<span>Needs ${ITEMS[pill].name}</span>`));
-      flag(q.call, 'hot', !!st.count(pill));
+      const have = !!st.count(pill);
+      put(q.call, 'html', `${this.ver}${have ? 'go' : pill}`, () => (q.call.innerHTML = `${this.glyph('rise')}<span>${have ? 'Break through' : `Needs ${ITEMS[pill].name}`}</span>`));
+      flag(q.call, 'hot', have);
     }
 
-    // Context action.
-    const c = p.alive && !sit && p.mode !== 'fly' && !g.tribulation.active ? g.context() : null;
-    this.useAct = c?.act ?? null;
-    this.useIcon = c?.icon ?? '';
-    show(q.use, !!c);
-    if (c) put(q.use, 'html', c.icon + c.label, () => (q.use.innerHTML = `${icon(c.icon)}<span>${esc(c.label)}</span>`));
+    // The one thing to do here.
+    const now = p.alive && !sit && !p.aloft && !g.tribulation.active ? g.context() : null;
+    this.useAct = now?.act ?? null;
+    this.useIcon = now?.icon ?? '';
+    show(q.use, !!now);
+    if (now) put(q.use, 'html', this.ver + now.icon + now.label, () => (q.use.innerHTML = `${this.glyph('use')}<span>${esc(now.label)}</span>`));
 
-    // Boss and invasion bars.
+    // Boss and invasion.
     const b = g.enemies.boss;
     show(q.boss, !!b);
     if (b) {
@@ -410,18 +609,19 @@ export class UI {
     const trib = g.tribulation;
     show(q.alarm, inv.state !== 'calm' || trib.active);
     flag(q.alarm, 'storm', trib.active);
+    const under = (t: string) => put(q.alarmS, 'html', this.ver + t, () => (q.alarmS.innerHTML = this.say(t)));
     if (trib.active) {
       text(q.alarmT, 'Heavenly Tribulation');
       css(q.alarmF, 'transform', `scaleX(${clamp(trib.left / trib.total).toFixed(3)})`);
-      text(q.alarmS, trib.left > 0 ? `${trib.left} bolts left` : 'It is passing');
+      under(trib.left > 0 ? `${trib.left} bolts left` : 'It is passing');
     } else if (inv.state === 'warn') {
       text(q.alarmT, `Demons arrive in ${clock(inv.t)}`);
       css(q.alarmF, 'transform', `scaleX(${clamp(inv.t / 75).toFixed(3)})`);
-      text(q.alarmS, g.sect.inside(p.pos) ? 'Hold the terrace' : 'Tap to return to your sect');
+      under(g.sect.inside(p.pos) ? 'Hold the terrace' : '{home} Return to your sect');
     } else if (inv.fighting) {
-      text(q.alarmT, `Heart crystal  ·  wave ${inv.wave} of ${inv.waves}`);
+      text(q.alarmT, `Heart crystal, wave ${inv.wave} of ${inv.waves}`);
       css(q.alarmF, 'transform', `scaleX(${clamp(g.sect.heart.hp / g.sect.heart.max).toFixed(3)})`);
-      text(q.alarmS, g.sect.inside(p.pos) ? `${inv.remaining} demons left` : 'Tap to return to your sect');
+      under(g.sect.inside(p.pos) ? `${inv.remaining} demons left` : '{home} Return to your sect');
     }
 
     this.tagsUpdate();
@@ -441,39 +641,107 @@ export class UI {
     }
     this.miniT -= dt;
     if (this.miniT <= 0) {
-      this.miniT = 0.08;
-      this.map.mini(this.mini, 88, p.mode === 'fly' ? 300 : 170);
+      this.miniT = 0.05;
+      this.map.mini(this.mini, 200, p.aloft ? 330 : 180);
+      // The sun goes round the rim: noon at the top, midnight at the foot.
+      css(q.day, 'transform', `rotate(${((g.sky.time - 0.5) * 360).toFixed(1)}deg)`);
+      flag(q.day, 'night', g.sky.time < 0.24 || g.sky.time > 0.79);
     }
     flag(q['m-sect'], 'ping', s.sect.founded && (inv.state === 'warn' || g.sect.idle > 0));
+    this.teach(dt);
+    // The land behind a talk or a menu softens, as it would to an eye looking at something near.
+    const far = this.talking ? 1 : 0;
+    this.blur = damp(this.blur, far, 5, dt);
+    // The face stays sharp, and what lies behind it softens within a few metres.
+    g.lens.focus.set(g.cam.sharp, this.talking ? 6 : 7, this.blur > 0.01 ? this.blur : 0);
+    g.lens.grey = damp(g.lens.grey, p.alive ? 0 : 0.85, p.alive ? 3 : 1.4, dt);
     this.panels.update(dt);
   }
 
-  private padsUpdate(sit: boolean) {
+  private tokensUpdate() {
     const { g } = this;
     const p = g.player;
     const st = g.state;
-    flag(this.q.pads, 'gone', sit);
-    flag(this.q.stick, 'gone', sit);
+    const v = this.ver;
+    for (const [a, t] of this.tokens) {
+      const k = t.root.querySelector<HTMLElement>('.key')!;
+      put(k, 'html', v, () => (k.innerHTML = g.keys.label(a)));
+    }
+    for (const t of PAGES) {
+      const k = this.q['m-' + t].querySelector<HTMLElement>('.key')!;
+      put(k, 'html', v, () => (k.innerHTML = g.keys.label(t)));
+    }
+    const cool = (a: Act, k: number) => {
+      const t = this.tokens.get(a)!;
+      const was = memo.get(t.root)?.['--k'];
+      css(t.root, '--k', k > 0 ? k.toFixed(2) : '0');
+      if (k <= 0 && was && was !== '0') {
+        t.root.classList.remove('ripe');
+        void t.root.offsetWidth;
+        t.root.classList.add('ripe');
+      }
+    };
     SKILLS.forEach((k, i) => {
-      const b = this.btns.get(`s${i}` as Btn)!;
-      show(b.root, st.level >= k.level);
+      const a = ARTS[i];
+      const t = this.tokens.get(a)!;
       const cd = p.cds[i];
-      css(b.cd, '--k', cd > 0 ? clamp(cd / k.cd).toFixed(2) : '0');
-      text(b.n, cd > 0 ? String(Math.ceil(cd)) : '');
-      flag(b.root, 'dry', p.spirit < k.cost);
+      // Only the next art to come is shown beside those that are open.
+      flag(t.root, 'shut', st.level < k.level);
+      flag(t.root, 'far', st.level < k.level && i > 0 && st.level < SKILLS[i - 1].level);
+      cool(a, cd > 0 ? clamp(cd / k.cd) : 0);
+      text(t.n, cd > 0 ? String(Math.ceil(cd)) : '');
+      flag(t.root, 'dry', p.spirit < k.cost);
+      flag(t.root, 'down', g.input.held.has(a));
     });
-    css(this.btns.get('dodge')!.cd, '--k', clamp(p.dodgeCd / 0.75).toFixed(2));
-    const f = this.btns.get('fly')!;
+    const f = this.tokens.get('fly')!;
+    flag(f.root, 'shut', !st.s.realm);
     flag(f.root, 'dry', !p.canFly || g.tribulation.active);
-    flag(f.root, 'lit', p.mode === 'fly');
-    flag(this.btns.get('jump')!.root, 'climb', p.mode === 'fly');
-    show(this.btns.get('sit')!.root, p.mode !== 'fly');
+    flag(f.root, 'lit', p.aloft);
+    const step = p.canStep;
+    put(f.root, 'step', String(step), () => (f.root.querySelector('.disc')!.innerHTML = icon(step ? 'step' : 'fly')));
+    cool('fly', step ? clamp(p.stepCd / 0.5) : 0);
+    const h = this.tokens.get('heal')!;
     const n = st.count('healPill');
-    const h = this.q.heal;
-    show(h, n > 0);
-    put(h, 'n', String(n), (v) => (h.querySelector('em')!.textContent = v));
-    css(h.querySelector<HTMLElement>('.cd')!, '--k', clamp(g.healCd / 5).toFixed(2));
-    flag(h, 'lit', st.hurtRatio() < 0.4);
+    text(h.root.querySelector('u')!, String(n));
+    flag(h.root, 'dry', !n);
+    cool('heal', clamp(g.healCd / 5));
+    flag(h.root, 'lit', st.hurtRatio() < 0.4 && n > 0);
+  }
+
+  // Lessons ---------------------------------------------------------------------
+  learn(id: string, n: number) {
+    const l = LESSONS.find((q) => q.id === id);
+    const used = this.g.opts.used;
+    if (!l || (used[id] ?? 0) >= l.need) return;
+    used[id] = (used[id] ?? 0) + n;
+    if (used[id] >= l.need) this.g.saveOpts();
+  }
+  private teach(dt: number) {
+    const { g, q } = this;
+    const i = g.input;
+    const on = g.opts.lessons && !this.talking && i.by === 'keys' && g.player.alive;
+    if (on) {
+      if (i.mx || i.my) this.learn('move', dt);
+      if (i.lookIdle < 0.05) this.learn('look', dt);
+    }
+    const want = on ? LESSONS.filter((l) => (g.opts.used[l.id] ?? 0) < l.need && l.when(g)).slice(0, 5) : [];
+    for (const [id, e] of this.lessons)
+      if (!want.some((l) => l.id === id)) {
+        // A hint that was used leaves with a flourish; one that no longer fits just goes.
+        const used = on && !LESSONS.some((l) => l.id === id && (g.opts.used[id] ?? 0) < l.need);
+        this.lessons.delete(id);
+        e.classList.add(used ? 'done' : 'gone');
+        setTimeout(() => e.remove(), used ? 900 : 220);
+      }
+    for (const l of want) {
+      let e = this.lessons.get(l.id);
+      if (!e) {
+        this.lessons.set(l.id, (e = el('li')));
+        q.lessons.append(e);
+      }
+      const loose = l.id === 'look' && i.loose;
+      put(e, 'html', `${this.ver}${loose}`, () => (e!.innerHTML = `<span>${loose ? 'Click to take hold of the view' : l.say}</span>${l.acts.length ? l.acts.map((a) => this.glyph(a)).join('') : g.keys.cap(loose ? 'Mouse0' : 'move')}`));
+    }
   }
 
   private marker(sit: boolean) {
@@ -483,8 +751,9 @@ export class UI {
     const d = m ? Math.hypot(m.x - p.x, m.z - p.z) : 0;
     if (!m || d < 7) return show(q.mark, false);
     show(q.mark, true);
-    const isle = ISLES.find((i) => Math.hypot(i.x - m.x, i.z - m.z) < i.r);
-    V.set(m.x, (isle ? isle.top + 3 : g.world.hf.at(m.x, m.z)) + 3.2, m.z);
+    // What stands on a floating isle is marked up there, not on the land below. So is the summit of the great pillar.
+    const sky = (m as { sky?: number }).sky;
+    V.set(m.x, (sky ? sky + 3 : g.world.hf.at(m.x, m.z) + (m === PILLAR ? 122 : 0)) + 3.2, m.z);
     const world = V.clone();
     V.applyMatrix4(g.cam.cam.matrixWorldInverse);
     const behind = V.z > 0;
@@ -496,11 +765,9 @@ export class UI {
       x = x > 0 ? -9 : 9;
       y = -0.4;
     }
-    // Off-screen goals slide along an inner frame that avoids the controls.
-    const lx = innerWidth > innerHeight && x > 0 ? 0.44 : 0.86;
-    const ly0 = -0.25;
-    const ly1 = 0.55;
-    const k = Math.max(1, Math.abs(x) / lx, y > 0 ? y / ly1 : y / ly0);
+    // Off-screen goals slide along an inner frame, clear of the belt and the compass.
+    const lx = x > 0 && y > 0.2 ? 0.7 : 0.88;
+    const k = Math.max(1, Math.abs(x) / lx, y > 0 ? y / 0.62 : y / -0.42);
     const off = k > 1.001 || behind;
     x /= k;
     y /= k;
@@ -538,7 +805,7 @@ export class UI {
     const b = this.q.banner;
     this.bannerT -= dt;
     if (this.bannerT <= 0) {
-      const n = this.talking ? undefined : this.banners.shift();
+      const n = this.talking || this.hud.querySelector('.heaven') ? undefined : this.banners.shift();
       if (n) {
         b.className = `banner ${n.tone}`;
         b.children[0].textContent = n.title;
@@ -551,61 +818,99 @@ export class UI {
   }
 
   // Title ---------------------------------------------------------------------
-  title(done: (fresh: boolean, female: boolean) => void) {
+  private dipped = 0;
+  /** Lays ink over the picture behind the title, 0 to 1, while the film goes from one place to the next. */
+  dip(k: number) {
+    if (k === this.dipped) return;
+    this.dipped = k;
+    this.root.querySelector<HTMLElement>('.title')?.style.setProperty('--dip', k.toFixed(3));
+  }
+  title(done: (fresh: boolean, female: boolean, look: number) => void) {
     const { g } = this;
     const t = el('div', 'title');
     this.root.append(t);
+    let first = true;
     const home = () => {
       const st = g.state;
-      t.innerHTML = `<div class="logo"><h1>Ninefold Sky</h1><p>Hunt spirit beasts. Raise a sect. Ride your sword above the clouds.</p></div>
-        <div class="acts">${st.hadSave ? `<button class="big go">Continue<em>${st.realmName}${st.s.sect.founded ? `, ${esc(st.s.sect.name)}` : ''}</em></button><button class="big ghost new">New path</button>` : '<button class="big new">Begin the path</button>'}${TOUCH ? '' : `<button class="big ghost phonebtn">${g.phone.label}</button>`}</div>`;
-      t.querySelector('.phonebtn')?.addEventListener('click', () => {
-        g.audio.start();
-        g.phone.open();
-      });
-      t.querySelector<HTMLElement>('.go')?.addEventListener('click', () => {
-        g.audio.start();
-        t.remove();
-        done(false, st.s.female);
-      });
-      t.querySelector<HTMLElement>('.new')!.addEventListener('click', () => {
+      const write = first ? ' write' : '';
+      first = false;
+      t.classList.remove('choose');
+      t.innerHTML = `<div class="logo"><h1 class="lettered${write}"><span>Ninefold</span> <span>Sky</span></h1><span class="stamp${write}">${brush('dao')}</span><p>Hunt spirit beasts. Raise a sect. Ride your sword above the clouds.</p></div>
+        <nav class="ways">${st.hadSave ? `<button class="way go first">Continue<em>${st.realmName}${st.s.sect.founded ? `, ${esc(st.s.sect.name)}` : ''}</em></button><button class="way new">New path</button>` : '<button class="way new first">Begin the path</button>'}
+        <button class="way phonebtn">${g.phone.label}</button><button class="way set">Settings and keys</button></nav>`;
+      const on = (c: string, f: () => void) => t.querySelector(c)?.addEventListener('click', () => {
         g.audio.start();
         g.audio.play('ui');
-        pick();
+        f();
       });
+      on('.phonebtn', () => g.phone.open());
+      on('.set', () => this.panels.open('opts'));
+      on('.go', () => {
+        t.remove();
+        done(false, st.s.female, st.s.look);
+      });
+      on('.new', pick);
     };
     const pick = () => {
       let f = false;
-      g.preview(f);
+      let look = 0;
+      g.preview(f, look);
       t.classList.add('choose');
-      t.innerHTML = `<div class="who"><h2>Who walks the path?</h2>${g.state.hadSave ? '<p>Starting again replaces your saved journey.</p>' : ''}<div class="duo"><button class="sel">Brother</button><button>Sister</button></div><button class="big begin">Step through the gate</button>${g.state.hadSave ? '<button class="big ghost back">Go back</button>' : ''}</div>`;
+      t.innerHTML = `<div class="who"><h2>Who walks the path?</h2>${g.state.hadSave ? '<p>Starting again replaces your saved journey.</p>' : ''}<div class="duo"><button class="sel">Brother</button><button>Sister</button></div><div class="looks" role="group" aria-label="His look">${HEROES.map((h, i) => `<button data-look="${i}" class="${i ? '' : 'sel'}">${h.name}</button>`).join('')}</div><nav class="ways"><button class="way begin first">Step through the gate</button><button class="way back">Go back</button></nav></div>`;
       const [a, b] = [...t.querySelectorAll('.duo button')];
+      const looks = t.querySelector<HTMLElement>('.looks')!;
+      looks.querySelectorAll('button').forEach((q, i) =>
+        q.addEventListener('click', () => {
+          look = i;
+          looks.querySelectorAll('button').forEach((o) => o.classList.toggle('sel', o === q));
+          g.preview(false, look);
+          g.audio.play('ui');
+        }),
+      );
       const set = (v: boolean) => {
         f = v;
+        // Only brothers have more than one look; the row keeps its place so nothing jumps.
+        looks.classList.toggle('rest', v);
         a.classList.toggle('sel', !v);
         b.classList.toggle('sel', v);
-        g.preview(v);
+        g.preview(v, look);
         g.audio.play('ui');
       };
       a.addEventListener('click', () => set(false));
       b.addEventListener('click', () => set(true));
-      t.querySelector('.back')?.addEventListener('click', () => {
-        t.classList.remove('choose');
+      t.querySelector('.back')!.addEventListener('click', () => {
         g.preview(null);
         home();
       });
       t.querySelector('.begin')!.addEventListener('click', () => {
         g.audio.play('gong');
         t.remove();
-        done(true, f);
+        done(true, f, look);
       });
     };
     home();
   }
+  /** Silk before everything until what is returned is called. */
+  veil() {
+    const e = el('div', 'loading silk', `${brush('dao', '', 1.6)}<p>The gate swings open</p>`);
+    this.root.append(e);
+    return () => {
+      e.classList.add('gone');
+      setTimeout(() => e.remove(), 900);
+    };
+  }
   /** Goods the sect made while the game was closed. */
   welcome(min: number, got: Record<string, number>) {
-    const m = el('div', 'modal', `<div class="card"><h2>${esc(this.g.state.s.sect.name)} kept working</h2><p>You were away ${min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`}. The disciples set these aside.</p><div class="loot">${Object.entries(got).map(([id, n]) => `<span style="color:${ITEMS[id].color}">${icon(ITEMS[id].icon)}<b>+${fmt(n)}</b>${ITEMS[id].name}</span>`).join('')}</div><button class="big">Good work</button></div>`);
-    m.querySelector('button')!.onclick = () => m.remove();
+    const { g } = this;
+    const m = el('div', 'modal', `<div class="card silk"><h2>${esc(g.state.s.sect.name)} kept working</h2><p>You were away ${min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`}. The disciples set these aside.</p><div class="loot">${Object.entries(got).map(([id, n]) => `<span><i style="color:${ITEMS[id].color}">${icon(ITEMS[id].icon)}</i><b>+${fmt(n)}</b>${ITEMS[id].name}</span>`).join('')}</div><button class="act hot end first">Good work</button></div>`);
+    g.input.enabled = false;
+    m.querySelector('button')!.onclick = () => {
+      m.remove();
+      g.input.enabled = true;
+    };
     this.root.append(m);
   }
 }
+
+/** Affection, with a knot where a companion and a Dao partner begin. */
+export const thread = (aff: number) => `<div class="thread"><i style="width:${aff}%"></i>${[AFF_COMPANION, AFF_BOND].map((n) => `<u class="${aff >= n ? 'tied' : ''}" style="left:${n}%"></u>`).join('')}</div>`;

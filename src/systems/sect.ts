@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { bus } from '../core/state';
-import { clamp, dampAngle, rnd, TAU } from '../core/math';
+import { clamp, dampAngle, Facing, rnd, TAU } from '../core/math';
 import { BUILDINGS, hpFor, JOBS, MAX_BUILDING, RECIPES, type Cost } from '../data/content';
 import { Humanoid, type Act } from '../entities/humanoid';
 import type { Game } from '../game';
 import { HEART, PLOTS, SECT } from '../world/layout';
+import { posts, type Post, type Work } from '../world/sectland';
 import { nearLens, type Actor } from './player';
 
 export const FOUND_COST: Cost = { stone: 60 };
@@ -35,7 +36,22 @@ class Heart implements Actor {
   }
 }
 
-/** A disciple of the sect: practises, sits, strolls, and fights when demons come. */
+/** How each kind of work looks: the gestures made at it, seconds from one to the next, how long each takes, and the sparks it gives. */
+const WORKS: Record<Work, { acts: Act['name'][]; rest: [number, number]; long: number; c?: string }> = {
+  guard: { acts: [], rest: [9, 9], long: 1 },
+  tend: { acts: ['press', 'cast'], rest: [2.2, 5], long: 1.3, c: '#b8f59a' },
+  draw: { acts: ['seal', 'raise'], rest: [2.6, 5], long: 1.7, c: '#8ff5df' },
+  drill: { acts: ['slash1', 'slash2', 'slash3'], rest: [0.25, 0.9], long: 0.72 },
+  sit: { acts: [], rest: [1.4, 3], long: 1, c: '#d8f0ff' },
+  smith: { acts: ['slash2'], rest: [0.5, 1.1], long: 0.8, c: '#ffb45a' },
+  ward: { acts: ['raise', 'seal'], rest: [3, 6], long: 1.8, c: '#9fe0ff' },
+  talk: { acts: ['press'], rest: [5, 9], long: 1.2 },
+};
+/** Posts that are taken, so that no two stand in one place. */
+const taken = new Set<string>();
+const key = (p: Post) => `${p.x.toFixed(1)} ${p.z.toFixed(1)}`;
+
+/** A disciple of the sect: walks to his work, does it for a while, and fights when demons come. */
 class Disciple implements Actor {
   pos = new THREE.Vector3();
   radius = 0.4;
@@ -43,18 +59,62 @@ class Disciple implements Actor {
   human: Humanoid;
   hp = 1;
   private yaw = rnd.range(0, TAU);
-  private goal = new THREE.Vector3();
-  private task: 'walk' | 'sit' | 'drill' | 'stand' = 'stand';
-  private t = rnd.range(0, 3);
+  private facing = new Facing();
+  /** What he was told to do. */
+  job = 'train';
+  private post: Post | null = null;
+  /** Corners still ahead on the way to the post. */
+  private trail: [number, number][] = [];
+  private t = 0;
+  /** Seconds in which he has hardly come any further. */
+  private stuck = 0;
+  private fought = false;
   private act: (Act & { d: number }) | null = null;
+  private under = (x: number, z: number) => this.g.world.ground(x, z, this.pos.y + 1);
   private cd = 0;
   constructor(private g: Game, i: number) {
     const f = i % 2 === 1;
-    this.human = new Humanoid({ female: f, robe: ['#dfe8e2', '#c9dcd6'][(i >> 1) % 2], trim: '#3f7f86', inner: '#4a5f68', hair: ['#1d1a20', '#3a2a22', '#23262e'][i % 3], eye: '#4a6a6a', style: (['knot', 'long', 'tail'] as const)[i % 3] }, 'sword', { outline: false });
-    const a = i * 2.4;
-    this.pos.set(SECT.x + Math.cos(a) * (12 + i * 2.4), SECT.h, SECT.z + Math.sin(a) * (12 + i * 2.4));
+    this.human = new Humanoid({ female: f, robe: ['#dfe8e2', '#c9dcd6'][(i >> 1) % 2], trim: '#3f7f86', inner: '#4a5f68', hair: ['#1d1a20', '#3a2a22', '#23262e'][i % 3], eye: '#4a6a6a', style: (['knot', 'long', 'tail'] as const)[i % 3], figure: f ? 'maid' : 'novice' }, 'sword', { outline: false });
     g.scene.add(this.human.group);
     this.revive();
+  }
+  /** Looks for work. The first time he is found at it already. */
+  private seek(settled = false) {
+    const lv = this.g.state.s.sect.lv;
+    const free = [this.job, 'train', 'guard'].map((j) => posts(j, lv).filter((p) => !taken.has(key(p)))).find((q) => q.length);
+    const old = this.post;
+    if (old) taken.delete(key(old));
+    this.t = rnd.range(35, 80);
+    if (!free) return;
+    const to = rnd.pick(free);
+    this.post = to;
+    taken.add(key(to));
+    this.stuck = 0;
+    if (settled) {
+      this.pos.set(to.x, SECT.h, to.z);
+      this.pos.y = this.g.world.ground(to.x, to.z, SECT.h + 2.4);
+      this.yaw = to.turn;
+      this.trail = [];
+      return;
+    }
+    // Out by the walk he came, round the heart, and in by the other.
+    const [hx, hz] = [SECT.x + HEART[0], SECT.z + HEART[1]];
+    const out = Math.hypot(this.pos.x - hx, this.pos.z - hz) < 20 ? [] : [...(old?.way ?? [])].reverse();
+    const last = out[out.length - 1] ?? [this.pos.x, this.pos.z];
+    const first = to.way[0] ?? [to.x, to.z];
+    const a = Math.atan2(last[1] - hz, last[0] - hx);
+    const turn = Math.atan2(Math.sin(Math.atan2(first[1] - hz, first[0] - hx) - a), Math.cos(Math.atan2(first[1] - hz, first[0] - hx) - a));
+    const n = Math.floor(Math.abs(turn) / 0.5);
+    const round = Array.from({ length: n }, (_, i): [number, number] => {
+      const q = a + (turn * (i + 1)) / (n + 1);
+      return [hx + Math.cos(q) * 12.6, hz + Math.sin(q) * 12.6];
+    });
+    this.trail = [...out, ...round, ...to.way, [to.x, to.z]];
+  }
+  /** Leaves his post free for another. */
+  leave() {
+    if (this.post) taken.delete(key(this.post));
+    this.post = null;
   }
   revive() {
     this.alive = true;
@@ -70,6 +130,7 @@ class Disciple implements Actor {
     const { g } = this;
     this.t -= dt;
     this.cd -= dt;
+    if (!this.post && this.alive) this.seek(true);
     let speed = 0;
     let mode: 'ground' | 'sit' | 'dead' = this.alive ? 'ground' : 'dead';
     if (this.act) {
@@ -89,37 +150,56 @@ class Disciple implements Actor {
         this.human.draw(true);
         e.hurt(g.state.atk * 0.3 * rnd.range(0.8, 1.2), this.pos);
       }
+      this.fought = true;
     } else if (this.alive) {
-      if (this.t <= 0) {
-        this.t = rnd.range(6, 14);
-        this.task = rnd.pick(['walk', 'walk', 'sit', 'drill', 'stand'] as const);
-        const a = rnd.range(0, TAU);
-        const r = rnd.range(9, 40);
-        this.goal.set(SECT.x + Math.cos(a) * r, 0, SECT.z + Math.sin(a) * r);
-        this.human.draw(this.task === 'drill');
-      }
-      if (this.task === 'walk') {
-        const dx = this.goal.x - this.pos.x;
-        const dz = this.goal.z - this.pos.z;
-        if (Math.hypot(dx, dz) > 1.2) {
+      if (this.fought && this.post) this.trail = [[this.post.x, this.post.z]];
+      this.fought = false;
+      if (this.t <= 0 && !this.trail.length) this.seek();
+      const to = this.trail[0];
+      const post = this.post;
+      if (to) {
+        const dx = to[0] - this.pos.x;
+        const dz = to[1] - this.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < (this.trail.length > 1 ? 1.3 : 0.25)) this.trail.shift();
+        else {
           this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 5, dt);
-          speed = 2;
+          speed = Math.min(1.9, 0.5 + d * 2);
         }
-      } else if (this.task === 'sit') mode = 'sit';
-      else if (this.task === 'drill' && !this.act && this.cd <= 0) {
-        this.act = { name: rnd.pick(['slash1', 'slash2', 'slash3'] as const), t: 0, d: 0.7 };
-        this.cd = 1.1;
+        this.human.draw(false);
+      } else if (post) {
+        const w = WORKS[post.work];
+        // A guard's eyes wander.
+        const look = post.work === 'guard' ? Math.sin(g.time * 0.23 + post.x) * 0.5 : 0;
+        this.yaw = dampAngle(this.yaw, post.turn + look, 4, dt);
+        if (post.work === 'sit') mode = 'sit';
+        this.human.draw(post.work === 'drill' || post.work === 'smith');
+        if (this.cd <= 0 && !this.act) {
+          this.cd = rnd.range(...w.rest) + w.long;
+          if (w.acts.length) this.act = { name: rnd.pick(w.acts), t: 0, d: w.long };
+          if (w.c) {
+            const [fx, fz] = [this.pos.x + Math.sin(this.yaw) * 1.1, this.pos.z + Math.cos(this.yaw) * 1.1];
+            for (let i = 0; i < 5; i++) g.vfx.mote(fx + rnd.range(-0.5, 0.5), this.pos.y + rnd.range(0.4, 1.2), fz + rnd.range(-0.5, 0.5), w.c, 0.13, 1.6, 0.9);
+          }
+        }
       }
     }
     if (speed) {
+      const [x, z] = [this.pos.x, this.pos.z];
       this.pos.x += Math.sin(this.yaw) * speed * dt;
       this.pos.z += Math.cos(this.yaw) * speed * dt;
       g.world.collide(this.pos, 0.4);
+      // Something stands in the way: go on to the next corner, or stay and work where he is.
+      this.stuck = !e && Math.hypot(this.pos.x - x, this.pos.z - z) < speed * dt * 0.3 ? this.stuck + dt : 0;
+      if (this.stuck > 1.2) {
+        this.trail.shift();
+        this.stuck = 0;
+      }
     }
     this.pos.y = g.world.ground(this.pos.x, this.pos.z, this.pos.y + 0.3);
     this.human.group.position.copy(this.pos);
-    this.human.group.rotation.y = this.yaw;
-    this.human.animate(dt, { mode, speed, act: this.act });
+    this.human.group.rotation.y = this.facing.to(this.yaw, 16, 11, dt);
+    this.human.animate(dt, { mode, speed, act: this.act, ground: this.under });
     this.human.rig.fade(nearLens(g, this.pos));
   }
 }
@@ -132,8 +212,12 @@ export class Sect {
   constructor(private g: Game) {
     this.heart = new Heart(g);
     this.heart.reset();
-    const s = g.state.s.sect;
-    g.world.setSect(s.founded, s.lv);
+  }
+  /** Stands the sect as this journey has left it. Until then the title shows it at its height. */
+  settle() {
+    const { founded, lv, broken, name } = this.s;
+    this.g.world.sectland.style(name || 'Cloudrest Sect');
+    this.g.world.setSect(founded, lv, broken);
   }
   get s() {
     return this.g.state.s.sect;
@@ -162,7 +246,8 @@ export class Sect {
     this.s.name = name;
     this.s.lv.hall = 1;
     g.state.s.nextInvasion = 420;
-    g.world.setSect(true, this.s.lv);
+    g.world.sectland.style(name);
+    g.world.setSect(true, this.s.lv, this.s.broken, true);
     this.raise('hall');
     this.heart.reset();
     bus.emit('banner', name, 'A new sect rises on Cloudrest Terrace', 'good');
@@ -174,10 +259,19 @@ export class Sect {
     const { g } = this;
     const p = g.world.plotPos(id);
     g.audio.play('build');
+    const wide = id === 'hall' ? 11 : 6.5;
     g.shake = Math.max(g.shake, 0.3);
-    g.vfx.ring(A.copy(p).setY(p.y + 0.4), '#ffe0a0', 12, 0.9);
-    g.vfx.burst(A.copy(p).setY(p.y + 1), '#e8d8b0', { n: 50, speed: 7, up: 3, size: 0.7, spread: 5, life: 1, grav: 2 });
-    g.vfx.beam(p, '#ffe9b8', 4, 26, 1.4);
+    g.vfx.ring(A.copy(p).setY(p.y + 0.4), '#ffe0a0', wide * 1.8, 0.9);
+    g.vfx.beam(p, '#ffe9b8', 4, 34, 2.8);
+    // Earth and light for as long as it is coming up.
+    for (let i = 0; i < 9; i++) g.later(i * 0.28, () => {
+      g.vfx.burst(A.copy(p).setY(p.y + 0.6), i % 2 ? '#e8d8b0' : '#b9a583', { n: 34, speed: 6, up: 3.4, size: 0.9, spread: wide, life: 1.3, grav: 2 });
+      g.shake = Math.max(g.shake, 0.22 * (1 - i / 9));
+    });
+    g.later(2.3, () => {
+      g.vfx.ring(A.copy(p).setY(p.y + 0.4), '#fff0c8', wide * 2.4, 1.1);
+      g.vfx.burst(A.copy(p).setY(p.y + 5), '#ffe9b0', { n: 60, speed: 5, up: 2, size: 0.3, spread: wide * 0.8, life: 2, grav: 0.3 });
+    });
   }
   /** Why a building cannot be raised right now, or null. */
   blocked(id: string): string | null {
@@ -195,7 +289,8 @@ export class Sect {
       return false;
     }
     const b = BUILDINGS.find((q) => q.id === id)!;
-    if (this.s.broken[id]) {
+    const mend = !!this.s.broken[id];
+    if (mend) {
       delete this.s.broken[id];
       bus.emit('toast', `${b.name} repaired`, 'good');
     } else {
@@ -203,8 +298,9 @@ export class Sect {
       this.s.renown += 10;
       bus.emit('toast', `${b.name} raised to level ${this.s.lv[id]}`, 'good');
     }
-    g.world.setSect(true, this.s.lv);
-    this.raise(id);
+    g.world.setSect(true, this.s.lv, this.s.broken, true);
+    if (!mend) this.raise(id);
+    else g.audio.play('build');
     // A stronger ward adds to the heart; it does not undo the damage of a fight.
     if (id === 'ward') {
       const lost = g.invasion.fighting ? this.heart.max - this.heart.hp : 0;
@@ -309,7 +405,13 @@ export class Sect {
     this.near = this.near ? d < 210 : d < 180;
     const want = this.near ? Math.min(this.s.disciples, g.quality === 0 ? 4 : 8) : 0;
     while (this.people.length < want) this.people.push(new Disciple(g, this.people.length));
+    // The guards first, for they are the ones who fight; then one of every other calling by turns.
+    const list = Array.from({ length: this.guardCount }, () => 'guard');
+    const others = ['gather', 'mine', 'train'].map((j) => Array.from({ length: this.s.jobs[j] ?? 0 }, () => j));
+    for (let k = 0; others.some((q) => q.length > k); k++) for (const q of others) if (q[k]) list.push(q[k]);
     this.people.forEach((p, i) => {
+      p.job = list[i] ?? 'train';
+      if (i >= want) p.leave();
       p.human.group.visible = i < want;
       if (i < want) p.update(dt, g.invasion.fighting && i < this.guardCount);
     });

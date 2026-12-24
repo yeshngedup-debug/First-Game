@@ -1,40 +1,47 @@
-// The phone's page: sticks and buttons only. The game itself runs on the computer.
+// The phone's page: a gamepad made of jade. The game itself runs on the computer.
 import '@fontsource/marcellus/latin-400.css';
+import '@fontsource/kaushan-script/latin-400.css';
 import '@fontsource/alegreya-sans/latin-400.css';
+import '@fontsource/alegreya-sans/latin-500.css';
 import '@fontsource/alegreya-sans/latin-700.css';
-import '../style.css';
+import '../ui/base.css';
 import './pad.css';
-import { Input } from '../core/input';
+import { SKILLS } from '../data/content';
 import { icon } from '../ui/icons';
+import { bagua, brush } from '../ui/ink';
 import type { PadMsg, PadState } from './host';
+import { Touch } from './touch';
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
 const root = $('#pad');
 root.innerHTML = `
   <div class="surface"></div>
-  <div class="tip l">Move</div><div class="tip r">Drag to look</div>
-  <div class="stick"><i></i></div>
+  <div class="tip move">Move</div><div class="tip look">Swipe to look around</div>
+  <div class="stick">${bagua('', 84, 0.7)}<i></i></div>
   <div class="pads"></div>
   <div class="chips"><button class="chip c-alarm off"></button><button class="chip c-call off"></button></div>
   <button class="use off"></button>
-  <button class="round c-menu" aria-label="Menu">${icon('dao')}</button>
-  <div class="track off"><p>Slide to move the pointer. Tap to choose.</p><div class="strip"><span>Scroll</span></div>
-    <button class="big ghost c-back">Back</button><button class="big c-ok">Choose</button></div>
-  <div class="rest off"><button class="breathe">Tap as the ring closes</button><button class="big ghost c-rise">Rise</button></div>
-  <form class="type off"><label>Name<input autocomplete="off" enterkeyhint="done" /></label><button class="big">Done</button></form>
-  <div class="cover"><h1>Ninefold Sky</h1><p></p><form class="code off"><input maxlength="6" autocapitalize="none" autocomplete="off" spellcheck="false" aria-label="Code" /><button class="big">Join</button></form><button class="big c-go off"></button></div>`;
+  <button class="c-menu" aria-label="Open the scroll">${brush('dao')}</button>
+  <div class="menu off">
+    <nav class="tabs"></nav>
+    <div class="list"></div>
+    <div class="track"><p>Slide to move the pointer.<br />Tap to choose.</p><div class="strip"><span>Scroll</span></div></div>
+    <div class="feet"><button class="big c-back">Back</button><button class="big red c-ok">Choose</button></div>
+  </div>
+  <div class="rest off"><button class="breathe">${bagua('', 88, 0.55)}<span>Tap as the ring closes</span></button><button class="big c-rise">Rise</button></div>
+  <form class="type off"><label>Name<input autocomplete="off" enterkeyhint="done" /></label><button class="big red">Done</button></form>
+  <div class="cover">${brush('dao', 'way')}<div><h1 class="lettered">Ninefold Sky</h1><p></p><form class="code off"><input maxlength="6" autocapitalize="none" autocomplete="off" spellcheck="false" aria-label="Code" /><button class="big red">Join</button></form><button class="big red c-go off"></button><button class="hand off"></button></div></div>`;
 
-/** Tells this phone apart from any other, so only it can take its place back. */
-const id = (() => {
-  const make = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => n.toString(16).padStart(2, '0')).join('');
+const store = (k: string, v?: string) => {
   try {
-    const v = localStorage.getItem('ninefold-pad') ?? make();
-    localStorage.setItem('ninefold-pad', v);
-    return v;
+    if (v !== undefined) localStorage.setItem(k, v);
+    return localStorage.getItem(k);
   } catch {
-    return make();
+    return v ?? null;
   }
-})();
+};
+/** Tells this phone apart from any other, so only it can take its place back. */
+const id = store('ninefold-pad') ?? store('ninefold-pad', Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => n.toString(16).padStart(2, '0')).join(''))!;
 let code = location.hash.slice(1).toLowerCase();
 let ws: WebSocket | null = null;
 let ready = false;
@@ -48,10 +55,11 @@ const buzz = (ms: number) => navigator.vibrate?.(ms);
 
 // Cover: joining, waiting and problems ---------------------------------------------
 const go = $('.c-go');
+const hand = $('.hand');
 function draw() {
   let say = '';
   let act = '';
-  if (!code) say = 'Type the six letters shown at the end of the address on the computer.';
+  if (!code) say = 'The game is played on a computer, and this phone becomes its controller. On the computer, choose “Use a phone as the controller” and scan the code, or type its last six letters here.';
   else if (refused === 'busy') [say, act] = ['Another phone is already the controller. Only one can play at a time.', 'Try again'];
   else if (refused === 'moved') [say, act] = ['The controller moved to another tab on this phone.', 'Use this one'];
   else if (refused === 'bye') [say, act] = ['The computer stopped using this phone.', 'Join again'];
@@ -64,21 +72,36 @@ function draw() {
   $('.code').classList.toggle('off', !!code);
   go.classList.toggle('off', !act);
   go.textContent = act;
+  hand.classList.toggle('off', act !== 'Start');
 }
+let left = store('ninefold-hand') === 'left';
+function side() {
+  hand.textContent = left ? 'Left-handed: the stick is on the right' : 'Right-handed: the stick is on the left';
+  touch.mirror = left;
+  root.classList.toggle('mirror', left);
+  layout();
+}
+hand.onclick = () => {
+  left = !left;
+  store('ninefold-hand', left ? 'left' : 'right');
+  side();
+};
 go.onclick = () => {
   if (refused) {
     refused = '';
     join();
   } else {
     ready = true;
-    // Phones that allow it: full screen, held sideways.
+    // Phones that allow it: full screen, held sideways, and awake.
     void document.documentElement
       .requestFullscreen?.()
       .then(() => (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.('landscape'))
       .catch(() => {});
+    awake();
   }
   draw();
 };
+const awake = () => void (navigator as { wakeLock?: { request(k: 'screen'): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {});
 function use(c: string) {
   code = c.trim().toLowerCase();
   refused = '';
@@ -139,85 +162,166 @@ function hear(m: Heard) {
     $('.type').classList.remove('off');
     i.focus();
     i.select();
-  } else show(m.s);
+  } else if (m.t === 'state') show(m.s);
   draw();
 }
 document.addEventListener('visibilitychange', () => {
-  input.reset();
+  touch.reset();
   send({ t: 'seen', on: !document.hidden });
-  if (!document.hidden && !refused) join();
+  if (document.hidden) return;
+  if (ready) awake();
+  if (!refused) join();
 });
 
 // Sticks ------------------------------------------------------------------------------
-const input = new Input($('.surface'));
+const touch = new Touch($('.surface'));
 const stick = $('.stick');
-input.onStick = (on, x, y, dx, dy) => {
+touch.onStick = (on, x, y, dx, dy) => {
   stick.classList.toggle('on', on);
-  stick.style.cssText = on ? `left:${x}px;top:${y}px;bottom:auto` : '';
-  (stick.firstElementChild as HTMLElement).style.transform = on ? `translate(${dx}px,${dy}px)` : '';
-  if (on) $('.tip.l').classList.add('off');
+  stick.style.cssText = on ? `left:${x}px;top:${y}px;right:auto;bottom:auto` : '';
+  stick.querySelector<HTMLElement>('i')!.style.transform = on ? `translate(${dx}px,${dy}px)` : '';
+  if (on) $('.tip.move').classList.add('off');
 };
-let then = performance.now();
 let moving = false;
 const r4 = (n: number) => Math.round(n * 1e4) / 1e4;
-function tick(now: number) {
+function tick() {
   requestAnimationFrame(tick);
-  input.update((now - then) / 1000);
-  then = now;
-  const { mx, my, lookX, lookY } = input;
+  const { mx, my, lookX, lookY } = touch;
   if (mode === 'play' && ready) {
     const any = !!(mx || my || lookX || lookY);
     // One last message at rest, so the hero stops at once.
     if (any || moving) send({ t: 'm', x: r4(mx), y: r4(my), lx: r4(lookX), ly: r4(lookY) });
     moving = any;
-    if (lookX) $('.tip.r').classList.add('off');
+    if (lookX) $('.tip.look').classList.add('off');
   } else moving = false;
-  input.endFrame();
+  touch.endFrame();
 }
 requestAnimationFrame(tick);
 
 // Buttons -----------------------------------------------------------------------------
 type Pad = Extract<PadMsg, { t: 'b' }>['b'];
-const PADS: [Pad, string, string][] = [
-  ['attack', 'sword', 'Attack'], ['dodge', 'dodge', 'Dodge'], ['s0', 'crescent', 'Sword art 1'], ['s1', 'rain', 'Sword art 2'], ['jump', 'jump', 'Jump'],
-  ['heal', 'pill', 'Take a Mending Pill'], ['sit', 'sit', 'Meditate'], ['s2', 'array', 'Sword art 3'], ['s3', 'palm', 'Sword art 4'], ['fly', 'fly', 'Ride sword'],
+/** Name, picture, caption, then where on the fan round the sword button: angle in degrees, distance and size in hundredths of the short side. */
+const PADS: [Pad, string, string, number, number, number][] = [
+  ['attack', 'sword', 'Strike', 0, 0, 27], ['dodge', 'dodge', 'Dodge', 182, 25, 17], ['s0', 'crescent', '', 137, 26, 17], ['jump', 'jump', 'Jump', 92, 25, 17],
+  ['heal', 'pill', 'Heal', 177, 43, 14.5], ['s1', 'rain', '', 152, 44, 15.5], ['s2', 'array', '', 128, 45, 15.5], ['s3', 'palm', '', 105, 44, 15.5], ['fly', 'fly', 'Ride', 82, 43, 15.5],
 ];
+/** Ten arts do not fit under one thumb: four buttons show them page by page. */
+const SLOTS = ['s0', 's1', 's2', 's3'];
+const SHORT: Record<string, string> = { crescent: 'Crescent', rain: 'Rain', lotus: 'Lotus', array: 'Array', palm: 'Palm', thunder: 'Thunder', sever: 'Sever', dharma: 'Dharma', domain: 'Domain', heaven: 'Heaven' };
+let page = 0;
+const artOf = (b: string) => (SLOTS.includes(b) ? page * 4 + SLOTS.indexOf(b) : -1);
 const pads = new Map<string, HTMLElement>();
 const lifts: (() => void)[] = [];
-for (const [b, ic, label] of PADS) {
+const known: Record<string, number> = JSON.parse(store('ninefold-known') ?? '{}');
+function make(b: Pad, ic: string, label: string) {
   const e = document.createElement('button');
   e.className = `pad p-${b}`;
-  e.innerHTML = `${icon(ic)}<i class="cd"></i><em></em>`;
+  e.innerHTML = `<span class="disc">${icon(ic)}</span><i class="cd"></i><em></em><small>${label}</small>`;
   e.setAttribute('aria-label', label);
+  e.dataset.word = e.dataset.own = label;
+  e.classList.toggle('known', (known[b] ?? 0) > 5);
   let last: { x: number; y: number } | null = null;
+  // What was pressed is what is let go of, whatever page is showing by then.
+  let sent: Pad = b;
   e.addEventListener('pointerdown', (ev) => {
     ev.preventDefault();
     e.setPointerCapture(ev.pointerId);
     e.classList.add('down');
     last = { x: ev.clientX, y: ev.clientY };
-    send({ t: 'b', b, d: 1 });
+    const art = artOf(b);
+    sent = art < 0 ? b : (`s${art}` as Pad);
+    send({ t: 'b', b: sent, d: 1 });
     buzz(8);
+    // Captions go once a button is familiar.
+    known[b] = (known[b] ?? 0) + 1;
+    if (known[b] === 6) {
+      e.classList.add('known');
+      store('ninefold-known', JSON.stringify(known));
+    }
   });
-  // Sliding off the sword or jump button turns the view, as it does in the game.
+  // Sliding off the sword or jump button turns the view, so the thumb never has to leave it.
   e.addEventListener('pointermove', (ev) => {
     if (!last || (b !== 'attack' && b !== 'jump')) return;
-    const k = 5.2 / Math.max(520, Math.min(innerWidth, 1200));
-    input.lookX += (ev.clientX - last.x) * k;
-    input.lookY += (ev.clientY - last.y) * k;
+    touch.slide(ev.clientX - last.x, ev.clientY - last.y);
     last = { x: ev.clientX, y: ev.clientY };
   });
   const lift = () => {
     if (!last) return;
     last = null;
     e.classList.remove('down');
-    send({ t: 'b', b, d: 0 });
+    send({ t: 'b', b: sent, d: 0 });
   };
   e.addEventListener('pointerup', lift);
   e.addEventListener('pointercancel', lift);
   lifts.push(lift);
   pads.set(b, e);
-  $('.pads').append(e);
+  return e;
 }
+for (const [b, ic, label] of PADS) $('.pads').append(make(b, ic, label));
+$('.pads').append(make('sit', 'sit', 'Meditate'));
+const turn = document.createElement('button');
+turn.className = 'pad p-turn off';
+turn.setAttribute('aria-label', 'More arts');
+turn.innerHTML = '<span class="disc"><i></i><i></i><i></i></span>';
+turn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  buzz(8);
+  page = (page + 1) % pages;
+  leaf();
+});
+$('.pads').append(turn);
+let pages = 1;
+let state: PadState['b'] = {};
+/** Dresses the four buttons for the page that is open. */
+function leaf() {
+  if (page >= pages) page = 0;
+  turn.classList.toggle('off', pages < 2);
+  [...turn.querySelectorAll('i')].forEach((q, i) => {
+    q.classList.toggle('on', i === page);
+    q.classList.toggle('off', i >= pages);
+  });
+  for (const b of SLOTS) {
+    const e = pads.get(b)!;
+    const k = SKILLS[artOf(b)];
+    e.classList.toggle('off', !k);
+    if (!k || e.dataset.art === k.id) continue;
+    e.dataset.art = k.id;
+    e.querySelector('.disc')!.innerHTML = icon(k.icon);
+    e.querySelector('small')!.textContent = SHORT[k.id];
+    e.setAttribute('aria-label', k.name);
+    e.classList.remove('known');
+  }
+  dress();
+}
+function dress() {
+  for (const [b, e] of pads) {
+    const art = artOf(b);
+    const s = state[art < 0 ? b : `s${art}`];
+    if (!s || (art >= 0 && !SKILLS[art])) continue;
+    const [cls, cd, n, word] = s;
+    for (const c of ['off', 'dry', 'lit', 'climb', 'shut']) e.classList.toggle(c, cls.split(' ').includes(c));
+    e.style.setProperty('--k', String(cd));
+    e.querySelector('em')!.textContent = n;
+    if (word && e.dataset.word !== word) {
+      e.dataset.word = word;
+      e.querySelector('small')!.textContent = word;
+      e.setAttribute('aria-label', word);
+      // A button that does another thing now says so, however well it is known.
+      e.classList.toggle('known', word === e.dataset.own && (known[b] ?? 0) > 5);
+    }
+  }
+}
+/** The fan opens towards the middle of the phone, from whichever side the sword hand is. */
+function layout() {
+  for (const [b, , , deg, far, size] of PADS) {
+    const a = (deg * Math.PI) / 180;
+    const x = 18.5 - Math.cos(a) * far - size / 2;
+    const y = 18.5 + Math.sin(a) * far - size / 2;
+    pads.get(b)!.style.cssText = `width:${size}vmin;height:${size}vmin;bottom:calc(var(--sb) + ${y.toFixed(2)}vmin);${left ? 'left:calc(var(--sl)' : 'right:calc(var(--sr)'} + ${x.toFixed(2)}vmin)`;
+  }
+}
+side();
+
 const press = (s: string, a: Extract<PadMsg, { t: 'do' }>['a']) =>
   $(s).addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -233,14 +337,13 @@ press('.c-rise', 'rise');
 press('.c-ok', 'click');
 press('.c-back', 'back');
 
-// Menus: a trackpad for the pointer on the computer -------------------------------------
+// Menus: the choices themselves, or a trackpad for the pointer on the computer -------------------------
 const track = $('.track');
 let held: { id: number; x: number; y: number; far: number; t: number; strip: boolean } | null = null;
 track.addEventListener('pointerdown', (e) => {
-  const on = e.target as HTMLElement;
-  if (on.closest('button') || held) return;
+  if (held) return;
   track.setPointerCapture(e.pointerId);
-  held = { id: e.pointerId, x: e.clientX, y: e.clientY, far: 0, t: e.timeStamp, strip: !!on.closest('.strip') };
+  held = { id: e.pointerId, x: e.clientX, y: e.clientY, far: 0, t: e.timeStamp, strip: !!(e.target as HTMLElement).closest('.strip') };
 });
 track.addEventListener('pointermove', (e) => {
   if (held?.id !== e.pointerId) return;
@@ -277,19 +380,38 @@ $<HTMLFormElement>('.type').onsubmit = (e) => {
 function set(m: PadState['m']) {
   if (m === mode) return;
   mode = m;
-  input.reset();
+  touch.reset();
   lifts.forEach((f) => f());
   held = null;
   root.dataset.mode = m;
-  track.classList.toggle('off', m !== 'menu');
+  $('.menu').classList.toggle('off', m !== 'menu');
   $('.rest').classList.toggle('off', m !== 'sit');
   if (m !== 'menu') $('.type').classList.add('off');
 }
+/** A tap, worked out from the touch itself: after a quick swipe phones swallow the next click. */
+function onTap(e: HTMLButtonElement, f: () => void) {
+  let at: PointerEvent | null = null;
+  e.addEventListener('pointerdown', (ev) => (at = ev));
+  e.addEventListener('pointercancel', () => (at = null));
+  e.addEventListener('pointerup', (ev) => {
+    const near = at?.pointerId === ev.pointerId && Math.hypot(ev.clientX - at.clientX, ev.clientY - at.clientY) < 14;
+    at = null;
+    if (!near || e.disabled) return;
+    buzz(8);
+    f();
+  });
+  // Enter on a keyboard, and screen readers.
+  e.addEventListener('click', (ev) => ev.detail === 0 && f());
+}
 const seen = new Map<HTMLElement, string>();
-function chip(e: HTMLElement, v: [string, string] | null) {
+const fresh = (e: HTMLElement, v: unknown) => {
   const key = JSON.stringify(v);
-  if (seen.get(e) === key) return;
+  if (seen.get(e) === key) return false;
   seen.set(e, key);
+  return true;
+};
+function chip(e: HTMLElement, v: [string, string] | null) {
+  if (!fresh(e, v)) return;
   e.classList.toggle('off', !v);
   if (!v) return;
   e.innerHTML = `${icon(v[0])}<span></span>`;
@@ -297,16 +419,46 @@ function chip(e: HTMLElement, v: [string, string] | null) {
 }
 function show(s: PadState) {
   set(s.m);
-  for (const [b, [cls, cd, n]] of Object.entries(s.b)) {
-    const e = pads.get(b);
-    if (!e) continue;
-    for (const c of ['off', 'dry', 'lit', 'climb']) e.classList.toggle(c, cls.split(' ').includes(c));
-    e.querySelector<HTMLElement>('.cd')!.style.setProperty('--k', String(cd));
-    e.querySelector('em')!.textContent = n;
-  }
+  state = s.b;
+  // As many pages as there are arts open, and the one to come.
+  const open = SKILLS.filter((_, i) => s.b[`s${i}`] && !s.b[`s${i}`][0].includes('shut')).length;
+  const want = Math.max(1, Math.ceil(open / 4));
+  if (want !== pages) pages = want;
+  leaf();
   chip($('#pad > .use'), s.use);
   chip($('.c-call'), s.call);
   chip($('.c-alarm'), s.alarm ? ['skull', s.alarm] : null);
+  const list = $('.list');
+  if (fresh(list, s.list)) {
+    list.replaceChildren(
+      ...(s.list ?? []).map(([v, hint, cls], i) => {
+        const e = document.createElement('button');
+        e.className = `choice ${cls}`;
+        e.innerHTML = `<span></span>${hint ? '<em></em>' : ''}`;
+        e.querySelector('span')!.textContent = v;
+        if (hint) e.querySelector('em')!.textContent = hint;
+        e.disabled = cls.includes('shut');
+        onTap(e, () => send({ t: 'pick', i, v }));
+        return e;
+      }),
+    );
+    list.scrollTop = 0;
+  }
+  list.classList.toggle('off', !s.list);
+  track.classList.toggle('off', !!s.list);
+  $('.c-ok').classList.toggle('off', !!s.list);
+  const tabs = $('.tabs');
+  if (fresh(tabs, s.tabs))
+    tabs.replaceChildren(
+      ...(s.tabs ?? []).map(([v, on], i) => {
+        const e = document.createElement('button');
+        e.className = on ? 'sel' : '';
+        e.textContent = v;
+        onTap(e, () => send({ t: 'tab', i }));
+        return e;
+      }),
+    );
+  tabs.classList.toggle('off', !s.tabs);
 }
 
 for (const t of ['contextmenu', 'gesturestart']) document.addEventListener(t, (e) => e.preventDefault());

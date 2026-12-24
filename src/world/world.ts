@@ -1,17 +1,43 @@
 import * as THREE from 'three';
-import { clamp, hash2, Rng, TAU } from '../core/math';
-import { gate, giantSword, hall, house, HOUSES, isleEdge, isleGeo, isleTop, lampPost, lantern, RUIN_PAL, SECT_PAL, shrine, Site, stall, TEAL, VILLAGE_PAL, WARM, well, type Lamp, type HouseKind, type Platform, type Solid } from './architecture';
-import { Flora, TREES, type TreeKind, type TreeModels } from './flora';
+import { clamp, hash2, lerp, Rng, smooth, TAU } from '../core/math';
+import { footing, gate, giantSword, GLOW, hall, house, HOUSES, lampPost, ROOM, RUIN_PAL, SECT_PAL, shrine, Site, TEAL, VILLAGE_PAL, WARM, type Lamp, type HouseKind, type Platform, type Solid } from './architecture';
+import { Flora, type TreeKind } from './flora';
+import { loadShapes, loadSheet } from './sheets';
+import { backdrop } from './backdrop';
+import { hire } from './crew';
+import { makeFalls, spray, type Fall } from './falls';
 import { Heightfield } from './heightfield';
-import { GATE, HEART, ISLES, LAKE, PLOTS, RIFT, SECT, SHRINES, VILLAGE, ZONES } from './layout';
-import { blob, boulder, crystal, Builder, leafMat, propMat, qiMat, U, uploadWorld } from './materials';
-import { useWolf } from '../entities/beasts';
-import { SWORDS } from '../entities/humanoid';
+import { isleTurn, isleUnder, overIsle, PALACE, rimAt, rockAt, tarnAt, turfAt, turfGeo } from './isles';
+import { Deep } from './deep';
+import { makeLava } from './lava';
+import { GATE, HEART, ISLES, LAKE, PLOTS, reaches, RIFT, SECT, SHRINES, TOWN, VILLAGE, WATERS, ZONES, type Water } from './layout';
+import { readRanges } from './ranges';
+import { ROADS } from './roads';
+import { boulder, cragMat, crystal, Builder, hdr, LAMPS, propMat, qiMat, U, uploadWorld } from './materials';
+import { bringBody, useWolf } from '../entities/beasts';
+import { FIGURES, TOWNSFOLK, type FigureId } from '../entities/figure';
+import { ARMS, SWORDS } from '../entities/humanoid';
 import { PROWL_BONES } from '../entities/prowl';
-import { loadCreature, loadModel, type Model } from './models';
-import { banner, barrel, basket, bench, clothRack, crate, crystals, ding, dummy, handcart, herb, jar, lion, obelisk, potPlant, sacks, stoneLantern, weaponRack, woodpile } from './props';
-import { Sky } from './sky';
-import { makeCloudSea, makeLake, Terrain } from './terrain';
+import { PERSON_BONES } from '../entities/skeleton';
+import { MODELS, loadCreature, loadKit, loadModel, type Kit, type Model } from './models';
+import { Life } from './life';
+import { Cells, LAIR_CLEAR, Places, settle, VALLEY_HOMES, within } from './places';
+import { barrel, basket, bench, clothRack, crate, handcart, jar, lion, potPlant, sacks, woodpile } from './props';
+import { Puffs } from './puffs';
+import { AIR, Sky } from './sky';
+import { palaceFalls, palaceTrees, palaceVents, Skyland } from './skyland';
+import { Sectland, sectTrees, sectView } from './sectland';
+import { Settlement, townTrees } from './settlement';
+import { makeCloudSea, makeWaters, Terrain } from './terrain';
+import { OLD_HOMES } from './towns';
+import { placeWayside, planWayside, type Plan } from './wayside';
+import { FEATURE_CLEAR, Features } from './features';
+import { Cloister, CLOISTER_CLEAR } from './cloister';
+import { Wilds } from './wilds';
+import { Seacourt } from './seacourt';
+import { makeWinds } from './winds';
+import rockUrl from '../assets/rock.webp?url';
+import rangesUrl from '../assets/ranges.bin?url';
 
 /** Close-up detail of one site, shaped the first time it is needed or when the game is idle. */
 interface Fine {
@@ -19,15 +45,31 @@ interface Fine {
   main: THREE.Mesh;
   mesh: THREE.Mesh | null;
 }
-interface Landmark {
+export interface Landmark {
   mesh: THREE.Mesh;
   far: number;
   /** The full shape, and the lighter one that replaces it at a distance. */
   shapes?: [THREE.BufferGeometry, THREE.BufferGeometry];
+  /** How near the full shape is wanted, for things so big that the usual distance is not enough. */
+  fine?: number;
+  /** Its middle and reach in the world, measured when first needed. */
+  ball?: THREE.Sphere;
+}
+
+/** How something is stood: hidden beyond `far` metres, drawn finely within `fine`, and held by `into` if not by the world itself. */
+interface Stand {
+  far?: number;
+  fine?: number;
+  scale?: number;
+  tilt?: number;
+  notes?: boolean;
+  mat?: THREE.Material;
+  afloat?: boolean;
+  into?: THREE.Object3D;
 }
 
 /** Sculpted models are optional: without `src/assets/waystone.glb` the waystones are built in code. */
-const MODELS = import.meta.glob<string>('../assets/*.glb', { query: '?url', import: 'default', eager: true });
+// The first, simpler trees stay in the folder but are no longer sent to anyone: `grove.glb` took their place.
 /** How the waystone model stands: its height in metres, the turn that sets its pillars left and right, and how deep its foot sits. */
 const WAYSTONE_H = 4.707;
 const WAYSTONE_TURN = 0;
@@ -37,6 +79,13 @@ const TEASET_H = 2.164;
 const SWORD = { ride: [2.968, -0.348], hand: [2.964 / 2.35, -0.344 / 2.35] } as const;
 const SECTGATE_H = 9.526;
 const SECTGATE_SINK = -0.365;
+
+const tint = new THREE.Color();
+const tint2 = new THREE.Color();
+/** The springs of the palace isle, as a water like the others. */
+const SPRING: Water = { id: 'spring of heaven', x: PALACE.x, z: PALACE.z, r: 20, level: 0, c: ['#9fe6de', '#2f86a6'] };
+/** The bridge heads on the isles round the palace, which are kept free of trees. */
+const PALACE_WAYS: [number, number][] = [[PALACE.x, PALACE.z + 244], [PALACE.x, PALACE.z + 258], [PALACE.x - 222, PALACE.z - 37], [PALACE.x - 236, PALACE.z - 37], [PALACE.x + 222, PALACE.z - 37], [PALACE.x + 236, PALACE.z - 37]];
 
 export class World {
   group = new THREE.Group();
@@ -50,15 +99,59 @@ export class World {
   onWater = false;
   private solids: Solid[] = [];
   private plats: Platform[] = [];
+  private wallsAt = new Cells<Solid>(3);
+  private floorsAt = new Cells<Platform>(0.5);
+  /** The places beyond the old heartland. */
+  places = new Places(this);
+  /** What travels the world by itself. */
+  life = new Life(this);
+  /** The boat that is always out on the canal, and how far through a push of the pole it is. */
+  punt: { root: THREE.Object3D; readonly phase: number } | null = null;
+  /** Resolves once the far places, fetched while the title shows, are all standing. */
+  ready: Promise<void> = Promise.resolve();
+  /** For the playtest, which walks them all. */
+  readonly roads = ROADS;
+  /** What stands beside them. */
+  wayside!: Plan;
+  /** For panes and lanterns of sculpted models. */
+  readonly propMat = propMat;
   private marks: Landmark[] = [];
-  private sectMeshes = new Map<string, { lv: number; mesh: THREE.Mesh; fine: Fine; solids: Solid[]; plats: Platform[]; lamps: Lamp[]; pal: boolean }>();
+  /** What stands on the player's own terrace. */
+  sectland!: Sectland;
   private orbs: { id: string; mesh: THREE.Mesh; y: number }[] = [];
   private lamps: Lamp[] = [];
   private riftFx: THREE.Mesh[] = [];
-  private meadow!: THREE.InstancedMesh;
+  /** All that steams, smokes and drifts. */
+  readonly puffs = new Puffs();
+  /** What lives and drifts under water. */
+  deep!: Deep;
+  /** Level of the water over the spot last asked about by somebody who wades, or null. */
+  water: number | null = null;
+  /** The spot last asked about is molten. */
+  onLava = false;
+  /** Metres of water over the eye. */
+  sunk = 0;
+  private rip = 0;
+  /** The open waters, not those under ice. */
+  private sheets: THREE.Material[] = [];
+  skyland!: Skyland;
+  /** Geysers and hot springs. */
+  features!: Features;
+  /** The palace at the bottom of the sea. */
+  seacourt = new Seacourt(this);
+  cloister!: Cloister;
+  /** Giant trees and toadstools in the south-west, the frozen wave in the north-west. */
+  wilds!: Wilds;
 
   async load(progress: (p: number, label: string) => void) {
     // Fetched while the land is being raised, so it costs no extra wait.
+    const rock = new THREE.TextureLoader().loadAsync(rockUrl).then((t) => {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = 4;
+      // Read as plain numbers: it scales the land's own colour.
+      t.colorSpace = THREE.NoColorSpace;
+      U.uRock.value = t;
+    }).catch((e) => console.warn('Cliffs stay plain:', e));
     const waystone = loadModel(MODELS['../assets/waystone.glb'], WAYSTONE_H, WAYSTONE_TURN);
     const teaset = loadModel(MODELS['../assets/teaset.glb'], TEASET_H);
     const sectgate = loadModel(MODELS['../assets/sectgate.glb'], SECTGATE_H);
@@ -72,30 +165,165 @@ export class World {
       }
       SWORDS[k] = m;
     });
+    const arms = loadKit(MODELS['../assets/arms.glb']).then((k) => (ARMS.kit = k));
     const wolf = loadCreature(MODELS['../assets/wolf.glb'], PROWL_BONES).then(useWolf);
+    // One sculpted beast, so that its shaders can be made ready. The others come when somebody goes near them.
+    const boar = bringBody('boar');
+    const people = (Object.keys(FIGURES) as FigureId[]).filter((k) => !TOWNSFOLK.includes(k)).map((k) => this.dress(k));
     const homes = Promise.all((Object.keys(HOUSES) as HouseKind[]).map(async (k) => [k, await loadModel(MODELS[`../assets/${k}.glb`])] as const));
-    const trees = Promise.all((Object.keys(TREES) as TreeKind[]).map(async (k) => [k, await loadModel(MODELS[`../assets/${k}.glb`])] as const));
-    await this.hf.generate((p) => progress(p * 0.78, 'Raising the mountains'));
+    const woods = Promise.all([loadShapes(MODELS['../assets/grove.glb']), loadShapes(MODELS['../assets/wild.glb']), loadSheet('trees'), loadSheet('herbs'), loadSheet('wild')]);
+    const kit = (k: string, grit = false) => loadKit(MODELS[`../assets/${k}.glb`], grit);
+    const near = Promise.all([kit('crags'), kit('harbour'), kit('pavilion'), kit('skyisle'), kit('sect')]);
+    const crew = hire();
+    const res = await fetch(rangesUrl);
+    if (!res.ok) throw new Error(`The mountains could not be fetched: ${res.status}`);
+    await this.hf.generate((p) => progress(p * 0.78, 'Raising the mountains'), await readRanges(await res.arrayBuffer()), crew);
+    crew?.dismiss();
+    // Pieces of the finished ranges stand again far out in the clouds: cut while the land's colours are still at hand.
+    const far = backdrop(this.hf);
     uploadWorld(this.hf);
+    this.wayside = planWayside(this.hf);
     await wolf;
     progress(0.8, 'Gathering the clouds');
     await new Promise((r) => setTimeout(r, 0));
     this.sky = new Sky();
     this.terrain = new Terrain(this.hf);
+    this.cloister = new Cloister(this);
+    this.wilds = new Wilds(this);
     progress(0.86, 'Planting ten thousand trees');
     await new Promise((r) => setTimeout(r, 0));
-    this.flora = new Flora(this.hf, Object.fromEntries(await trees) as TreeModels);
-    this.group.add(this.sky.group, this.terrain.group, this.flora.group, makeCloudSea(), makeLake());
+    const [crags, harbour, pavilion, rockbed, sect] = await near;
+    const [grown, wild] = await woods;
+    this.flora = new Flora(this.hf, grown, wild, [...this.isleTrees(), ...palaceTrees(), ...sectTrees((x, z) => this.hf.at(x, z)), ...townTrees((x, z) => this.hf.at(x, z)), ...this.wayside.shade], [...this.wayside.clear, ...sectView, ...FEATURE_CLEAR, ...CLOISTER_CLEAR, ...LAIR_CLEAR, ...this.wilds.clear]);
+    // What the title looks out over; the rest follows while it shows.
+    this.flora.grow(SECT.x, SECT.z, 450, 1500);
+    const waters = makeWaters();
+    this.sheets = waters.children.map((m) => (m as THREE.Mesh).material as THREE.Material).filter((m) => m instanceof THREE.ShaderMaterial);
+    this.group.add(this.sky.group, this.terrain.group, this.flora.group, makeCloudSea(), waters, far);
     progress(0.93, 'Hanging the lanterns');
     await new Promise((r) => setTimeout(r, 0));
-    this.village(Object.fromEntries(await homes));
-    this.sectGrounds(await sectgate);
-    this.landmarks();
-    this.isles();
+    const houses = Object.fromEntries(await homes) as Record<string, Model | null>;
+    this.village(houses, harbour);
+    this.sectGrounds(await sectgate, sect);
+    this.landmarks(houses, harbour, pavilion);
+    this.isles(crags, rockbed, pavilion);
+    this.skyland = new Skyland(this);
+    this.nature();
     this.shrines(await waystone);
-    this.teaCorners(await teaset);
-    this.farPeaks();
-    await Promise.all(blades);
+    this.teaCorners(await teaset, pavilion ? 0.63 : 0.87);
+    if (harbour) this.places.town(harbour, houses);
+    if (crags) this.places.hiddenGate(crags);
+    if (crags) this.places.heaven(crags);
+    await Promise.all([rock, arms, ...blades, ...people, boar]);
+    this.ready = this.beyond(kit, harbour, pavilion);
+  }
+
+  private async dress(k: FigureId) {
+    FIGURES[k] = await loadCreature(MODELS[k === 'demon' ? '../assets/demon.glb' : `../assets/hero-${k}.glb`], PERSON_BONES);
+  }
+
+  /** The far places are fetched once the title is up, so a slow line does not keep anyone from the gate. */
+  private async beyond(kit: (k: string, grit?: boolean) => Promise<Kit | null>, harbour: Kit | null, pavilion: Kit | null) {
+    const p = this.places;
+    const rest = () => new Promise((r) => setTimeout(r, 30));
+    const soon = <T>(q: Promise<T>, f: (v: T) => void) => q.then(async (v) => {
+      // One at a time, with a breath between, so the title keeps moving.
+      await rest();
+      f(v);
+    });
+    const soul = kit('soulbridge');
+    const towns = new Settlement(this);
+    const wares = Promise.all([loadShapes(MODELS['../assets/wares.glb']), loadSheet('wares')]);
+    await Promise.all([
+      // First the village, where a new life begins.
+      soon(kit('street'), (k) => k && towns.streets(k)),
+      ...TOWNSFOLK.map((k) => this.dress(k)),
+      soon(kit('canal'), (k) => k && towns.waterside(k)),
+      soon(wares, ([shapes]) => shapes && towns.goods(shapes)),
+      soon(Promise.all([soul, kit('wayside')]), ([k, way]) => {
+        placeWayside(this, this.wayside, way, { street: harbour, soul: k });
+        if (k) p.springs(k, pavilion);
+      }),
+      soon(Promise.all([kit('skyhalls'), kit('skycourt')]), ([halls, court]) => {
+        if (halls && court) this.skyland.raise(halls, court);
+        if (court) this.sectland.furnish(court);
+        if (court) p.lairs(court);
+      }),
+      soon(Promise.all([kit('springs'), kit('crags')]), ([k, rocks]) => k && this.features.raise(k, rocks)),
+      soon(Promise.all([kit('seacourt'), kit('reef'), kit('crags')]), ([k, reef, rocks]) => k && this.seacourt.raise(k, reef, rocks)),
+      soon(kit('cloister'), (k) => k && this.cloister.raise(k, pavilion)),
+      soon(Promise.all([kit('wilds'), loadShapes(MODELS['../assets/giants.glb'])]), ([k, giants]) => k && this.wilds.raise(k, giants)),
+      soon(kit('skyship'), (k) => k && p.fleet(k)),
+      soon(kit('pools'), (k) => k && p.pools(k)),
+      soon(loadModel(MODELS['../assets/suntree.glb']), (m) => m && p.sunTree(m)),
+      soon(kit('bones'), (k) => k && p.dragonfall(k, pavilion)),
+      soon(kit('drum'), (k) => k && p.marsh(k)),
+      soon(kit('palace'), (k) => k && p.penglai(k)),
+      soon(kit('blades', true), (k) => {
+        if (k) p.titan(k);
+        if (k) p.tomb(k);
+        else this.one(-606, -339, (s) => giantSword(s, 96), 1600);
+      }),
+      soon(kit('pagoda'), (k) => {
+        if (k) this.stand(k, 'pagoda', 70, this.hf.at(70, -460) - 0.4, -460, 0.35, { far: 1500 });
+        else this.one(70, -460, (s) => s.at(0, 0, 0, 0.3, () => hall(s, { w: 10, d: 10, pal: RUIN_PAL, floors: 5, plinth: 1.2 })), 1300);
+      }),
+      soon(kit('demongate'), (k) => (k ? this.stand(k, 'demongate', RIFT.x, this.hf.at(RIFT.x, RIFT.z), RIFT.z, 0, { far: 1300 }) : this.brokenArch())),
+    ]);
+  }
+
+  /** Stands a sculpted landmark for good, with all it brings: walls, floors, lights and lit windows. */
+  stand(kit: Kit, name: string, x: number, y: number, z: number, turn = 0, o: Stand = {}) {
+    const q = this.raise(kit, name, x, y, z, turn, o);
+    if (!q) return null;
+    this.watch(q.marks);
+    this.heed(q);
+    return q.marks[0].mesh;
+  }
+  /** The same, but whoever asks has to take note of what it brings, and can take it down again. */
+  raise(kit: Kit, name: string, x: number, y: number, z: number, turn = 0, o: Stand = {}) {
+    const p = kit.pieces.get(name);
+    if (!p) return null;
+    const k = o.scale ?? 1;
+    const make = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.name = name;
+      m.position.set(x, y, z);
+      m.rotation.set(0, turn, o.tilt ?? 0, 'YXZ');
+      m.scale.setScalar(k);
+      m.updateMatrixWorld();
+      m.matrixAutoUpdate = false;
+      (o.into ?? this.group).add(m);
+      return m;
+    };
+    const body = make(p.geo, o.mat ?? kit.mat);
+    body.castShadow = body.receiveShadow = true;
+    const marks: Landmark[] = [{ mesh: body, far: o.far ?? 520, shapes: p.far && [p.geo, p.far], fine: o.fine }];
+    if (p.lit) marks.push({ mesh: make(p.lit, propMat), far: o.far ?? 520 });
+    const q = settle(o.notes === false ? {} : p.notes, x, y, z, turn, k);
+    // Piers, ships and bridges do not rest on the ground below them.
+    if (o.afloat) for (const s of q.solids) s.free = true;
+    return { marks, ...q };
+  }
+  /** Hides things that are too far off to be seen, and draws the rest as finely as their distance asks for. */
+  watch(marks: Landmark[]) {
+    this.marks.push(...marks);
+  }
+  forget(marks: Landmark[]) {
+    const gone = new Set(marks);
+    this.marks = this.marks.filter((m) => !gone.has(m));
+  }
+  /** Takes note of walls, floors and lights. */
+  heed(q: { solids: Solid[]; plats: Platform[]; lamps: Lamp[] }) {
+    for (const s of q.solids) this.wallsAt.add(s);
+    for (const s of q.plats) this.floorsAt.add(s);
+    this.solids.push(...q.solids);
+    this.plats.push(...q.plats);
+    this.lamps.push(...q.lamps);
+  }
+  /** Hides a thing beyond `far` metres. */
+  mark(mesh: THREE.Mesh, far: number) {
+    this.marks.push({ mesh, far });
   }
 
   /** How far the small carved work is drawn, set by the graphics level. */
@@ -108,26 +336,38 @@ export class World {
     this.group.add(mesh);
     if (!s.f.empty) this.fines.add({ site: s, main: mesh, mesh: null });
     this.marks.push({ mesh, far });
-    this.solids.push(...s.solids);
-    this.plats.push(...s.plats);
-    this.lamps.push(...s.lamps);
+    this.heed(s);
+  }
+  /** One landmark built in code, standing on the ground. */
+  private one(x: number, z: number, fn: (s: Site) => void, far = 600, y = this.hf.at(x, z)) {
+    const s = new Site(x, y, z);
+    fn(s);
+    this.addSite(s, far);
+  }
+  /** A house with what the game adds to it: walls, lanterns and paper that glows. */
+  home(kind: string, model: Model | null | undefined, x: number, y: number, z: number, r: number) {
+    const k = kind as HouseKind;
+    if (model) this.place(kind, model, x, y, z, r, 520);
+    const q = new Site(x, y, z);
+    q.at(0, 0, 0, r, () => {
+      if (model) house(q, k, 1);
+      else hall(q, { w: HOUSES[k][0], d: HOUSES[k][1], pal: VILLAGE_PAL, floors: k === 'manor' ? 2 : 1, plinth: 0.45 });
+    });
+    this.addSite(q);
   }
 
-  private village(models: Record<string, Model | null>) {
+  private village(models: Record<string, Model | null>, harbour: Kit | null) {
     const s = new Site(VILLAGE.x, VILLAGE.h, VILLAGE.z);
-    const V = VILLAGE_PAL;
-    const houses: [number, number, number, number, number, HouseKind][] = [
-      [-32, -22, 0.9, 8, 6, 'cottage'], [-38, 8, 1.6, 9, 6, 'farmhouse'], [-28, 34, 2.3, 7, 6, 'cottage'], [2, 44, 3.1, 11, 7, 'manor'],
-      [32, 32, -2.2, 8, 6, 'farmhouse'], [42, 2, -1.5, 9, 6, 'cottage'], [34, -28, -0.8, 8, 6, 'farmhouse'],
-    ];
-    houses.forEach(([x, z, r, w, d, kind], i) => {
+    // The street of shops, the inn and the elder's court are in settlement.ts: these are the farms round about.
+    OLD_HOMES.forEach(([k, x, z, r], i) => {
+      const kind = k as HouseKind;
       const model = models[kind];
-      const stretch = w / HOUSES[kind][0];
-      if (model) this.place(kind, model, VILLAGE.x + x, VILLAGE.h, VILLAGE.z + z, r, 520, stretch);
+      const [w, d] = HOUSES[kind];
+      if (model) this.place(kind, model, VILLAGE.x + x, VILLAGE.h, VILLAGE.z + z, r, 520);
       const q = new Site(VILLAGE.x, VILLAGE.h, VILLAGE.z);
       q.at(x, 0, z, r, () => {
-        if (model) house(q, kind, stretch);
-        else hall(q, { w, d, pal: V, floors: i === 3 ? 2 : 1, plinth: 0.45 });
+        if (model) house(q, kind, 1);
+        else hall(q, { w, d, pal: VILLAGE_PAL, plinth: 0.45 });
         // Every household keeps its own things along the side walls and by the step.
         const e = w / 2 + 1.75;
         const back = -d / 2;
@@ -156,74 +396,21 @@ export class World {
       });
       this.addSite(q);
     });
-    // Each its own site, so close-up detail loads piece by piece.
-    const put = (x: number, z: number, r: number, fn: (q: Site) => void) => {
-      const q = new Site(VILLAGE.x, VILLAGE.h, VILLAGE.z);
-      q.at(x, 0, z, r, () => fn(q));
-      this.addSite(q);
-    };
-    put(-17, -54, 0.3, (q) => gate(q, 7, V));
-    put(3, 4, 0, (q) => well(q));
-    put(-13, -14, 0.7, (q) => stall(q, '#b5493a'));
-    put(15, -14, -0.7, (q) => stall(q, '#3f7f78'));
-    put(18, 16, -2.3, (q) => stall(q, '#c98f3a'));
-    for (const [x, z] of [[-18, -34], [2, -30], [-20, 7], [24, 0], [-10, 24], [14, 28]]) s.at(x, 0, z, (x * z) % 6, () => lampPost(s));
-    this.addSite(s);
+    for (const [x, z] of [[-12.5, -50.5], [-21.5, -49], [-15.4, 5.4], [24, 0], [-10, 24], [14, 28]]) {
+      if (harbour) this.stand(harbour, 'streetlamp', VILLAGE.x + x, VILLAGE.h, VILLAGE.z + z, (x * z) % 6, { far: 420 });
+      else s.at(x, 0, z, (x * z) % 6, () => lampPost(s));
+    }
+    if (!harbour) this.addSite(s);
   }
 
-  private sectGrounds(portal: Model | null) {
+  private sectGrounds(portal: Model | null, kit: Kit | null) {
     const s = new Site(SECT.x, SECT.h, SECT.z);
     s.at(GATE[0], 0, GATE[1], GATE[2], () => {
       gate(s, 8, SECT_PAL, !!portal);
       for (const q of [-1, 1]) lion(s, q * 8.6, 2.2, 0);
     });
     if (portal) this.place('sectgate', portal, SECT.x + GATE[0], SECT.h + SECTGATE_SINK, SECT.z + GATE[1], GATE[2], 700);
-    // Stone lanterns pace the walk from the gate to the court.
-    s.at(0, 0, 0, 0, () => {
-      for (const t of [0.5, 0.72]) for (const q of [-1, 1]) {
-        const [dx, dz] = [GATE[0] - HEART[0], GATE[1] - HEART[1]];
-        const len = Math.hypot(dx, dz);
-        stoneLantern(s, HEART[0] + dx * t + (dz / len) * q * 3.3, HEART[1] + dz * t - (dx / len) * q * 3.3);
-      }
-    });
-    // Dais for the heart crystal.
-    s.at(HEART[0], 0, HEART[1], 0, () => {
-      s.b.cyl(6.6, 7, 0.5, 24, { c: '#b7b2a2', kind: 3, uv: 14, p: [0, 0.05, 0] }).cyl(4.4, 4.8, 0.45, 24, { c: '#c7c2b0', kind: 3, uv: 10, p: [0, 0.4, 0] });
-      // Plain risers; the paving pattern belongs on top.
-      s.b.cyl(6.61, 7.01, 0.5, 24, { c: '#8f8a7b', c2: '#bdb8a8', p: [0, 0.05, 0] }, true).cyl(4.41, 4.81, 0.45, 24, { c: '#9d9888', c2: '#cdc8b8', p: [0, 0.4, 0] }, true);
-      s.b.add(new THREE.TorusGeometry(5.7, 0.07, 4, 40), { c: '#d9a94e', p: [0, 0.33, 0], r: [Math.PI / 2, 0, 0] });
-      // Lotus plinth under the crystal.
-      s.b.cyl(1.25, 1.5, 0.32, 16, { c: '#a8a392', c2: '#cfcab8', kind: 3, uv: 4, p: [0, 0.78, 0] }).cyl(0.8, 1.05, 0.42, 16, { c: '#8f8a7c', c2: '#c9c4b2', p: [0, 1.14, 0] });
-      s.b.add(new THREE.TorusGeometry(1.27, 0.045, 5, 24), { c: '#d9a94e', p: [0, 0.95, 0], r: [Math.PI / 2, 0, 0] });
-      for (let i = 0; i < 20; i++) {
-        const a = (i * TAU) / 10 + (i > 9 ? 0.31 : 0);
-        const q = i > 9 ? 1 : 0;
-        const petal = new THREE.SphereGeometry(1, 8, 8);
-        const pp = petal.attributes.position;
-        for (let v = 0; v < pp.count; v++) {
-          // Broad at the base, drawn to a point that curls outward.
-          const t = (pp.getY(v) + 1) / 2;
-          pp.setXYZ(v, pp.getX(v) * 0.05 + t * t * 0.2, t, pp.getZ(v) * (1 - t * t * 0.6));
-        }
-        petal.computeVertexNormals();
-        s.b.add(petal, { c: '#7fb3a2', c2: '#f6dfe0', p: [Math.cos(a) * (0.72 + q * 0.2), 1.12 - q * 0.1, Math.sin(a) * (0.72 + q * 0.2)], s: [1, 0.5 - q * 0.12, 0.23], r: [0, -a, 0] });
-      }
-      s.plat(0, 0, 4.7, 4.7, 0.3);
-      s.plat(0, 0, 3.1, 3.1, 0.62);
-      s.solid(0, 0, 1.4, 0, 3);
-    });
-    // Bare foundations show where halls can rise.
-    for (const id of Object.keys(PLOTS)) {
-      const [x, z, r] = PLOTS[id];
-      s.at(x, 0, z, r, () => {
-        const w = id === 'hall' ? 17 : 9;
-        s.b.box(w, 0.3, id === 'hall' ? 11 : 8, { c: '#9d9886', kind: 3, p: [0, 0.02, 0] });
-        for (const q of [-1, 1]) s.b.box(0.5, 0.8, 0.5, { c: '#aaa592', p: [q * (w / 2 - 0.4), 0.3, 3.4] });
-      });
-    }
-    for (const [x, z] of [[-14, -14], [14, -14], [23, 13], [-16, 22], [32, 26]]) s.at(x, 0, z, 1, () => lampPost(s));
     this.addSite(s, 900);
-
     this.heart = new THREE.Group();
     const hb = new Builder();
     const jade = { c: '#0c8f88', c2: '#7dffe4', kind: 7 };
@@ -243,38 +430,20 @@ export class World {
     this.heart.position.set(SECT.x + HEART[0], SECT.h + 3.5, SECT.z + HEART[1]);
     this.heart.visible = false;
     this.group.add(this.heart);
+
+    this.sectland = new Sectland(this, kit);
+    this.dream();
   }
 
-  /** Swap building models to match the save. Returns ids that changed. */
-  setSect(founded: boolean, levels: Record<string, number>) {
+  /** The sect as it may one day be: what the title shows. */
+  dream() {
+    this.setSect(true, Object.fromEntries(Object.keys(PLOTS).map((id) => [id, 3])));
+  }
+
+  /** Stands the halls the sect has raised. With `show` a new one rises out of the ground. */
+  setSect(founded: boolean, levels: Record<string, number>, broken: Record<string, unknown> = {}, show = false) {
     this.heart.visible = founded;
-    const changed: string[] = [];
-    for (const id of Object.keys(PLOTS)) {
-      const lv = founded ? (levels[id] ?? 0) : 0;
-      const cur = this.sectMeshes.get(id);
-      if ((cur?.lv ?? 0) === lv) continue;
-      changed.push(id);
-      if (cur) {
-        this.group.remove(cur.mesh);
-        cur.mesh.geometry.dispose();
-        this.fines.delete(cur.fine);
-        if (cur.fine.mesh) {
-          this.group.remove(cur.fine.mesh);
-          cur.fine.mesh.geometry.dispose();
-        }
-        this.sectMeshes.delete(id);
-      }
-      if (!lv) continue;
-      const s = new Site(SECT.x, SECT.h, SECT.z);
-      const [x, z, r] = PLOTS[id];
-      s.at(x, 0.15, z, r, () => buildSect(s, id, lv));
-      const mesh = s.mesh();
-      this.group.add(mesh);
-      const fine: Fine = { site: s, main: mesh, mesh: null };
-      this.fines.add(fine);
-      this.sectMeshes.set(id, { lv, mesh, fine, solids: s.solids, plats: s.plats, lamps: s.lamps, pal: true });
-    }
-    return changed;
+    return this.sectland.set(founded, levels, broken, show);
   }
 
   plotPos(id: string, out = new THREE.Vector3()) {
@@ -282,49 +451,29 @@ export class World {
     return out.set(SECT.x + x, SECT.h, SECT.z + z);
   }
 
-  private landmarks() {
+  /** What the old heartland is known for, apart from the pieces that `beyond` brings later. */
+  private landmarks(houses: Record<string, Model | null>, harbour: Kit | null, pavilion: Kit | null) {
     const g = (x: number, z: number) => this.hf.at(x, z);
-    const one = (x: number, z: number, fn: (s: Site) => void, far = 600, y = g(x, z)) => {
-      const s = new Site(x, y, z);
-      fn(s);
-      this.addSite(s, far);
-    };
     // Lake: a pier out to an open pavilion.
-    one(-300, 470, (s) => {
-      s.at(0, 0.5, 0, 0.6, () => hall(s, { w: 6, d: 6, pal: SECT_PAL, open: true, plinth: 0.6, fh: 3.1 }));
-      for (let i = 0; i < 9; i++) {
-        const t = i / 8;
-        // The pier ends where the bank rises to meet it.
-        if (g(-295 + t * 26, 467 - t * 12) > LAKE.level + 0.7) break;
-        s.at(5 + t * 26, 0.55, -3 - t * 12, 0.43, () => {
-          s.b.box(3.6, 0.14, 2, { c: i % 2 ? '#8a6242' : '#7a5538', p: [0, 0.15, 0] });
-          s.b.cyl(0.12, 0.12, 5, 5, { c: '#4d3426', p: [1.4, -2.2, 0.9] }).cyl(0.12, 0.12, 5, 5, { c: '#4d3426', p: [1.4, -2.2, -0.9] });
-          s.plat(0, 0, 1.9, 1.05, 0.22);
-        });
-      }
-    }, 600, LAKE.level);
-    one(-528, 72, (s) => s.at(0, 0, 0, 0.8, () => hall(s, { w: 6, d: 5, pal: { ...VILLAGE_PAL, wall: '#b9a56a', roof: '#6d6a44', roof2: '#a39a62' }, plinth: 0.5 })));
-    one(462, 224, (s) => s.at(0, 0, 0, -0.6, () => hall(s, { w: 7, d: 7, pal: { ...SECT_PAL, roof: '#4a2a26', roof2: '#8a4a36' }, open: true, floors: 2, plinth: 0.8 })));
-    one(-606, -339, (s) => giantSword(s, 96), 1600);
-    one(70, -460, (s) => {
-      s.at(0, 0, 0, 0.3, () => hall(s, { w: 10, d: 10, pal: RUIN_PAL, floors: 5, plinth: 1.2 }));
-      for (let i = 0; i < 6; i++) s.b.add(boulder(2, i), { c: '#8b98a4', c2: '#eef4f8', kind: 6, p: [Math.cos(i) * 11, 0.2, Math.sin(i) * 11], s: 1 + (i % 3) * 0.6 });
-    }, 1300);
-    // The demon rift: a broken black arch around a tear in the air.
-    one(RIFT.x, RIFT.z, (s) => {
-      for (let i = 0; i < 12; i++) {
-        const a = Math.PI * (0.02 + (i / 11) * 0.96);
-        if (i === 7) continue;
-        s.b.add(boulder(2, i), { c: '#2c2026', c2: '#6a3f4a', kind: 6, p: [Math.cos(a) * 9, Math.sin(a) * 12 + 0.4, 0], s: [1.7, 2.1, 1.7], r: [0, i, a] });
-      }
-      for (let i = 0; i < 10; i++) {
-        const a = i * 2.4;
-        const r = 14 + (i % 4) * 4;
-        s.b.add(new THREE.ConeGeometry(0.9, 5 + (i % 3) * 2.5, 5), { c: '#1c1418', c2: '#6e2430', p: [Math.cos(a) * r, 1.6, Math.sin(a) * r], r: [Math.sin(a) * 0.4, 0, -Math.cos(a) * 0.4] });
-      }
-      s.solid(-9, 0, 2, 0, 10);
-      s.solid(9, 0, 2, 0, 10);
-    }, 1300);
+    const out = Math.atan2(26, -12);
+    if (pavilion) this.stand(pavilion, 'pavilion', -300, LAKE.level + 0.15, 470, out, { far: 700, afloat: true });
+    else this.one(-300, 470, (s) => s.at(0, 0.5, 0, 0.6, () => hall(s, { w: 6, d: 6, pal: SECT_PAL, open: true, plinth: 0.6, fh: 3.1 })), 600, LAKE.level);
+    for (let i = 0; i < 3; i++) {
+      const d = 11 + i * 12;
+      const [x, z] = [-300 + Math.sin(out) * d, 470 + Math.cos(out) * d];
+      // The pier ends where the bank rises to meet it.
+      if (g(x, z) > LAKE.level + 0.5) break;
+      if (harbour) this.stand(harbour, 'quay', x, LAKE.level + 0.95, z, out, { far: 520, afloat: true });
+      else this.one(x, z, (s) => s.at(0, 0.6, 0, out, () => {
+        s.b.box(3.6, 0.14, 12, { c: '#8a6242', kind: 9.5, p: [0, 0, 0] });
+        s.plat(0, 0, 1.8, 6, 0.08);
+      }), 520, LAKE.level);
+    }
+    this.home('cottage', houses.cottage, -528, g(-528, 72), 72, 0.8);
+    for (const [kind, x, z, r] of VALLEY_HOMES) this.home(kind, houses[kind], x, g(x, z), z, r);
+    if (pavilion) this.stand(pavilion, 'pavilion', 462, g(462, 224), 224, -0.6, { far: 700 });
+    else this.one(462, 224, (s) => s.at(0, 0, 0, -0.6, () => hall(s, { w: 7, d: 7, pal: { ...SECT_PAL, roof: '#4a2a26', roof2: '#8a4a36' }, open: true, floors: 2, plinth: 0.8 })));
+    // The demon rift: a tear in the air.
     for (const [r, o] of [[7.6, 0.9], [5.2, 1]] as const) {
       const m = new THREE.Mesh(new THREE.CircleGeometry(r, 28), riftMat(o));
       m.position.set(RIFT.x, this.hf.at(RIFT.x, RIFT.z) + 7, RIFT.z + (r > 6 ? 0 : 0.4));
@@ -332,105 +481,109 @@ export class World {
       this.riftFx.push(m);
       this.group.add(m);
     }
-    // Roadside lamps give the long walks a rhythm.
-    const lamps = new Site(0, 0, 0);
-    const rng = new Rng(31);
-    let placed = 0;
-    for (let i = 0; i < 5000 && placed < 46; i++) {
-      const x = rng.range(-640, 640);
-      const z = rng.range(-200, 460);
-      const rd = this.hf.roadAt(x, z);
-      if (rd < 4.2 || rd > 5.4 || this.hf.slopeAt(x, z).ny < 0.93) continue;
-      if (Math.hypot(x - VILLAGE.x, z - VILLAGE.z) < 60 || Math.hypot(x - SECT.x, z - SECT.z) < 60) continue;
-      if (lamps.solids.some((q) => Math.hypot(q.x - x, q.z - z) < 38)) continue;
-      const q = new Site(x, this.hf.at(x, z), z);
-      q.at(0, 0, 0, rng.range(0, 6), () => lampPost(q));
-      lamps.solids.push(...q.solids);
-      this.addSite(q, 420);
-      placed++;
+  }
+  /** The rift's gate as it was before it was sculpted: a broken ring of black stones. */
+  private brokenArch() {
+    this.one(RIFT.x, RIFT.z, (s) => {
+      for (let i = 0; i < 12; i++) {
+        const a = Math.PI * (0.02 + (i / 11) * 0.96);
+        if (i === 7) continue;
+        s.b.add(boulder(2, i), { c: '#2c2026', c2: '#6a3f4a', kind: 6, p: [Math.cos(a) * 9, Math.sin(a) * 12 + 0.4, 0], s: [1.7, 2.1, 1.7], r: [0, i, a] });
+      }
+      s.solid(-9, 0, 2, 0, 10);
+      s.solid(9, 0, 2, 0, 10);
+    }, 1300);
+  }
+
+  /** Blossom trees for the floating isles, set out before the woods are planted. The palace has a gardener of its own: see skyland.ts. */
+  private isleTrees() {
+    const out: { x: number; y: number; z: number; s: number; kind: TreeKind }[] = [];
+    ISLES.forEach((q, i) => {
+      if (q.grand) return;
+      const n = Math.round(q.r / 3.4);
+      for (let k = 0; k < n; k++) {
+        const a = k * 2.399 + i;
+        const d = q.r * (0.3 + 0.5 * hash2(k, i));
+        const [x, z] = [Math.cos(a) * d, Math.sin(a) * d];
+        // The main isles keep their middle clear for what stands there, Penglai the walk up to its palace, and the last step the way to the bridge.
+        if (q.main && (Math.hypot(x, z) < 17 || (q.r > 60 && Math.abs(x - 4) < 24 && z > -34 && z < 36))) continue;
+        if (q.name && Math.min(...PALACE_WAYS.map(([px, pz]) => Math.hypot(px - q.x - x, pz - q.z - z))) < 13) continue;
+        // Pines on the high cold isles, blossom on the rest.
+        const pine = q.top > 400 && !q.name ? k % 4 !== 3 : k % 4 === 3;
+        out.push({ x: q.x + x, z: q.z + z, y: turfAt(q, q.x + x, q.z + z) - 0.15, s: 0.75 + hash2(i, k) * 0.55, kind: pine ? 'pine' : 'blossom' });
+      }
+    });
+    return out;
+  }
+  private isles(crags: Kit | null, rockbed: Kit | null, pavilion: Kit | null) {
+    const under = cragMat({ c: '#8a8272', top: '#86a14e' });
+    const far = 3600;
+    ISLES.forEach((q, i) => {
+      const [fine, rough] = [turfGeo(q), turfGeo(q, true)];
+      const m = new THREE.Mesh(fine, propMat);
+      m.position.set(q.x, q.top, q.z);
+      m.receiveShadow = true;
+      this.group.add(m);
+      this.marks.push({ mesh: m, far: q.grand ? 5200 : far, shapes: [fine, rough], fine: q.grand ? 150 : 110 });
+      if (q.grand) {
+        if (rockbed) this.stand(rockbed, 'skyisle', q.x, q.top, q.z, 0, { far: 5200, mat: cragMat({ c: '#8d8678', top: '#86a14e', grand: true }), fine: 420 });
+      } else if (crags) this.stand(crags, i % 2 ? 'isle2' : 'isle1', q.x, q.top, q.z, isleTurn(q.r), { far, scale: q.r, mat: under, fine: 160 });
+    });
+    const main = ISLES[0];
+    if (pavilion) this.stand(pavilion, 'pavilion', main.x, main.top + 1.2, main.z, 0.5, { far: 900, scale: 1.25 });
+    else {
+      const s = new Site(main.x, main.top + 1.2, main.z);
+      s.at(0, 0, 0, 0.5, () => hall(s, { w: 7, d: 7, pal: SECT_PAL, open: true, floors: 2, plinth: 0.6 }));
+      this.addSite(s, 900);
     }
   }
 
-  private isles() {
-    const pines: THREE.Matrix4[] = [];
-    const o = new THREE.Object3D();
-    ISLES.forEach((q, i) => {
-      const m = new THREE.Mesh(isleGeo(q.r, q.x, q.z), propMat);
-      m.position.set(q.x, q.top, q.z);
-      this.group.add(m);
-      this.marks.push({ mesh: m, far: 1700 });
-      const n = Math.round(q.r / 4);
-      for (let k = 0; k < n; k++) {
-        const a = k * 2.399 + i;
-        const d = q.r * (0.35 + 0.42 * hash2(k, i));
-        const x = Math.cos(a) * d;
-        const z = Math.sin(a) * d;
-        if (q.main && Math.hypot(x, z) < 17) continue;
-        o.position.set(q.x + x, q.top + isleTop(q.r, d, q.x + x, q.z + z) - 0.1, q.z + z);
-        o.rotation.y = a * 3;
-        o.scale.setScalar(0.7 + hash2(i, k) * 0.5);
-        o.updateMatrix();
-        pines.push(o.matrix.clone());
-      }
-      // Waterfall thinning to mist.
-      const wa = i * 1.7;
-      const e = isleEdge(q.r, wa);
-      const fall = new THREE.Mesh(new THREE.PlaneGeometry(q.r * 0.16, q.r * 2.2, 1, 8), fallMat);
-      fall.position.set(q.x + Math.cos(wa) * (e + 0.1), q.top - q.r * 1.1, q.z + Math.sin(wa) * (e + 0.1));
-      fall.rotation.y = Math.PI / 2 - wa;
-      this.group.add(fall);
-      this.marks.push({ mesh: fall, far: 700 });
-    });
-    const geo = (() => {
-      const b = new Builder();
-      b.cyl(0.16, 0.34, 4.6, 6, { c: '#5a433a', p: [0, 2, 0] });
-      for (const [x, y, z, s] of [[-1.3, 4.3, 0.6, 1.5], [1.4, 4.6, -0.5, 1.6], [0.1, 5.7, 0, 1.9], [0.5, 4.4, 1.3, 1.2]]) b.add(blob(1, 0.4, x * 9), { c: '#ee86a8', c2: '#fff1f2', kind: 4, p: [x, y, z], s: [s, s * 0.72, s], sway: 0.1 });
-      return b.build();
-    })();
-    const im = new THREE.InstancedMesh(geo, leafMat, pines.length);
-    pines.forEach((m, i) => im.setMatrixAt(i, m));
-    im.castShadow = true;
-    im.frustumCulled = false;
-    this.group.add(im);
-    // Meadow tufts and flowers, so the isles are as alive as the land below.
-    const tuft = (() => {
-      const b = new Builder();
-      for (let k = 0; k < 7; k++) b.add(new THREE.ConeGeometry(0.06, 0.62 + (k % 3) * 0.16, 3).translate(0, 0.3, 0), { c: '#5f8a2e', c2: '#c3dc72', p: [Math.cos(k * 2.2) * 0.2, 0, Math.sin(k * 2.2) * 0.2], r: [Math.sin(k * 2.2) * 0.35, k, -Math.cos(k * 2.2) * 0.35], sway: 0.05 });
-      b.ball(0.07, 0, { c: '#fff0f4', p: [0.05, 0.86, 0.05], sway: 0.06 });
-      return b.build();
-    })();
-    const spots: THREE.Matrix4[] = [];
-    ISLES.forEach((q, i) => {
-      for (let k = 0; k < q.r * q.r * 0.3; k++) {
-        const a = hash2(k, i + 40) * TAU;
-        const d = q.r * 0.88 * Math.sqrt(hash2(k + 9, i + 70));
-        const x = q.x + Math.cos(a) * d;
-        const z = q.z + Math.sin(a) * d;
-        if (d > isleEdge(q.r, a) - 0.8 || (q.main && d < 6)) continue;
-        o.position.set(x, q.top + isleTop(q.r, d, x, z) - 0.03, z);
-        o.rotation.y = k;
-        o.scale.setScalar(0.7 + hash2(k, 3) * 0.8);
-        o.updateMatrix();
-        spots.push(o.matrix.clone());
-      }
-    });
-    const meadow = new THREE.InstancedMesh(tuft, leafMat, spots.length);
-    spots.forEach((m, i) => meadow.setMatrixAt(i, m));
-    meadow.frustumCulled = false;
-    meadow.receiveShadow = true;
-    this.group.add(meadow);
-    this.meadow = meadow;
-    const main = ISLES[0];
-    const s = new Site(main.x, main.top + 1.2, main.z);
-    s.at(0, 0, 0, 0.5, () => hall(s, { w: 7, d: 7, pal: SECT_PAL, open: true, floors: 2, plinth: 0.6 }));
-    this.addSite(s, 900);
+  /** Where water goes over an edge: rivers at the end of the land and at the great cliff, and the springs of the floating isles. */
+  private falls() {
+    const g = (x: number, z: number) => this.hf.at(x, z);
+    const mouth = (id: string, wide: number, drop: number, dash: number, fray = false): Fall => {
+      const q = WATERS.find((w) => w.id === id)!;
+      const [a, b] = q.line!.slice(-2);
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const [dx, dz] = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+      // It leaves the lip where the ground first drops away.
+      let d = 0;
+      while (d < 40 && g(b[0] + dx * d, b[1] + dz * d) > q.level - 6) d++;
+      return { x: b[0] + dx * (d + 1), y: q.level, z: b[1] + dz * (d + 1), way: Math.atan2(dx, dz), wide, drop, dash, fray };
+    };
+    const plunge = WATERS.find((w) => w.id === 'plunge')!;
+    return [
+      mouth('canal', 21, 60, 4, true), mouth('ghost', 27, 54, 4, true),
+      mouth('highmoor', 18, WATERS.find((w) => w.id === 'highmoor')!.level - plunge.level, 5.5),
+      mouth('rim1', 30, 90, 6, true), mouth('rim2', 34, 90, 6, true), mouth('rim3', 28, 90, 6, true),
+      ...palaceFalls,
+      // Every other isle has a spring that thins to mist on its way down.
+      ...ISLES.flatMap((q, i): Fall[] => {
+        if (q.grand || i % 2) return [];
+        const a = i * 1.7;
+        const e = rimAt(q, a);
+        const [x, z] = [q.x + Math.cos(a) * (e + 0.3), q.z + Math.sin(a) * (e + 0.3)];
+        return [{ x, y: turfAt(q, x, z) + 0.25, z, way: Math.PI / 2 - a, wide: q.r * 0.13, drop: q.r * 2.3, dash: 2.2, fray: true }];
+      }),
+    ];
+  }
+  /** What never stands still: falls, lava, mist and rising winds. */
+  private nature() {
+    const falls = this.falls();
+    const lava = makeLava(this.hf);
+    const winds = makeWinds((x, z) => this.hf.at(x, z));
+    this.features = new Features(this);
+    this.lamps.push(...lava.lamps);
+    this.puffs.add([...falls.flatMap(spray), ...lava.vents, ...winds.vents, ...palaceVents, ...this.features.vents, ...this.wilds.vents]);
+    this.deep = new Deep(this.hf);
+    this.group.add(makeFalls(falls), lava.mesh, winds.mesh, this.puffs.mesh, this.deep.group, this.features.group);
   }
 
   /** Table, stools and folding screen: by the village well, and in the maple pavilion. */
-  private teaCorners(set: Model | null) {
+  private teaCorners(set: Model | null, floor: number) {
     if (!set) return;
     // Place, turn, and the height of the floor above the ground.
-    for (const [x, z, r, up] of [[57.6, 429.6, 2.4, 0], [462, 224, -0.6, 0.87]]) {
+    for (const [x, z, r, up] of [[57.6, 429.6, 2.4, 0], [462, 224, -0.6, floor]]) {
       const y = this.hf.at(x, z);
       this.place('teaset', set, x, y + up, z, r, 130);
       const s = new Site(x, y, z);
@@ -439,7 +592,7 @@ export class World {
         for (const q of [-1, 1]) s.solid(q * 0.98, 0.48, 0.24, 0.24, up + 0.52);
         s.solid(0, -0.56, 0.88, 0.2, up + 2.1);
       });
-      this.solids.push(...s.solids);
+      this.heed(s);
     }
   }
 
@@ -469,7 +622,8 @@ export class World {
     const orbGeo = bead(true);
     const dimGeo = bead(false);
     for (const q of SHRINES) {
-      const y = this.ground(q.x, q.z, q.id === 'isle' ? 400 : 200);
+      // The courts of the palace are laid later, so there the height is given.
+      const y = q.sky ? Math.max(q.sky + 0.02, this.ground(q.x, q.z, q.sky + 6)) : this.ground(q.x, q.z, 400);
       const all = new Site(q.x, y, q.z);
       all.at(0, 0, 0, q.x * 0.1, () => shrine(all, !!stone));
       this.addSite(all, 500);
@@ -488,70 +642,82 @@ export class World {
     if (o) o.mesh.geometry = o.mesh.userData.lit;
   }
 
-  /** Unreachable pillars out in the cloud sea, so the horizon is never empty. */
-  private farPeaks() {
-    const b = new Builder();
-    const g = new THREE.CylinderGeometry(0.62, 1, 1, 9, 8);
-    const p = g.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      const k = 0.8 + 0.4 * hash2(Math.round(p.getX(i) * 9), Math.round(p.getY(i) * 9) + Math.round(p.getZ(i) * 9) * 7);
-      p.setXYZ(i, p.getX(i) * k, p.getY(i), p.getZ(i) * k);
-    }
-    for (let i = 0; i < p.count; i++) {
-      // Taper, then round the crown.
-      const t = p.getY(i) + 0.5;
-      const k = Math.sqrt(Math.max(0, 1 - Math.pow(t, 5) * 0.93));
-      p.setXYZ(i, p.getX(i) * k, p.getY(i) + (1 - Math.hypot(p.getX(i), p.getZ(i))) * 0.05 * t, p.getZ(i) * k);
-    }
-    g.computeVertexNormals();
-    b.add(g, { c: '#7d8a80', c2: '#5e7a5a' });
-    const n = 54;
-    const m = new THREE.InstancedMesh(b.build(), propMat, n);
-    const rng = new Rng(8);
-    const o = new THREE.Object3D();
-    for (let i = 0; i < n; i++) {
-      const a = (Math.floor(i / 3) / (n / 3)) * TAU + rng.range(-0.1, 0.1);
-      const d = rng.range(1150, 1800);
-      const ht = rng.range(90, 330);
-      o.position.set(Math.cos(a) * d, ht / 2 - 30, Math.sin(a) * d);
-      o.rotation.y = rng.range(0, 6);
-      const w = rng.range(24, 62);
-      o.scale.set(w, ht, w * rng.range(0.7, 1.2));
-      o.updateMatrix();
-      m.setMatrixAt(i, o.matrix);
-    }
-    m.frustumCulled = false;
-    this.group.add(m);
-  }
-
   /** Walkable height under a point. `y` is the feet height, so roofs overhead are ignored. */
-  ground(x: number, z: number, y: number) {
+  ground(x: number, z: number, y: number, wade = false) {
     let g = this.hf.at(x, z);
-    this.onWater = false;
-    if (g > 14 && g < LAKE.level && Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 118) {
-      g = LAKE.level;
-      this.onWater = true;
+    this.onWater = this.onLava = false;
+    this.water = null;
+    const q = this.hf.waterAt(x, z);
+    if (q) {
+      // Ice bears whoever walks on it.
+      if (wade && !q.ice) this.water = q.level;
+      else {
+        g = q.level;
+        this.onWater = !q.ice;
+      }
+    }
+    const hot = this.hf.lavaAt(x, z);
+    if (hot !== null && hot - 0.35 > g) {
+      g = hot - 0.35;
+      this.onLava = true;
     }
     for (const q of ISLES) {
-      const dx = x - q.x;
-      const dz = z - q.z;
-      const d = Math.hypot(dx, dz);
-      if (d < q.r && y > q.top - 4 && d < isleEdge(q.r, Math.atan2(dz, dx)) - 0.2) g = Math.max(g, q.top + isleTop(q.r, d, x, z));
+      if (y < q.top - 14 || !overIsle(q, x, z)) continue;
+      let h = turfAt(q, x, z);
+      const w = q.grand ? tarnAt(x, z) : null;
+      if (w && !wade) h = w.y;
+      if (h <= g || y < h - 4) continue;
+      g = h;
+      this.onWater = !!w && !wade;
+      this.onLava = false;
+      this.water = w && wade ? w.y : null;
     }
     const test = (p: Platform) => {
-      if (p.y <= g || y < p.y - 0.95) return;
-      const dx = x - p.x;
-      const dz = z - p.z;
-      const c = Math.cos(p.rot);
-      const s = Math.sin(p.rot);
-      if (Math.abs(dx * c - dz * s) < p.hw && Math.abs(dx * s + dz * c) < p.hd) {
-        g = p.y;
-        this.onWater = false;
-      }
+      // A ramp may fall as well as rise from where it is measured.
+      const rise = p.rise ?? 0;
+      if (p.y + Math.max(rise, 0) <= g || y < p.y + Math.min(rise, 0) - 0.95) return;
+      const h = footing(p, x, z);
+      // On a ramp a fast runner may be a good step lower than the spot he is running to.
+      if (h === null || h <= g || y < h - (p.rise ? 1.5 : 0.95)) return;
+      g = h;
+      this.onWater = this.onLava = false;
     };
-    for (const p of this.plats) test(p);
-    for (const m of this.sectMeshes.values()) for (const p of m.plats) test(p);
+    for (const p of this.floorsAt.at(x, z)) test(p);
+    for (const p of this.sectland.floors.at(x, z)) test(p);
     return g;
+  }
+
+  /** The water over a spot, for somebody at height `y`: how high it stands, and which water it is. */
+  waterAt(x: number, z: number, y: number): { level: number; q: Water } | null {
+    if (y > PALACE.top - 20 && overIsle(PALACE, x, z)) {
+      const w = tarnAt(x, z);
+      return w && w.deep > 0 ? { level: w.y, q: SPRING } : null;
+    }
+    const q = this.hf.waterAt(x, z);
+    return q && !q.ice && y < q.level + 60 ? { level: q.level, q } : null;
+  }
+  /** Something has touched the water: rings spread from there. */
+  ripple(x: number, z: number, k = 1) {
+    U.uRip.value[this.rip++ % 10].set(x, z, U.uTime.value, k);
+  }
+  /** Tells every surface whether the eye is under water, and how the sun plays on the bottom. */
+  private wet(cam: THREE.Vector3, focus: THREE.Vector3) {
+    const over = this.waterAt(cam.x, cam.z, cam.y);
+    const near = over ?? this.waterAt(focus.x, focus.z, focus.y) ?? (this.deep.near && { level: this.deep.near.level, q: this.deep.near });
+    const day = 1 - U.uNight.value * 0.82;
+    U.uSurf.value.set(near ? near.level : -1e4, U.uTime.value, near ? clamp(U.uClear.value) * day : 0, near ? reaches(near.q) : 0);
+    const under = over && cam.y < over.level;
+    // From below, the surface hides whatever hangs in the air beyond it.
+    if (!!under !== this.sunk > 0) for (const m of this.sheets) m.depthWrite = !!under;
+    this.sunk = under ? over.level - cam.y : 0;
+    if (!under) {
+      U.uDive.value.w = 0;
+      return;
+    }
+    const q = over.q;
+    const sea = q.id === 'sea' || q.id.startsWith('rim');
+    tint.set(q.c[1]).lerp(tint2.set(q.c[0]), sea ? 0.46 : 0.34).multiplyScalar((sea ? 1.12 : 0.95) * day);
+    U.uDive.value.set(tint.r, tint.g, tint.b, sea ? 0.021 : q.id === 'ghost' || q.id === 'marsh' ? 0.12 : 0.045);
   }
 
   collide(p: THREE.Vector3, r: number) {
@@ -583,19 +749,29 @@ export class World {
       p.x = s.x + lx * c + lz * n;
       p.z = s.z - lx * n + lz * c;
     };
-    for (const s of this.solids) push(s);
-    for (const m of this.sectMeshes.values()) for (const s of m.solids) push(s);
-    // The rock under a floating isle.
+    for (const s of this.wallsAt.at(p.x, p.z)) push(s);
+    for (const s of this.sectland.walls.at(p.x, p.z)) push(s);
+    // The rock under a floating isle: a ceiling to whoever comes from below, a wall to whoever comes from the side.
     for (const q of ISLES) {
-      const below = q.top - p.y;
-      if (below < 1.5 || below > q.r) continue;
+      if (p.y > q.top + (q.grand ? 76 : 2) || p.y < q.top - (q.grand ? 190 : q.r * 1.2)) continue;
       const dx = p.x - q.x;
       const dz = p.z - q.z;
       const d = Math.hypot(dx, dz);
-      const R = q.r * 0.86 * (1 - below / q.r) + r;
-      if (d < R && d > 0.01) {
-        p.x = q.x + (dx / d) * R;
-        p.z = q.z + (dz / d) * R;
+      if (d > q.r * 1.1 + r) continue;
+      const inside = (x: number, z: number) => {
+        const k = rockAt(q, x, z);
+        return k && p.y < k[1] - 0.6 && p.y + 1.6 > k[0] ? k : null;
+      };
+      const rock = inside(p.x, p.z);
+      if (!rock) continue;
+      const [ux, uz] = d > 0.01 ? [dx / d, dz / d] : [1, 0];
+      let out = 0.5;
+      while (out < 14 && inside(p.x + ux * out, p.z + uz * out)) out += 0.5;
+      const down = p.y + 1.62 - rock[0];
+      if (down < out) p.y -= down;
+      else {
+        p.x += ux * out;
+        p.z += uz * out;
       }
     }
   }
@@ -604,62 +780,87 @@ export class World {
   solidsNear(p: THREE.Vector3, r: number) {
     const out: Solid[] = [];
     const near = (s: Solid) => Math.hypot(s.x - p.x, s.z - p.z) < r + s.hw + s.hd && out.push(s);
-    for (const s of this.solids) near(s);
-    for (const m of this.sectMeshes.values()) for (const s of m.solids) near(s);
+    for (const s of this.wallsAt.within(p.x, p.z, r)) near(s);
+    for (const s of this.sectland.walls.within(p.x, p.z, r)) near(s);
     return out;
   }
 
   zoneName(x: number, z: number, y: number) {
-    for (const q of ISLES) if (Math.hypot(x - q.x, z - q.z) < q.r && y > q.top - 8) return q.main ? 'Isle of First Light' : 'Sky Isle';
+    const isle = isleUnder(x, y, z, 10);
+    if (isle) return isle.name ?? 'Sky Isle';
     if (Math.hypot(x - VILLAGE.x, z - VILLAGE.z) < 80) return 'Jade Hollow';
     if (Math.hypot(x - SECT.x, z - SECT.z) < 90) return 'Cloudrest Terrace';
+    if (Math.hypot(x - TOWN.x, z - TOWN.z) < 112) return 'Cloudharbour';
     if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 60) return 'Mirror Lake';
+    if (y < 20 && this.hf.at(x, z) < 6) return 'Sea of Clouds';
     const b = this.hf.biomeAt(x, z);
     return ZONES.find((q) => q.id === b)?.name ?? 'Azure Plain';
   }
 
+  /** How strongly each land with weather of its own is felt where the player is. */
+  readonly felt: Record<string, number> = {};
   private near: { l: Lamp; d: number }[] = [];
   private crystalLamp: Lamp = { x: SECT.x + HEART[0], y: SECT.h + 4.2, z: SECT.z + HEART[1], r: 19, c: TEAL };
-  /** Give the shaders the six nearest lamps, each fading out before another takes its place. */
+  /** A light held up for a picture, as on a stage: where, how far it reaches, its colour. */
+  key: Lamp | null = null;
+  /** Give the shaders the nearest lamps, each fading out before another takes its place. By day only those in rooms burn, and pearls. */
   private light(at: THREE.Vector3) {
     const near = this.near;
     near.length = 0;
+    const night = U.uNight.value;
+    const reach = lerp(46, 110, smooth(0, 0.1, night));
     const add = (l: Lamp) => {
+      if (night < 0.02 && l.c !== ROOM && l.c !== GLOW) return;
       const d = Math.hypot(l.x - at.x, l.y - at.y, l.z - at.z);
-      if (d < 110) near.push({ l, d });
+      if (d < reach) near.push({ l, d });
     };
     this.lamps.forEach(add);
-    for (const m of this.sectMeshes.values()) m.lamps.forEach(add);
+    for (const m of this.sectland.built.values()) m.lamps.forEach(add);
     if (this.heart.visible) add(this.crystalLamp);
     near.sort((a, b) => a.d - b.d);
-    const end = Math.min(110, near[6]?.d ?? 110);
-    for (let i = 0; i < 6; i++) {
-      const q = near[i];
-      const k = q ? clamp((end - q.d) / (end * 0.18)) * (q.l.c === WARM ? 0.94 + 0.06 * Math.sin(U.uTime.value * 7 + q.l.x) : 1) : 0;
-      if (q) U.uLampP.value[i].set(q.l.x, q.l.y, q.l.z, q.l.r);
-      if (q) U.uLampC.value[i].set(q.l.c[0], q.l.c[1], q.l.c[2]).multiplyScalar(k);
-      else U.uLampC.value[i].set(0, 0, 0);
+    const { key } = this;
+    const most = key ? LAMPS - 1 : LAMPS;
+    const end = Math.min(reach, near[most]?.d ?? reach);
+    const n = Math.min(near.length, most);
+    for (let i = 0; i < n; i++) {
+      const { l, d } = near[i];
+      const k = clamp((end - d) / (end * 0.18)) * (l.c === WARM ? 0.94 + 0.06 * Math.sin(U.uTime.value * 7 + l.x) : 1) * (l.c === ROOM ? Math.max(night, 0.42) : l.c === GLOW ? Math.max(night, 0.7) : night);
+      U.uLampP.value[i].set(l.x, l.y, l.z, l.r);
+      U.uLampC.value[i].set(...l.c).multiplyScalar(k);
     }
+    if (key) {
+      U.uLampP.value[n].set(key.x, key.y, key.z, key.r);
+      U.uLampC.value[n].set(...key.c);
+    }
+    U.uLampN.value = n + (key ? 1 : 0);
   }
 
   update(dt: number, cam: THREE.PerspectiveCamera, yaw: number, focus: THREE.Vector3) {
     U.uTime.value += dt;
     const t = U.uTime.value;
-    this.sky.update(dt, focus);
+    U.uPlayer.value.copy(focus);
+    this.wet(cam.position, focus);
+    this.deep.update(dt, cam, this.sunk);
+    for (const q of ZONES) if (q.id in AIR) this.felt[q.id] = within(q, focus.x, focus.z) * clamp(((AIR[q.id].top ?? 230) - focus.y) / 110);
+    this.sky.breathe(this.felt, dt || 9);
+    this.sky.snow = 0.85 * Math.max(this.felt.aurora ?? 0, this.felt.roof ?? 0, this.felt.frost ?? 0, this.felt.heaven ?? 0);
+    this.sky.update(dt);
     this.terrain.update(cam);
     const hf = Math.atan(Math.tan((cam.fov * Math.PI) / 360) * cam.aspect);
     // Looking steeply down widens the ground footprint.
     const pitch = Math.asin(clamp(cam.matrixWorld.elements[9], -1, 1));
-    this.flora.update(cam.position, yaw, hf + Math.max(0, pitch - 0.3) * 1.4, focus);
+    this.flora.grow(cam.position.x, cam.position.z, this.idle ? 5 : 1.5);
+    this.flora.update(cam.position, yaw, hf + Math.max(0, pitch - 0.3) * 1.4);
     for (const l of this.marks) {
-      const geo = l.shapes?.[0] ?? l.mesh.geometry;
-      if (!geo.boundingSphere) geo.computeBoundingSphere();
-      const bs = geo.boundingSphere!;
-      const cx = l.mesh.position.x + bs.center.x;
-      const cz = l.mesh.position.z + bs.center.z;
-      const away = Math.hypot(cx - cam.position.x, cz - cam.position.z) - bs.radius;
-      l.mesh.visible = away < l.far;
-      if (l.shapes) l.mesh.geometry = l.shapes[away < this.fineR ? 0 : 1];
+      if (!l.ball) {
+        const geo = l.shapes?.[0] ?? l.mesh.geometry;
+        if (!geo.boundingSphere) geo.computeBoundingSphere();
+        l.mesh.updateMatrixWorld();
+        l.ball = geo.boundingSphere!.clone().applyMatrix4(l.mesh.matrixWorld);
+      }
+      const { center: c, radius } = l.ball;
+      l.mesh.visible = Math.hypot(c.x - cam.position.x, c.z - cam.position.z) - radius < l.far;
+      if (l.shapes && l.mesh.visible) l.mesh.geometry = l.shapes[c.distanceTo(cam.position) - radius < Math.max(this.fineR, l.fine ?? 0) ? 0 : 1];
     }
     let next: Fine | null = null;
     let nd = Infinity;
@@ -685,8 +886,16 @@ export class World {
       o.mesh.rotation.y = t;
       o.mesh.position.y = o.y + Math.sin(t * 1.6) * 0.09;
     }
-    if (U.uNight.value > 0.02) this.light(focus);
-    this.meadow.visible = cam.position.y > 150;
+    this.light(focus);
+    this.places.update(dt, cam, this.fineR, this.sky.time);
+    this.life.update(dt, cam);
+    this.skyland.update(cam);
+    this.features.update();
+    this.seacourt.update(cam.position);
+    this.cloister.update(dt);
+    this.wilds.update(dt);
+    // The lights of the north: over the ice every clear night, and seen from the mountains before it.
+    this.sky.aurora = Math.max(this.felt.aurora ?? 0, (this.felt.roof ?? 0) * 0.9, 0.62 * smooth(120, -1100, focus.z));
     this.heart.children[0].rotation.y = t * 0.5;
     this.heart.children[0].position.y = Math.sin(t * 1.3) * 0.18;
     this.riftFx.forEach((m, i) => {
@@ -696,18 +905,6 @@ export class World {
   }
 }
 
-const fallMat = new THREE.ShaderMaterial({
-  uniforms: { uTime: U.uTime, uDetail: U.uDetail, uNight: U.uNight },
-  transparent: true,
-  depthWrite: false,
-  side: THREE.DoubleSide,
-  vertexShader: `varying vec2 vU; void main(){ vU=uv; vec3 p=position; p.x*=1.0+(1.0-uv.y)*1.4; gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.0); }`,
-  fragmentShader: `uniform sampler2D uDetail; uniform float uTime,uNight; varying vec2 vU; void main(){
-    float n=texture2D(uDetail,vec2(vU.x*0.5,vU.y*0.7+uTime*0.22)).r; float m=texture2D(uDetail,vec2(vU.x*0.9+0.4,vU.y*1.6+uTime*0.36)).r;
-    float e=smoothstep(0.0,0.25,vU.x)*smoothstep(1.0,0.75,vU.x);
-    gl_FragColor=vec4(mix(vec3(0.72,0.88,0.92),vec3(1.0),m)*(1.0-uNight*0.6), e*pow(vU.y,0.8)*smoothstep(0.25,0.6,n)*0.85); }`,
-});
-
 function riftMat(o: number) {
   return new THREE.ShaderMaterial({
     uniforms: { uTime: U.uTime, uDetail: U.uDetail, uO: { value: o } },
@@ -716,130 +913,10 @@ function riftMat(o: number) {
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     vertexShader: `varying vec2 vU; void main(){ vU=uv*2.0-1.0; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-    fragmentShader: `uniform sampler2D uDetail; uniform float uTime,uO; varying vec2 vU; void main(){
+    fragmentShader: hdr(`uniform sampler2D uDetail; uniform float uTime,uO; varying vec2 vU; void main(){
       float r=length(vU), a=atan(vU.y,vU.x);
       float n=texture2D(uDetail,vec2(a*0.32+r*0.6-uTime*0.05, r*0.35-uTime*0.09)).g;
       float k=smoothstep(1.0,0.55,r)*smoothstep(0.32,0.7,n+0.25*(1.0-r));
-      gl_FragColor=vec4(mix(vec3(0.75,0.05,0.16),vec3(1.0,0.5,0.28),smoothstep(0.55,0.85,n))*k*1.6, k*uO); }`,
+      gl_FragColor=vec4(mix(vec3(0.75,0.05,0.16),vec3(1.0,0.5,0.28),smoothstep(0.55,0.85,n))*k*1.6, k*uO); }`, 2.4),
   });
-}
-
-function buildSect(s: Site, id: string, lv: number) {
-  const P = SECT_PAL;
-  if (id === 'hall') {
-    hall(s, { w: 13 + lv, d: 8 + lv * 0.5, floors: lv, pal: P, plinth: 1.3, fh: 3.8 });
-    const f = 4 + lv * 0.25 + 3.9;
-    for (const q of [-1, 1]) {
-      ding(s, q * 4.4, f, 0.8, false);
-      potPlant(s, q * (6.2 + lv * 0.5), f - 0.9, '#ee86a8');
-    }
-    // Colours of the sect, flown round the court. Placed from the sect's centre.
-    for (const [x, z, r] of [[-15.5, 14, 0.4], [16, -6, -0.3], [-16.5, -4, 0.2], [12.5, -17.5, 0]]) s.at(x, 0, z, 0, () => banner(s, 0, 0, r));
-  } else if (id === 'alchemy') {
-    hall(s, { w: 7.5, d: 5.5, floors: lv > 1 ? 2 : 1, pal: P });
-    ding(s, -2.9, 6);
-    if (lv > 1) ding(s, 2.9, 6);
-    if (lv > 2) ding(s, 5.9, 3.4, 0.7);
-    for (let i = 0; i < 4; i++) jar(s, -5.6 + (i % 2) * 0.6, -1.6 + Math.floor(i / 2) * 0.65, 0.8 + (i % 3) * 0.15, ['#4a5a5a', '#6a4a3a', '#5a4a6a'][i % 3]);
-    basket(s, -5.5, 0.6, '#3f8a4c', '#a8e07a');
-    basket(s, -5.5, 1.5, '#c0303a', '#ff8a7a');
-    crate(s, 5.6, -1.6, 0.2);
-  } else if (id === 'pavilion') {
-    hall(s, { w: 6.5, d: 6.5, floors: lv, pal: P, open: true, plinth: 0.8 });
-    s.b.cyl(1.7, 1.75, 0.05, 28, { c: '#8a2f2a', c2: '#b8483a', p: [0, 0.9, 0] });
-    for (const r of [1.25, 1.6]) s.f.add(new THREE.TorusGeometry(r, 0.025, 4, 36), { c: '#d9b066', p: [0, 0.935, 0], r: [Math.PI / 2, 0, 0], s: [1, 1, 0.4] });
-    // Scroll table with brush, inkstone and open manual, and four cushions.
-    s.b.box(1.3, 0.09, 0.75, { c: '#5a2c20', kind: 9, p: [0, 1.3, 0] });
-    for (const q of [-1, 1]) {
-      s.f.box(0.1, 0.4, 0.66, { c: '#5a2c20', kind: 9, p: [q * 0.55, 1.08, 0] }).cyl(0.045, 0.045, 0.6, 8, { c: '#efe4c8', p: [q * 0.28, 1.39, 0], r: [Math.PI / 2, 0, 0] });
-      for (const e of [-1, 1]) s.b.cyl(0.3, 0.33, 0.13, 14, { c: '#2f6a68', c2: '#5aa89a', p: [q * 1.15, 0.99, e * 0.62] });
-    }
-    s.f.box(0.54, 0.012, 0.52, { c: '#f6eed8', p: [0, 1.352, 0] });
-    for (let k = 0; k < 5; k++) s.f.box(0.02, 0.006, 0.4, { c: '#3a322c', p: [-0.2 + k * 0.1, 1.362, 0] });
-    s.f.cyl(0.05, 0.06, 0.12, 9, { c: '#5a7a86', p: [0.52, 1.4, -0.24] }).cyl(0.008, 0.012, 0.3, 5, { c: '#8a5e3e', p: [0.52, 1.55, -0.24], r: [0.2, 0, 0.2] }).box(0.16, 0.04, 0.12, { c: '#2a2a2e', p: [0.5, 1.36, 0.16] });
-  } else if (id === 'quarters') {
-    const pal = { ...P, roof: '#39454f', roof2: '#6f8086' };
-    hall(s, { w: 11, d: 5, floors: Math.min(lv, 2), pal, plinth: 0.5 });
-    clothRack(s, -8.2, -0.6, Math.PI / 2);
-    woodpile(s, 7.2, -1.4, Math.PI / 2);
-    barrel(s, 7.2, 0.2);
-    bench(s, 3.4, 4.6, 0);
-    if (lv > 2) s.at(-42 + 0.01, 0.15, 33, Math.PI / 2, () => hall(s, { w: 7, d: 5, pal, plinth: 0.5 }));
-    // Practice yard between the quarters and the hall.
-    s.at(-23, 0.02, -22, 0.7, () => {
-      for (let i = 0; i < Math.min(4, lv + 1); i++) dummy(s, -2.2 + i * 1.5, 0, 0);
-      weaponRack(s, 0, -2.6, 0, 6);
-    });
-  } else if (id === 'garden') {
-    const rows = 2 + lv;
-    for (let r = 0; r < rows; r++) {
-      const z = -3.4 + r * 1.55;
-      s.b.box(8, 0.3, 0.95, { c: '#7a5236', kind: 9, p: [0, 0.15, z] }).box(7.86, 0.1, 0.8, { c: '#3a2a1e', c2: '#4f3a28', p: [0, 0.3, z] });
-      for (let i = 0; i < 26; i++) s.f.ball(0.09, 0, { c: '#3a2a1e', c2: '#5f4632', p: [-3.8 + i * 0.304, 0.34, z + (hash2(i, r) - 0.5) * 0.6], s: [1.2, 0.5, 1] });
-      for (let i = 0; i < 10; i++) for (const e of [-0.2, 0.2]) herb(s, -3.6 + i * 0.8 + (e > 0 ? 0.3 : 0), 0.33, z + e, r % 3, i * 1.7 + e);
-      s.f.box(0.05, 0.6, 0.05, { c: '#7a5236', kind: 9, p: [-4.2, 0.4, z] }).box(0.34, 0.22, 0.03, { c: '#cfae78', kind: 9, p: [-4.2, 0.72, z + 0.03] });
-    }
-    const zz = -4.1 + rows * 1.55;
-    for (const q of [-1, 1]) {
-      const n = Math.ceil((zz + 4) / 1.5);
-      for (let i = 0; i <= n; i++) s.b.cyl(0.07, 0.08, 1.1, 7, { c: '#7a5538', kind: 9, p: [q * 4.7, 0.5, -4.2 + (i / n) * (zz + 4.2)] });
-      for (const y of [0.45, 0.85]) s.b.cyl(0.045, 0.045, zz + 4.4, 7, { c: '#9aa05a', p: [q * 4.7, y, (zz - 4.2) / 2], r: [Math.PI / 2, 0, 0] });
-    }
-    barrel(s, 5.5, -3.2);
-    basket(s, 5.5, -2.2, '#3f8a4c', '#a8e07a');
-  } else if (id === 'vein') {
-    for (let i = 0; i < 5 + lv * 2; i++) {
-      const a = i * 2.4;
-      const r = i ? 0.9 + i * 0.27 : 0;
-      crystals(s, Math.cos(a) * r, Math.sin(a) * r, (i ? 0.8 + ((i * 7) % 5) * 0.14 : 1.5) + lv * 0.1, i + 1);
-    }
-    s.solid(0, 0, 2, 0, 4);
-    s.lamp(0, 1.8, 0, 12, TEAL);
-    // Miners' corner.
-    handcart(s, 4.6, 2.6, 0.5);
-    crate(s, -4.6, 2.4, 0.4);
-    for (const q of [0, 1]) s.f.cyl(0.03, 0.035, 1.1, 6, { c: '#8a5e3e', kind: 9, p: [-4 + q * 0.3, 0.55, 2.9], r: [0.25, 0, q * 0.3 - 0.1] }).box(0.6, 0.06, 0.06, { c: '#4c5258', p: [-4 + q * 0.3 - q * 0.12, 1.06, 3.04], r: [0, 0.3, 0.1] });
-  } else if (id === 'forge') {
-    hall(s, { w: 7, d: 5.5, floors: 1, pal: { ...P, roof: '#3a3436', roof2: '#6e5f5a' }, plinth: 0.4 });
-    s.b.box(1.7, 2.2, 1.7, { c: '#7a746a', kind: 3, p: [5, 1.1, -0.6] }).box(1.15, 4 + lv, 1.15, { c: '#6b6660', kind: 3, p: [5, 3.2 + lv / 2, -0.7] }).box(1.35, 0.2, 1.35, { c: '#8f8a7b', p: [5, 5.2 + lv, -0.7] });
-    // Hearth mouth, coals and flame.
-    s.b.box(1, 0.9, 0.1, { c: '#1a1412', p: [5, 0.95, 0.26] }).box(0.9, 0.24, 0.16, { c: '#ff6a2a', c2: '#ffb04a', kind: 5, p: [5, 0.62, 0.28] });
-    for (let i = 0; i < 9; i++) s.f.add(boulder(1, i), { c: i % 3 ? '#2a2422' : '#ff7a2a', kind: i % 3 ? 6 : 5, p: [4.6 + (i % 5) * 0.2, 0.76, 0.34 + (i % 2) * 0.08], s: 0.1 });
-    for (let i = 0; i < 4; i++) s.f.add(new THREE.ConeGeometry(0.11, 0.5, 5), { c: '#ff6a2a', c2: '#ffe08a', kind: 5, p: [4.65 + i * 0.23, 0.98, 0.33], sway: 0.03 });
-    for (const q of [-1, 1]) s.f.box(0.2, 1.1, 0.24, { c: '#a39d8c', kind: 3, p: [5 + q * 0.62, 0.9, 0.3] });
-    s.f.box(1.5, 0.22, 0.3, { c: '#a39d8c', p: [5, 1.5, 0.3] });
-    // Anvil on its stump, hammer and glowing blank on top, quench trough beside it.
-    s.b.cyl(0.36, 0.42, 0.55, 12, { c: '#6a4a36', kind: 9, p: [-1.9, 0.28, 5.6] }).box(0.36, 0.2, 0.3, { c: '#3c4146', p: [-1.9, 0.65, 5.6] }).box(0.8, 0.2, 0.36, { c: '#4c5258', c2: '#7f8890', p: [-1.9, 0.84, 5.6] }).add(new THREE.ConeGeometry(0.17, 0.5, 9), { c: '#4c5258', c2: '#7f8890', p: [-1.28, 0.86, 5.6], r: [0, 0, -Math.PI / 2] });
-    s.f.box(0.6, 0.03, 0.07, { c: '#ff8a3a', c2: '#ffd08a', kind: 5, p: [-1.85, 0.96, 5.62], r: [0, 0.2, 0] }).cyl(0.025, 0.03, 0.5, 6, { c: '#8a5e3e', p: [-2.05, 1.0, 5.45], r: [0, 0.7, 1.5] }).box(0.12, 0.13, 0.24, { c: '#3a3e42', p: [-1.84, 1.03, 5.27], r: [0, 0.7, 0] });
-    s.b.box(1.3, 0.45, 0.6, { c: '#7a5236', kind: 9.5, p: [-3.7, 0.25, 5.4] }).box(1.18, 0.02, 0.48, { c: '#2a5a64', p: [-3.7, 0.46, 5.4] });
-    s.solid(-1.9, 5.6, 0.5, 0, 1.2);
-    s.solid(-3.7, 5.4, 0.7, 0.35, 0.8);
-    weaponRack(s, 2, 5, 0, Math.min(7, lv + 3));
-    barrel(s, 6.5, 0.6);
-    woodpile(s, 6.9, -1.6, Math.PI / 2);
-    s.solid(5, -0.6, 0.95, 0.95, 6);
-    s.lamp(5, 1.2, 1, 8);
-  } else if (id === 'ward') {
-    const n = 3 + lv;
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * TAU;
-      obelisk(s, Math.cos(a) * 3.2, Math.sin(a) * 3.2, 2.6 + lv * 0.45, -a);
-      // Links of light and bronze chain between neighbours.
-      const b = ((i + 1) / n) * TAU;
-      for (let k = 1; k < 9; k++) {
-        const t = k / 9;
-        const x = Math.cos(a) * 3.2 * (1 - t) + Math.cos(b) * 3.2 * t;
-        const z = Math.sin(a) * 3.2 * (1 - t) + Math.sin(b) * 3.2 * t;
-        s.f.add(new THREE.TorusGeometry(0.1, 0.024, 4, 9), { c: '#a87c3e', c2: '#d9b066', kind: 11, p: [x, 1.75 - Math.sin(t * Math.PI) * 0.45, z], s: [1.4, 0.8, 1], r: [k % 2 ? Math.PI / 2 : 0, -Math.atan2(Math.sin(b) - Math.sin(a), Math.cos(b) - Math.cos(a)), 0] });
-      }
-    }
-    s.b.cyl(3.9, 4, 0.12, 40, { c: '#8f979c', kind: 6, p: [0, 0.14, 0] });
-    for (const r of [3.2, 1.7, 0.7]) s.b.add(new THREE.TorusGeometry(r, 0.05, 4, 40), { c: '#7fe0ff', kind: 5, p: [0, 0.21, 0], r: [Math.PI / 2, 0, 0], s: [1, 1, 0.5] });
-    for (let i = 0; i < 8; i++) {
-      const a = (i * TAU) / 8;
-      s.f.box(1.4, 0.03, 0.06, { c: '#7fe0ff', kind: 5, p: [Math.cos(a) * 2.45, 0.22, Math.sin(a) * 2.45], r: [0, -a, 0] });
-      for (let k = 0; k < 3; k++) for (const e of (i >> k) & 1 ? [-1, 1] : [0]) s.f.box(0.05, 0.03, (i >> k) & 1 ? 0.16 : 0.42, { c: '#c9f4ff', kind: 5, p: [Math.cos(a) * (1 + k * 0.17) - Math.sin(a) * e * 0.13, 0.22, Math.sin(a) * (1 + k * 0.17) + Math.cos(a) * e * 0.13], r: [0, -a, 0] });
-    }
-  }
-  if (id !== 'vein' && id !== 'ward' && id !== 'garden') for (const q of [-1, 1]) lantern(s, q * 1.6, 2.7, 4.4);
 }

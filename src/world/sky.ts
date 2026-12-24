@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { SunLight } from 'three/addons/lights/SunLight.js';
 import { damp, lerp, smooth } from '../core/math';
-import { U } from './materials';
+import { hdr, U } from './materials';
 
 type RGB = [number, number, number];
 interface Key {
@@ -32,10 +33,57 @@ const KEYS: Key[] = [
 ];
 const DOOM = key(0, '#23060f', '#7c2024', '#ff4a2a', '#8c3a34', '#ff8a6a', 1.9, '#b06070', '#40201c', 1.3);
 export const DAY_LENGTH = 780;
+/** How much stronger the sun is, and how much weaker the sky, than the colours above were first chosen for: deeper shade, more shape. */
+const SUN_K = 1.5;
+const SHADE_K = 0.66;
 
+/**
+ * The air of each outer land: the colour the distance takes, how strongly, how much sun gets through, how thick the haze is,
+ * and how much of a storm hangs over it. Above `top` metres (230 unless said) one stands clear of it.
+ */
+export const AIR: Record<string, { tint: RGB; k: number; sun: number; haze: number; storm?: number; top?: number }> = {
+  marsh: { tint: h('#4e6270'), k: 0.5, sun: 0.8, haze: 1.35, storm: 0.62 },
+  ghost: { tint: h('#7a4656'), k: 0.62, sun: 0.55, haze: 1.5 },
+  sun: { tint: h('#ffd58c'), k: 0.34, sun: 1.06, haze: 1.05 },
+  sand: { tint: h('#f3d3a0'), k: 0.42, sun: 1.05, haze: 1.2 },
+  blade: { tint: h('#93a3ac'), k: 0.42, sun: 0.82, haze: 1.3 },
+  heaven: { tint: h('#dbe9f7'), k: 0.2, sun: 1, haze: 0.8 },
+  peach: { tint: h('#ffe3e6'), k: 0.24, sun: 1.02, haze: 1.1 },
+  jade: { tint: h('#dff3ea'), k: 0.16, sun: 1.04, haze: 0.95 },
+  roof: { tint: h('#e4effa'), k: 0.24, sun: 1.02, haze: 0.85, top: 640 },
+  abyss: { tint: h('#7c3c2e'), k: 0.58, sun: 0.62, haze: 1.5, storm: 0.22, top: 460 },
+  sea: { tint: h('#cdeef2'), k: 0.22, sun: 1.06, haze: 0.8 },
+  azure: { tint: h('#cfe6ec'), k: 0.24, sun: 1, haze: 1.15, top: 330 },
+  elder: { tint: h('#86b394'), k: 0.42, sun: 0.82, haze: 1.55 },
+  gorge: { tint: h('#e2f0f0'), k: 0.2, sun: 1.02, haze: 1.1, top: 380 },
+  aurora: { tint: h('#b7d3ee'), k: 0.36, sun: 0.9, haze: 1.1, top: 300 },
+};
 export class Sky {
   group = new THREE.Group();
-  sun = new THREE.DirectionalLight(0xffffff, 3);
+  /** What the land underfoot does to the light. Eased towards by `breathe`. */
+  private air = { tint: [1, 1, 1] as RGB, k: 0, sun: 1, haze: 1, storm: 0 };
+  /** `felt` says how strongly each land with weather of its own is felt here, 0 to 1. */
+  breathe(felt: Record<string, number>, dt: number) {
+    const to = { tint: [0, 0, 0] as RGB, k: 0, sun: 1, haze: 1, storm: 0 };
+    let all = 0;
+    for (const id in felt) {
+      const q = AIR[id];
+      const w = felt[id];
+      if (!q || w <= 0) continue;
+      all += w;
+      for (let i = 0; i < 3; i++) to.tint[i] += q.tint[i] * w;
+      to.k += q.k * w;
+      to.sun += (q.sun - 1) * w;
+      to.haze += (q.haze - 1) * w;
+      to.storm += (q.storm ?? 0) * w;
+    }
+    const a = this.air;
+    const s = 1 - Math.exp(-1.1 * dt);
+    if (all > 0.02) for (let i = 0; i < 3; i++) a.tint[i] = lerp(a.tint[i], to.tint[i] / all, a.k < 0.02 ? 1 : s);
+    for (const f of ['k', 'sun', 'haze', 'storm'] as const) a[f] = lerp(a[f], to[f], s);
+  }
+  /** Two shadow maps, near and far, laid out afresh each frame round what the eye can see. */
+  sun = new SunLight(0xffffff, 3);
   hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1);
   /** 0..1, noon at 0.5. */
   time = 0.34;
@@ -45,21 +93,51 @@ export class Sky {
   /** Storm darkness for tribulations. */
   storm = 0;
   stormTarget = 0;
+  /** How brightly the northern lights burn on a clear night, 0 to 1. */
+  aurora = 0;
+  /** How much of the ground about is snow, which throws the light of the sky back up. */
+  snow = 0;
   /** Brief white-out from lightning. */
   flash = 0;
   private dome: THREE.Mesh;
-  private light = new THREE.Vector3();
+  /** From the land towards the light. It moves in small steps, so shadows hold still in between. */
+  light = new THREE.Vector3(0, 1, 0);
+  private lightTo = new THREE.Vector3();
 
   constructor() {
     const mat = new THREE.ShaderMaterial({
-      uniforms: { ...U, uStorm: { value: 0 }, uMoon: { value: new THREE.Vector3(-0.5, 0.42, -0.75).normalize() }, uFlashS: { value: 0 } } as unknown as Record<string, THREE.IUniform>,
+      uniforms: { ...U, uStorm: { value: 0 }, uMoon: { value: new THREE.Vector3(-0.5, 0.42, -0.75).normalize() }, uAurora: { value: 0 }, uFlashS: { value: 0 } } as unknown as Record<string, THREE.IUniform>,
       side: THREE.BackSide,
       depthWrite: false,
       vertexShader: `varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix*mat4(mat3(viewMatrix))*vec4(position,1.0); gl_Position = p.xyww; }`,
-      fragmentShader: `uniform vec3 uZenith,uHorizon,uGlow,uCloud,uSunDir,uMoon; uniform float uTime,uNight,uDoom,uStorm,uFlashS; uniform sampler2D uDetail; varying vec3 vD;
+      fragmentShader: hdr(`uniform vec3 uZenith,uHorizon,uGlow,uCloud,uSunDir,uMoon; uniform float uTime,uNight,uDoom,uStorm,uFlashS,uAurora; uniform sampler2D uDetail; varying vec3 vD;
         // Heaped clouds standing on the horizon. Longitude wraps on whole tiles, so there is no seam.
         float heap(vec2 p){ return textureLod(uDetail, p, 0.0).g*0.6 + textureLod(uDetail, p*vec2(3.0,2.7)+0.3, 0.0).g*0.27 + textureLod(uDetail, p*vec2(4.0,3.6)+0.7, 0.0).r*0.13; }
         float hs(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+        // One fold of the northern lights over a spot of the sky: a bright hem that wanders, and rays that stand on it.
+        float fold(vec2 p, float t){
+          vec2 w = p + 0.55 * (textureLod(uDetail, p * 0.045 + t * vec2(0.0021, 0.0013), 1.0).rg - 0.5) * vec2(3.4, 3.4);
+          float a = textureLod(uDetail, w * vec2(0.05, 0.021) + t * vec2(0.0011, 0.0), 1.5).g;
+          float line = 1.0 - smoothstep(0.0, 0.05, abs(a - 0.5)), wide = 1.0 - smoothstep(0.0, 0.2, abs(a - 0.5));
+          float ray = textureLod(uDetail, w * vec2(0.36, 0.29) + t * vec2(0.0045, 0.002), 0.0).r;
+          float where = 0.3 + 0.7 * smoothstep(0.36, 0.56, textureLod(uDetail, p * 0.013 + t * 0.0008, 1.0).r);
+          return (line * (0.35 + 1.1 * smoothstep(0.35, 0.75, ray)) + wide * 0.16) * where;
+        }
+        vec3 northern(vec3 n){
+          if (n.y < 0.015) return vec3(0.0);
+          vec3 sum = vec3(0.0);
+          float grain = hs(gl_FragCoord.xy * 0.37);
+          for (int i = 0; i < 22; i++) {
+            float h = (float(i) + grain) / 22.0;
+            vec2 p = n.xz / (n.y + 0.1) * (3.0 + 2.6 * h);
+            // Sharp below, long and thin above; green at the hem, then teal, then violet.
+            float a = smoothstep(0.0, 0.05, h) * exp(-h * 3.1);
+            vec3 c = mix(vec3(0.12, 1.0, 0.42), vec3(0.1, 0.62, 0.86), smoothstep(0.1, 0.45, h));
+            c = mix(c, vec3(0.62, 0.2, 0.86), smoothstep(0.4, 0.95, h));
+            sum += c * a * fold(p, uTime);
+          }
+          return min(sum * 0.36, vec3(0.62, 0.95, 0.8)) * smoothstep(0.015, 0.2, n.y);
+        }
         void main(){
           vec3 n = normalize(vD); float s = max(dot(n,uSunDir),0.0);
           vec3 hor = mix(uHorizon,uGlow,pow(s,5.0)*0.7);
@@ -76,6 +154,8 @@ export class Sky {
             c += vec3(0.45,0.55,0.75)*pow(max(m,0.0),60.0)*0.55*uNight;
             c = mix(c, mix(mc, vec3(1.0,0.3,0.2), uDoom), smoothstep(0.9958,0.9963,m)*uNight);
           }
+          float lights = uAurora * uNight * (1.0 - uStorm) * (1.0 - uDoom);
+          if (lights > 0.01) c += northern(n) * lights;
           // Long brushed clouds.
           if (n.y > 0.01) {
             vec2 p = n.xz/(n.y+0.16);
@@ -102,28 +182,25 @@ export class Sky {
           }
           c = mix(c, c*vec3(0.34,0.36,0.48), uStorm*0.7) + uFlashS*vec3(0.75,0.8,1.0);
           gl_FragColor = vec4(c,1.0);
-        }`,
+        }`),
     });
     this.dome = new THREE.Mesh(new THREE.IcosahedronGeometry(100, 4), mat);
     this.dome.frustumCulled = false;
     this.dome.renderOrder = 0.5;
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(1024, 1024);
-    const cam = this.sun.shadow.camera;
-    cam.left = cam.bottom = -36;
-    cam.right = cam.top = 36;
-    cam.near = 10;
-    cam.far = 320;
-    this.sun.shadow.bias = -0.0006;
-    this.sun.shadow.normalBias = 0.06;
-    this.group.add(this.dome, this.sun, this.sun.target, this.hemi);
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.camera.near = 1;
+    this.sun.shadow.camera.far = 190;
+    this.sun.shadow.bias = -0.00016;
+    this.sun.shadow.normalBias = 0.07;
+    this.group.add(this.dome, this.sun, this.hemi);
   }
 
   get isNight() {
     return this.time < 0.22 || this.time > 0.8;
   }
 
-  update(dt: number, focus: THREE.Vector3) {
+  update(dt: number) {
     this.time = (this.time + dt / DAY_LENGTH) % 1;
     this.doom = damp(this.doom, this.doomTarget, 0.7, dt);
     this.storm = damp(this.storm, this.stormTarget, 0.9, dt);
@@ -143,36 +220,57 @@ export class Sky {
       );
       return out;
     };
-    const st = this.storm;
+    const { air } = this;
+    const st = Math.max(this.storm, air.storm);
     const dark = 1 - st * 0.55;
     mix('zenith', U.uZenith.value);
     mix('horizon', U.uHorizon.value).multiplyScalar(dark);
     mix('glow', U.uGlow.value).multiplyScalar(dark);
     mix('cloud', U.uCloud.value).multiplyScalar(dark);
+    // The land's own colour gathers in the distance first, and least overhead. After dark there is less of it to see.
+    const lum = 0.25 + 0.75 * (1 - Math.max(1 - smooth(0.2, 0.28, t), smooth(0.74, 0.83, t)));
+    for (const [c, w] of [[U.uHorizon.value, 1], [U.uGlow.value, 0.75], [U.uCloud.value, 0.55], [U.uZenith.value, 0.42]] as const) {
+      const q = air.k * w * (1 - d);
+      c.setRGB(lerp(c.r, air.tint[0] * lum, q), lerp(c.g, air.tint[1] * lum, q), lerp(c.b, air.tint[2] * lum, q));
+    }
+    // The northern lights fall on snow and water too.
+    const lights = this.aurora * (1 - smooth(0.2, 0.28, t) + smooth(0.74, 0.83, t)) * (1 - st) * (1 - d) * (0.8 + 0.2 * Math.sin(U.uTime.value * 0.21));
+    U.uZenith.value.g += lights * 0.085;
+    U.uZenith.value.b += lights * 0.045;
+    U.uHorizon.value.g += lights * 0.06;
+    U.uFogD.value = 0.00128 * air.haze;
     mix('sun', this.sun.color).convertSRGBToLinear();
     mix('hemiS', this.hemi.color).convertSRGBToLinear();
     mix('hemiG', this.hemi.groundColor).convertSRGBToLinear();
-    this.sun.intensity = lerp(lerp(a.sunI, b.sunI, k), DOOM.sunI, d) * (1 - st * 0.72) + this.flash * 5;
-    this.hemi.intensity = lerp(lerp(a.hemiI, b.hemiI, k), DOOM.hemiI, d) * (1 - st * 0.35) * 1.25;
+    const { color: over, groundColor: under } = this.hemi;
+    under.setRGB(lerp(under.r, over.r * 0.62, this.snow), lerp(under.g, over.g * 0.72, this.snow), lerp(under.b, over.b * 0.84, this.snow));
+    this.hemi.color.g *= 1 + lights * 0.35;
+    this.hemi.color.r *= 1 - lights * 0.22;
     const night = Math.max(1 - smooth(0.2, 0.28, t), smooth(0.74, 0.83, t));
+    // Sun and moon change places while neither casts any light to speak of.
+    const swap = smooth(0, 0.3, Math.abs(night - 0.5));
+    this.sun.intensity = (lerp(lerp(a.sunI, b.sunI, k), DOOM.sunI, d) * (1 - st * 0.72) * air.sun * (0.25 + 0.75 * swap) + this.flash * 5) * SUN_K;
+    this.hemi.intensity = lerp(lerp(a.hemiI, b.hemiI, k), DOOM.hemiI, d) * (1 - st * 0.35) * 1.25 * lerp(1, air.sun, 0.4) * lerp(SHADE_K, 0.95, night);
     U.uNight.value = night;
     U.uDoom.value = this.doom;
-    // The visual sun arcs; the shadow light never dips low enough to smear shadows.
+    // The visual sun arcs; the light that casts shadows stays a little above the ground.
     const ang = ((t - 0.25) / 0.5) * Math.PI;
     const up = Math.sin(ang);
     U.uSunDir.value.set(Math.cos(ang) * 0.86, Math.max(up, -0.3) * 0.9 + 0.06, 0.42).normalize();
-    if (night > 0.5) this.light.set(-0.5, 0.75, -0.5);
-    else this.light.set(Math.cos(ang) * 0.8, Math.max(up, 0.34), 0.45);
-    this.light.normalize();
-    // Snap to shadow texels so edges do not crawl.
-    const px = 72 / this.sun.shadow.mapSize.x;
-    const fx = Math.round(focus.x / px) * px;
-    const fz = Math.round(focus.z / px) * px;
-    this.sun.target.position.set(fx, focus.y, fz);
-    this.sun.position.copy(this.sun.target.position).addScaledVector(this.light, 150);
+    if (night > 0.5) this.lightTo.set(-0.5, 0.75, -0.5);
+    else this.lightTo.set(Math.cos(ang) * 0.8, Math.max(up, 0.2), 0.45);
+    this.lightTo.normalize();
+    if (this.lightTo.angleTo(this.light) > 0.0016) this.light.copy(this.lightTo);
+    this.sun.position.copy(this.light);
+    const near = this.sun.shadow.getCamera(0) as THREE.OrthographicCamera;
+    U.uSunSpan.value = Math.max(50, near.far - near.near);
+    U.uClear.value = 1 - st;
+    const w = U.uTime.value;
+    U.uVeil.value.set((w * 0.0016) % 1, (w * 0.0006) % 1, 0.62 * (1 - st) * (1 - night * 0.6), 0);
     const u = (this.dome.material as THREE.ShaderMaterial).uniforms;
     u.uStorm.value = st;
+    u.uAurora.value = this.aurora;
     u.uFlashS.value = this.flash;
-    U.uRim.value.copy(this.sun.color).multiplyScalar(0.35 + this.sun.intensity * 0.22);
+    U.uRim.value.copy(this.sun.color).multiplyScalar(0.35 + (this.sun.intensity / SUN_K) * 0.22);
   }
 }

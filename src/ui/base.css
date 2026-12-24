@@ -1,0 +1,41 @@
+/* Shared by the game and by the phone page: colours, letters, keys, jade and ink. */
+:root {
+  --ink: #14201d;
+  --ink2: #22332e;
+  --bone: #f4ecd6;
+  --dim: #c3ccba;
+  --silk: #e6d7b0;
+  --silk2: #d6c292;
+  --gilt: #dcb161;
+  --gilt2: #87601f;
+  --jade: #9fe8cd;
+  --jade2: #2f7a62;
+  --azure: #23495a;
+  --red: #b8372a;
+  --rose: #eeb0bd;
+  --shade: 0 0.06rem 0.16rem rgba(8, 18, 16, 0.92), 0 0 0.5rem rgba(8, 18, 16, 0.5);
+  --brocade: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='42' height='24'%3E%3Cg fill='none' stroke='%23c99a48' opacity='.7'%3E%3Cpath id='a' d='M0 12 7 0h14l7 12-7 12H7z'/%3E%3Cpath d='M5 12l4.500-7.600h9L23 12l-4.500 7.600h-9z' opacity='.55'/%3E%3Cpath d='M28 12h14M21 24l7-12M21 0l7 12'/%3E%3Cpath d='M26 0l4.500 7.600h9L42 3.500M26 24l4.500-7.600h9L42 20.500M0 3.500 2 0M0 20.500 2 24' opacity='.55'/%3E%3C/g%3E%3Cg fill='%23d9ad5c' opacity='.8'%3E%3Ccircle cx='14' cy='12' r='2.200'/%3E%3Ccircle cx='14' cy='7.400' r='1.100'/%3E%3Ccircle cx='14' cy='16.600' r='1.100'/%3E%3Ccircle cx='10' cy='9.700' r='1.100'/%3E%3Ccircle cx='18' cy='9.700' r='1.100'/%3E%3Ccircle cx='10' cy='14.300' r='1.100'/%3E%3Ccircle cx='18' cy='14.300' r='1.100'/%3E%3Ccircle cx='35' cy='0' r='2.200'/%3E%3Ccircle cx='35' cy='24' r='2.200'/%3E%3C/g%3E%3C/svg%3E");
+}
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--silk); }
+body { position: fixed; inset: 0; font: 400 1rem/1.36 'Alegreya Sans', system-ui, sans-serif; font-variant-numeric: lining-nums; color: var(--bone); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+button, input { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: inherit; pointer-events: auto; touch-action: manipulation; }
+h1, h2, h3, h4 { font-family: 'Marcellus', serif; font-weight: 400; }
+ul { list-style: none; padding: 0; }
+.off { display: none !important; }
+.ic { width: 1.5rem; height: 1.5rem; display: block; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+/* Brushed characters. */
+.lettered { font-family: 'Kaushan Script', 'Marcellus', cursive; font-weight: 400; letter-spacing: 0; }
+.hz { width: 1em; height: 1em; display: block; fill: currentColor; flex: none; overflow: visible; }
+.hz polyline { fill: none; stroke: currentColor; stroke-width: 210; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 100 220; }
+@keyframes write { from { stroke-dashoffset: 101; } to { stroke-dashoffset: 0; } }
+.bagua { fill: none; stroke: currentColor; stroke-width: 2.4; }
+/* Keys, carved from bone. */
+.cap { display: inline-grid; place-items: center; min-width: 1.5em; height: 1.5em; padding: 0 0.34em; border-radius: 0.3em; background: linear-gradient(#fdf8e8, #d9cba6); box-shadow: 0 0.13em 0 #927f54, 0 0.22em 0.3em rgba(6, 14, 12, 0.42); color: #1b2925; font: 700 0.92em/1 'Alegreya Sans', sans-serif; text-shadow: none; white-space: nowrap; vertical-align: 0.08em; }
+.cap svg { width: 0.86em; height: 1.08em; fill: none; stroke: #1b2925; stroke-width: 1.8; }
+.cap svg .on { fill: var(--red); stroke: none; }
+.cap.none { opacity: 0.45; }
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 0.01s !important; animation-iteration-count: 1 !important; transition-duration: 0.01s !important; }
+}

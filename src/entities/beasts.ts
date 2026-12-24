@@ -1,9 +1,14 @@
 import * as THREE from 'three';
-import { clamp, lerp, smooth } from '../core/math';
+import { clamp, damp, lerp, smooth } from '../core/math';
 import type { Body } from '../data/content';
 import { blob, Builder, type PartOpts } from '../world/materials';
-import type { Creature } from '../world/models';
-import { Prowl } from './prowl';
+import { loadCreature, MODELS, type Creature } from '../world/models';
+import { Fiend, Flit, FIEND_BONES, FLIT_BONES, STYLES } from './fiend';
+import { SKITTER_BONES, Skitter, SLITHER_BONES, Slither, SOAR_BONES, Soar, Wyrm, WYRM_BONES } from './critters';
+import { FIGURES } from './figure';
+import { Flow } from './flow';
+import { Humanoid } from './humanoid';
+import { GAITS, Prowl, PROWL_BONES } from './prowl';
 import { Rig, type BoneDef } from './rig';
 
 export interface BeastAnim {
@@ -11,11 +16,22 @@ export interface BeastAnim {
   state: 'move' | 'windup' | 'strike' | 'hurt' | 'dead';
   /** 0..1 progress through windup or strike. */
   t: number;
+  /** How high it has hopped, in shares of its size, and how hard it has just come down (0 to 1). */
+  hop?: number;
+  land?: number;
+  /** It holds somebody. */
+  grip?: boolean;
+  /** How far its nose is in the grass, 0 to 1. */
+  graze?: number;
+  /** Which of its faces looks ahead, for one that has three. */
+  face?: number;
+  /** Which blow it is, for bodies that know more than one. */
+  move?: string;
   air?: boolean;
   /** Height of the ground at a place in the world, for a beast that sets its paws on it. */
   ground?: (x: number, z: number) => number;
 }
-type Kind = 'quad' | 'bird' | 'biped';
+type Kind = 'quad' | 'bird' | 'biped' | 'fiend' | 'bat' | 'soar' | 'snake' | 'crawl' | 'sting' | 'wyrm';
 interface Model {
   geo: THREE.BufferGeometry;
   bones: BoneDef[];
@@ -23,6 +39,8 @@ interface Model {
   size: number;
   /** Sculpted beasts are painted. */
   map?: THREE.Texture;
+  relief?: THREE.Texture;
+  stuff?: THREE.Texture;
   tint?: string;
 }
 
@@ -565,35 +583,287 @@ export function useWolf(c: Creature | null) {
   cache.set('wolf', { geo: c.geo, bones: c.bones, map: c.map, kind: 'quad', size });
   cache.set('wolf*', { geo: c.alpha, bones: c.bones, map: c.map, tint: '#a9b2c4', kind: 'quad', size });
 }
-function model(body: Body, boss: boolean): Model {
+/** Whose body stands in for a demon that could not be fetched. */
+const STAND_IN: Partial<Record<Body, Body>> = { ox: 'brute', horse: 'brute', asura: 'lord', hound: 'wolf', bat: 'crane', corpse: 'imp', bride: 'imp', golem: 'brute', dragon: 'wolf', phoenix: 'crane', whitetiger: 'wolf', guardian: 'tortoise', qilin: 'wolf', tiger: 'wolf', serpent: 'wolf', spider: 'wolf', scorpion: 'wolf', deer: 'wolf', hare: 'fox', panda: 'boar', buffalo: 'boar' };
+/** The sculpted bodies: how big each is, and how it moves. */
+export const FIENDS: Record<string, { size: number; kind: Kind; needs: string[] }> = {
+  imp: { size: 1.3, kind: 'fiend', needs: FIEND_BONES },
+  brute: { size: 2.4, kind: 'fiend', needs: FIEND_BONES },
+  lord: { size: 2.6, kind: 'fiend', needs: FIEND_BONES },
+  ox: { size: 2.6, kind: 'fiend', needs: FIEND_BONES },
+  horse: { size: 2.6, kind: 'fiend', needs: FIEND_BONES },
+  asura: { size: 3.5, kind: 'fiend', needs: FIEND_BONES },
+  hound: { size: 1.4, kind: 'quad', needs: PROWL_BONES },
+  bat: { size: 1.9, kind: 'bat', needs: FLIT_BONES },
+  boar: { size: 1.7, kind: 'quad', needs: PROWL_BONES },
+  fox: { size: 1.5, kind: 'quad', needs: PROWL_BONES },
+  tortoise: { size: 2.4, kind: 'quad', needs: PROWL_BONES },
+  crane: { size: 2.6, kind: 'soar', needs: SOAR_BONES },
+  ape: { size: 2.5, kind: 'fiend', needs: FIEND_BONES },
+  tiger: { size: 2.4, kind: 'quad', needs: PROWL_BONES },
+  serpent: { size: 4.6, kind: 'snake', needs: SLITHER_BONES },
+  spider: { size: 2.2, kind: 'crawl', needs: SKITTER_BONES },
+  scorpion: { size: 2.4, kind: 'sting', needs: SKITTER_BONES.filter((n) => n !== 'tail') },
+  golem: { size: 3.2, kind: 'fiend', needs: FIEND_BONES },
+  dragon: { size: 6, kind: 'wyrm', needs: WYRM_BONES },
+  phoenix: { size: 3.6, kind: 'soar', needs: SOAR_BONES },
+  whitetiger: { size: 2.4, kind: 'quad', needs: PROWL_BONES },
+  guardian: { size: 2.8, kind: 'quad', needs: [...PROWL_BONES, 'sn0', 'sn1', 'sn2', 'sn3', 'snh', 'snj'] },
+  qilin: { size: 2.6, kind: 'quad', needs: PROWL_BONES },
+  deer: { size: 1.9, kind: 'quad', needs: PROWL_BONES },
+  hare: { size: 0.7, kind: 'quad', needs: PROWL_BONES },
+  panda: { size: 1.4, kind: 'quad', needs: PROWL_BONES },
+  buffalo: { size: 2.3, kind: 'quad', needs: PROWL_BONES },
+};
+export function useFiend(body: string, c: Creature | null) {
+  if (!c) return;
+  const { size, kind } = FIENDS[body];
+  const m: Model = { geo: c.geo, bones: c.bones, map: c.map, relief: c.relief, stuff: c.stuff, kind, size };
+  cache.set(body, m);
+  // Leaders wear more: tusks, crags, horns, or six tails besides the three.
+  cache.set(body + '*', { ...m, geo: c.alpha });
+}
+/** Bodies that have been asked for, those that have come, and when each was last wanted, in seconds of play. */
+const asked = new Map<string, Promise<void>>();
+const here = new Set<string>();
+const wanted = new Map<string, number>();
+/** Their pictures, until the graphics card has them. */
+const unseen: THREE.Texture[] = [];
+let line: Promise<unknown> = Promise.resolve();
+/** Whether a body can be worn. Wolves and people are always at hand. */
+export const bodyHere = (b: string) => !(b in FIENDS) || here.has(b);
+/** Fetches a body, one after another so that no two are unpacked in the same moment. A file that will not come leaves its stand-in. */
+export function bringBody(b: string, now = 0): Promise<void> {
+  if (!(b in FIENDS)) return Promise.resolve();
+  wanted.set(b, Math.max(now, wanted.get(b) ?? 0));
+  let p = asked.get(b);
+  if (!p) {
+    line = p = Promise.all([loadCreature(MODELS[`../assets/${b}.glb`], FIENDS[b].needs), line]).then(([c]) => {
+      useFiend(b, c);
+      if (c) for (const t of [c.map, c.relief, c.stuff]) if (t) unseen.push(t);
+      here.add(b);
+    });
+    asked.set(b, p);
+  }
+  return p;
+}
+/** The next picture the card should be given, so that it does not have to take them all when the beast first shows. */
+export const nextPicture = () => unseen.shift();
+/** How many bodies are kept at hand, and for how long one that nobody has asked for is still among them. */
+const [KEEP, LINGER] = [9, 40];
+/** One body that may go: too many are here, nobody wears it, and it is the one that has been left alone the longest. */
+export function idleBody(now: number, worn: (b: string) => boolean): string | null {
+  if (here.size <= KEEP) return null;
+  let [out, since] = [null as string | null, now - LINGER];
+  for (const b of here) if ((wanted.get(b) ?? 0) < since && !worn(b)) [out, since] = [b, wanted.get(b) ?? 0];
+  return out;
+}
+export function dropBody(b: string) {
+  const [m, lead] = [cache.get(b), cache.get(b + '*')];
+  for (const k of [b, b + '*']) cache.delete(k);
+  asked.delete(b);
+  here.delete(b);
+  m?.geo.dispose();
+  lead?.geo.dispose();
+  for (const t of [m?.map, m?.relief, m?.stuff]) {
+    t?.dispose();
+    if (t && unseen.includes(t)) unseen.splice(unseen.indexOf(t), 1);
+  }
+}
+function model(body: Exclude<Body, 'cultivator'>, boss: boolean): Model {
   const key = body + (boss ? '*' : '');
   let m = cache.get(key);
   if (!m) {
-    m = body === 'wolf' || body === 'fox' ? canine(body, boss) : body === 'boar' ? boar(boss) : body === 'tortoise' ? tortoise(boss) : body === 'crane' ? crane() : biped(body);
-    cache.set(key, m);
+    const b = STAND_IN[body] ?? body;
+    m = b === 'wolf' || b === 'fox' ? canine(b, boss) : b === 'boar' ? boar(boss) : b === 'tortoise' ? tortoise(boss) : b === 'crane' ? crane() : biped(b as 'imp');
+    // Until the real one is here this is only lent.
+    if (bodyHere(body)) cache.set(key, m);
   }
   return m;
 }
 
-export class BeastModel {
+/** Whatever an enemy wears: a body on a rig that can be moved. */
+export interface EnemyModel {
+  body: Body;
+  rig: Rig;
+  animate(dt: number, a: BeastAnim): void;
+  /** Who wants to know when one of its feet comes down hard. */
+  tread?(f?: () => void): void;
+}
+/** A fallen cultivator fights with the same body and gestures as the hero, empty-handed. */
+class Fallen implements EnemyModel {
+  body: Body = 'cultivator';
+  private human = new Humanoid({ female: false, robe: '#a9abbd', trim: '#6b2733', inner: '#26252e', hair: '#141118', eye: '#ff3b30', style: 'long', mark: '#a81f2c', skin: '#dcd9e4', figure: 'demon' }, 'none');
+  rig = this.human.rig;
+  animate(dt: number, a: BeastAnim) {
+    const act = a.state === 'windup' ? 'raise' : a.state === 'strike' ? 'cast' : a.state === 'hurt' ? 'hurt' : null;
+    this.human.animate(dt, { mode: a.state === 'dead' ? 'dead' : 'ground', speed: a.speed, act: act && { name: act, t: a.t }, ground: a.ground });
+  }
+}
+const [aim, turned] = [new THREE.Quaternion(), new THREE.Euler()];
+/** Sculpted like the people, but the dead have ways of their own: whatever is not said here they do as people do. */
+abstract class Ghost implements EnemyModel {
+  protected t = Math.random() * 9;
+  protected wind = 0;
+  protected hit = 0;
+  protected hurt = 0;
+  protected dead = 0;
+  protected go = 0;
+  private flow: Flow;
+  rig: Rig;
+  constructor(public body: Body, protected human: Humanoid) {
+    this.rig = human.rig;
+    // Clothes and hair have a will of their own already.
+    this.flow = new Flow(this.rig.bones, /^(sk\d|hair|scarf)/);
+    const ready = this.rig.onReset;
+    this.rig.onReset = () => {
+      ready?.();
+      this.flow.reset();
+      this.wind = this.hit = this.hurt = this.dead = this.go = 0;
+    };
+  }
+  animate(dt: number, a: BeastAnim) {
+    this.t += dt;
+    this.flow.before();
+    this.human.animate(dt, { mode: a.state === 'dead' ? 'dead' : 'ground', speed: 0, act: a.state === 'hurt' ? { name: 'hurt', t: a.t } : null, ground: a.ground });
+    this.wind = damp(this.wind, a.state === 'windup' ? smooth(0, 0.6, a.t) : 0, a.state === 'strike' ? 30 : 11, dt);
+    this.hit = damp(this.hit, a.state === 'strike' ? 1 : 0, a.state === 'strike' ? 24 : 6, dt);
+    this.hurt = damp(this.hurt, a.state === 'hurt' ? 1 : 0, 14, dt);
+    this.dead = damp(this.dead, a.state === 'dead' ? 1 : 0, 9, dt);
+    this.go = damp(this.go, clamp(a.speed / 4), 6, dt);
+    this.pose(a, 1 - this.dead, this.rig.bones);
+    this.flow.after(dt, a);
+  }
+  protected abstract pose(a: BeastAnim, live: number, b: Record<string, THREE.Bone>): void;
+  /** Turns a bone towards an angle by the share k. */
+  protected to(b: THREE.Bone, k: number, x: number, y = 0, z = 0) {
+    b.quaternion.slerp(aim.setFromEuler(turned.set(x, y, z, b.rotation.order)), k);
+  }
+  protected fingers(s: 'L' | 'R', k: number, curl: number) {
+    const { bones: b } = this.rig, q = s === 'L' ? 1 : -1;
+    // They were made closed about a hilt; turned outwards they open.
+    this.to(b['fing' + s], k, 0, 0, q * (0.35 - curl * 0.4));
+    this.to(b['tips' + s], k, 0, 0, q * (1.15 - curl * 0.8));
+    this.to(b['ends' + s], k, 0, 0, q * (0.95 - curl * 0.7));
+    this.to(b['thumb' + s], k, 0.1, q * -0.3, q * 0.4);
+  }
+  protected trail(k: number, sway: number) {
+    const b = this.rig.bones;
+    for (const n in b) {
+      const m = /^sk(\d)(\d)$/.exec(n);
+      if (m) b[n].rotation.x += k * (m[2] === '1' ? 1 : 0.45) + Math.sin(this.t * 1.7 + +m[1] * 1.3 - +m[2]) * sway;
+      else if (/^hair[LR]?[123]$/.test(n)) b[n].rotation.x += k * 0.5 + Math.sin(this.t * 1.3 - +n.slice(-1) + (n[4] === 'L' ? 1 : 0)) * sway;
+    }
+  }
+}
+/** Stiff as a board, arms held out, it goes by leaps. */
+class Hopper extends Ghost {
+  constructor() {
+    super('corpse', new Humanoid({ female: false, robe: '#22386a', trim: '#7fa5b8', inner: '#33405c', hair: '#17191d', eye: '#b4c2b8', style: 'long', skin: '#b4c0b2', figure: 'corpse' }, 'none'));
+  }
+  protected pose(a: BeastAnim, live: number, b: Record<string, THREE.Bone>) {
+    const { t, wind, hit, hurt } = this;
+    const hop = a.hop ?? 0, land = a.land ?? 0;
+    const twitch = Math.sin(t * 31) * Math.max(0, Math.sin(t * 1.9) - 0.93) * 2;
+    // The knees hardly give, only when it comes down or gathers itself.
+    const give = (land * 0.5 + wind * 0.5) * live, up = clamp(hop * 3) * live;
+    b.hips.position.y += hop - (1 - Math.cos(give)) * 0.86 * live;
+    b.hips.rotation.x += (0.05 + wind * 0.16 - up * 0.1 + hit * 0.12) * live;
+    b.chest.rotation.x += (-wind * 0.2 + hit * 0.22 + land * 0.12 - hurt * 0.2) * live;
+    b.head.rotation.x += (wind * 0.1 - land * 0.14 + twitch * 0.2) * live;
+    b.head.rotation.z += (0.09 + twitch) * live;
+    for (const [s, q] of [['L', 1], ['R', -1]] as const) {
+      this.to(b['uArm' + s], live, -1.42 - wind * 0.45 + hit * 0.12 + land * 0.12 - hop * 0.15 + Math.sin(t * 1.1 + q) * 0.02, q * (a.grip ? 0.32 : 0.04) * -1, q * (0.03 + wind * 0.12 - (a.grip ? 0.2 : 0)));
+      this.to(b['fArm' + s], live, -0.06 - wind * 0.25 - (a.grip ? 0.55 : 0), 0, 0);
+      this.to(b['hand' + s], live, 0.16 + wind * 0.5 - hit * 0.4 + twitch * 0.5, 0, 0);
+      this.fingers(s, live, a.grip ? 0.8 : 0.12 + wind * 0.3);
+      this.to(b['thigh' + s], live, -give - up * 0.12, 0, 0);
+      this.to(b['shin' + s], live, give * 2 + up * 0.34, 0, 0);
+      this.to(b['knee' + s], live, give + up * 0.17, 0, 0);
+      this.to(b['foot' + s], live, -give + up * 0.5, 0, 0);
+    }
+    this.trail((up * -0.12 + land * 0.1) * live, 0.012 * live);
+  }
+}
+/** Her feet do not reach the ground, and her clothes hang in a wind nobody else can feel. */
+class Mourner extends Ghost {
+  constructor() {
+    super('bride', new Humanoid({ female: true, robe: '#a81826', trim: '#160a10', inner: '#160a10', hair: '#100c12', eye: '#b80f20', style: 'long', skin: '#f0eff4', figure: 'bride' }, 'none'));
+  }
+  protected pose(a: BeastAnim, live: number, b: Record<string, THREE.Bone>) {
+    const { t, wind, hit, hurt, go } = this;
+    const call = a.move === 'raise' ? 1 : 0, cry = wind * (1 - call), call_ = Math.max(wind, hit) * call, cast = hit * (1 - call);
+    b.hips.position.y += (0.26 + Math.sin(t * 1.35) * 0.055 + call_ * 0.4) * live;
+    b.hips.rotation.x += (0.06 + go * 0.3 - cry * 0.22 + cast * 0.24 - call_ * 0.18) * live;
+    b.hips.rotation.z += Math.sin(t * 0.8) * 0.04 * live;
+    b.chest.rotation.x += (-cry * 0.25 + cast * 0.25 - call_ * 0.25 - hurt * 0.25 - go * 0.1) * live;
+    // Her head hangs to one side until she has chosen somebody.
+    const calm = 1 - Math.max(wind, hit);
+    b.head.rotation.x += (0.14 * calm - go * 0.16 - call_ * 0.35 + cry * 0.12) * live;
+    b.head.rotation.z += (0.2 * calm * (0.8 + 0.2 * Math.sin(t * 0.7)) + Math.sin(t * 23) * 0.03 * cry) * live;
+    for (const [s, q] of [['L', 1], ['R', -1]] as const) {
+      const lag = Math.sin(t * 1.1 + q * 0.9);
+      const reach = q > 0 ? go : go * 0.45;
+      let [x, y, z, f, h] = [-0.12 + lag * 0.05 - reach * 1.15, 0, 0.2 + 0.05 * lag, -0.42 + reach * 0.25, 0.55 - reach * 0.4];
+      const mix = (k: number, v: number[]) => ([x, y, z, f, h] = [x, y, z, f, h].map((c, i) => c + (v[i] - c) * k));
+      mix(cry, [-0.75, 0, 1.15, -0.9, -0.5]);
+      mix(cast, [-1.5, -0.12, 0.05, -0.05, -0.35]);
+      mix(call_, [-2.2 + lag * 0.06, 0, 0.75, -0.35, -0.8]);
+      this.to(b['uArm' + s], live, x, q * y, q * z);
+      this.to(b['fArm' + s], live, f, 0, 0);
+      this.to(b['hand' + s], live, h, 0, 0);
+      this.fingers(s, live, 0.25 + cry * 0.4 - cast * 0.3);
+      this.to(b['thigh' + s], live, 0.1 + go * 0.2 + q * 0.05 * lag, 0, 0);
+      this.to(b['shin' + s], live, 0.28 + go * 0.3, 0, 0);
+      this.to(b['knee' + s], live, 0.14 + go * 0.15, 0, 0);
+      this.to(b['foot' + s], live, 0.85, 0, 0);
+    }
+    this.trail((0.05 + go * 0.4 - cast * 0.15 + call_ * 0.05) * live, 0.06 * live);
+  }
+}
+export function enemyModel(body: Body, boss: boolean): EnemyModel {
+  if (body === 'cultivator') return new Fallen();
+  if (body === 'corpse' && FIGURES.corpse) return new Hopper();
+  if (body === 'bride' && FIGURES.bride) return new Mourner();
+  return new BeastModel(body, boss);
+}
+
+class BeastModel implements EnemyModel {
   rig: Rig;
   private kind: Kind;
   private ph = Math.random() * 6;
   private t = Math.random() * 9;
   private tails: number;
-  private prowl?: Prowl;
-  constructor(public body: Body, boss = false) {
+  private mover?: { animate(dt: number, a: BeastAnim): void; onStep?: () => void };
+  private flow?: Flow;
+  tread(f?: () => void) {
+    if (this.mover) this.mover.onStep = f;
+  }
+  constructor(public body: Exclude<Body, 'cultivator'>, boss = false) {
     const m = model(body, boss);
     this.kind = m.kind;
     this.tails = m.bones.filter((b) => b[0][0] === 't' && /\d/.test(b[0])).length;
-    this.rig = new Rig(m.geo, m.bones, { outline: m.map ? 0.006 : 0.01, size: m.size, map: m.map, tint: m.tint });
-    if (m.map) this.prowl = new Prowl(this.rig, m.bones);
+    this.rig = new Rig(m.geo, m.bones, { outline: m.map ? 0.006 : 0.01, size: m.size, map: m.map, tint: m.tint, relief: m.relief, stuff: m.stuff });
+    if (m.kind === 'fiend') this.mover = new Fiend(this.rig, m.bones, STYLES[body]);
+    else if (m.kind === 'bat') this.mover = new Flit(this.rig);
+    else if (m.kind === 'soar') this.mover = new Soar(this.rig, body === 'phoenix' ? 0.62 : 1);
+    else if (m.kind === 'wyrm') this.mover = new Wyrm(this.rig, m.bones);
+    else if (m.kind === 'snake') this.mover = new Slither(this.rig, m.bones);
+    else if (m.kind === 'crawl' || m.kind === 'sting') this.mover = new Skitter(this.rig, m.bones, m.kind === 'sting');
+    else if (m.map) this.mover = new Prowl(this.rig, m.bones, GAITS[body]);
+    if (this.mover) {
+      this.flow = new Flow(this.rig.bones);
+      const ready = this.rig.onReset;
+      this.rig.onReset = () => (ready?.(), this.flow?.reset());
+    }
   }
 
   animate(dt: number, a: BeastAnim) {
     const r = this.rig;
-    if (this.prowl) {
-      this.prowl.animate(dt, a);
+    if (this.mover && this.flow) {
+      this.flow.before();
+      this.mover.animate(dt, a);
+      this.flow.after(dt, a);
       r.fx.uFlash.value = Math.max(0, r.fx.uFlash.value - dt * 6);
       return;
     }

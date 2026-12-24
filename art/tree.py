@@ -3,7 +3,8 @@
     blender -b --factory-startup --python art/tree.py -- src/assets/blossom.glb blossom
     blender -b --factory-startup --python art/tree.py -- src/assets/pine.glb pine
 
-and likewise for maple, bamboo and snowpine.
+and likewise for maple, bamboo, snowpine and ginkgo. `suntree` is Fusang, the mulberry of the ten suns: two trunks
+leaning on one another, made at a tenth of its size. The game hangs the suns where `SUNS` puts them.
 
 Metres, z up. The trunk is sculpted finely, then painted onto a light copy. The foliage is flat cards round dark
 hearts: flowers and needles are modelled one by one, photographed from above and printed on the cards.
@@ -31,8 +32,8 @@ scene = bpy.context.scene
 rng = random.Random(7)
 V = Vector
 Q90 = math.pi / 2
-PINE, MAPLE, BAMBOO, SNOW = (KIND == k for k in ('pine', 'maple', 'bamboo', 'snowpine'))
-if KIND not in ('blossom', 'pine', 'maple', 'bamboo', 'snowpine'):
+PINE, MAPLE, BAMBOO, SNOW, GINKGO, SUN = (KIND == k for k in ('pine', 'maple', 'bamboo', 'snowpine', 'ginkgo', 'suntree'))
+if KIND not in ('blossom', 'pine', 'maple', 'bamboo', 'snowpine', 'ginkgo', 'suntree'):
     raise SystemExit(f'No such tree: {KIND}')
 # How many faces the trunk keeps, and which clumps stay when seen from afar.
 FACES, AFAR = 860, (0, 1, 2, 3, 4)
@@ -65,6 +66,41 @@ elif BAMBOO:
         LIMBS.append(([(x * q * k + x * lean * s, y * q * k + y * lean * s, z) for k, s, z in ((1, 0, -0.4), (1.05, 0.03, tall * 0.35), (1.15, 0.35, tall * 0.7), (1.3, 1.15, tall * 0.93), (1.4, 1.9, tall))], [0.105, 0.1, 0.075, 0.04, 0.012]))
     CLUMPS, CARD, RIDGES, TWIST = [], 0.78, 0, 0
     BARK = dict(dark='#5f8f3e', mid='#7fae4e', light='#b7cf74', grime='#36531f', edge=0.4, tone=0.3, stretch=(9, 9, 0.35), bands=(2, 1 / 0.72))
+elif SUN:
+    # Two trunks wound round each other from one spread of roots, nine great boughs below and a leader above.
+    LIMBS, CLUMPS, SUNS = [], [], []
+    for s in (0, math.pi):
+        pts, rad = [], []
+        for i in range(11):
+            t = i / 10
+            a, q = s + t * 6.4, (0.62 + 0.3 * math.sin(min(1, t * 1.7) * math.pi)) * (1 - t * 0.6)
+            pts.append((math.cos(a) * q, math.sin(a) * q, -0.6 + 9.2 * t))
+            rad.append(0.5 * (1 - t) ** 0.7 + 0.17)
+        LIMBS.append((pts, rad))
+    LIMBS.append(([(0, 0, 7.6), (0.1, 0.05, 8.6), (-0.1, 0, 9.8), (0.05, 0, 11)], [0.3, 0.24, 0.16, 0.05]))
+    for i in range(9):
+        a = i * 2.39996 + 0.5
+        z, L = 3.5 + (i * 5 % 9) * 0.44, 5.3 - (i * 5 % 9) * 0.27
+        d, e = V((math.cos(a), math.sin(a), 0)), V((-math.sin(a), math.cos(a), 0))
+        bow = 0.45 if i % 2 else -0.4
+        p = [d * 0.35 + V((0, 0, z)), d * L * 0.3 + e * bow * 0.5 + V((0, 0, z + 0.32)), d * L * 0.62 + e * bow + V((0, 0, z + 0.42)), d * L * 0.88 + e * bow * 0.6 + V((0, 0, z + 0.95)), d * L + V((0, 0, z + 1.5))]
+        LIMBS.append(([tuple(q) for q in p], [0.44, 0.34, 0.25, 0.16, 0.05]))
+        # A lesser bough forks off each great one.
+        f = d * L * 0.5 - e * bow
+        LIMBS.append(([tuple(d * L * 0.36 + e * bow * 0.6 + V((0, 0, z + 0.34))), tuple(f + V((0, 0, z + 0.8))), tuple(f * 1.24 - e * bow * 1.5 + V((0, 0, z + 1.45)))], [0.2, 0.14, 0.04]))
+        CLUMPS += [(tuple(d * L * 0.99 + V((0, 0, z + 1.6))), (1.45, 1.35, 0.62), 40), (tuple(f * 1.26 - e * bow * 1.5 + V((0, 0, z + 1.6))), (1.2, 1.15, 0.52), 30), (tuple(d * L * 0.66 + e * bow * 1.3 + V((0, 0, z + 1.05))), (1.05, 1.0, 0.44), 24)]
+        SUNS.append(tuple(d * L * 0.8 + e * bow * 1.1 + V((0, 0, z - 0.1))))
+    CLUMPS += [((0, 0, 11.1), (1.7, 1.6, 0.85), 50), ((1.1, 0.7, 9.9), (1.4, 1.3, 0.6), 34), ((-1.2, 0.3, 9.7), (1.4, 1.3, 0.6), 34), ((0.2, -1.3, 9.5), (1.35, 1.25, 0.58), 32), ((0.3, 1.5, 9.1), (1.2, 1.1, 0.5), 26)]
+    SUNS.append((0.0, 0.0, 12.3))
+    # Roots grip the islet and run on down into the water.
+    for i in range(11):
+        a = i / 11 * math.tau + 0.2 * math.sin(i * 7)
+        d, e, L = V((math.cos(a), math.sin(a), 0)), V((-math.sin(a), math.cos(a), 0)), 2.6 + 1.1 * (i * 4 % 7) / 7
+        w = 0.35 * math.sin(i * 5)
+        LIMBS.append(([tuple(d * 0.35 + V((0, 0, 0.95))), tuple(d * 0.95 + V((0, 0, 0.34))), tuple(d * L * 0.55 + e * w + V((0, 0, 0.17))), tuple(d * L * 0.82 - e * w * 0.6 + V((0, 0, 0.0))), tuple(d * L + V((0, 0, -0.42)))], [0.42, 0.34, 0.23, 0.16, 0.07]))
+    CARD, RIDGES, TWIST, FACES = 0.66, 17, 0.8, 5200
+    AFAR = tuple(range(len(CLUMPS)))
+    BARK = dict(dark='#5a3a24', mid='#80563a', light='#c39058', grime='#22130c', moss=0.0, cracks=0.0, edge=0.75, tone=0.0, stretch=(3.2, 3.2, 0.4), grade=(2, 0.2, 9, '#e8b868', 0.0))
 elif SNOW:
     LIMBS = [([(0, 0, -0.6), (0.05, 0, 0.5), (0.02, 0.05, 2), (0.04, 0, 5), (0, 0, 8.3)], [0.44, 0.3, 0.2, 0.09, 0.03])]
     CLUMPS, CARD, RIDGES, TWIST, FACES = [], 0.6, 15, 0.2, 240
@@ -91,6 +127,11 @@ else:
         LIMBS = [([(-x * 1.12, y * 1.1, z * 0.96) for x, y, z in p], q) for p, q in LIMBS]
         CLUMPS = [((-x * 1.12, y * 1.1, z * 0.96), (sx * 1.08, sy * 1.08, sz * 0.86), n) for (x, y, z), (sx, sy, sz), n in CLUMPS]
         BARK.update(dark='#43352c', mid='#66534a', light='#94806f', grime='#1d1510')
+    if GINKGO:
+        # Taller and narrower, its boughs reaching up.
+        LIMBS = [([(y * 0.8, x * 0.8, z * 1.16) for x, y, z in p], q) for p, q in LIMBS]
+        CLUMPS = [((y * 0.8, x * 0.8, z * 1.16), (sx * 0.9, sy * 0.9, sz * 1.08), n) for (x, y, z), (sx, sy, sz), n in CLUMPS] + [((0.1, 0, 8.4), (0.95, 0.9, 0.9), 30)]
+        BARK.update(dark='#4c4238', mid='#74675a', light='#a89882', grime='#211b16')
 
 
 def bend(pts, rad, n):
@@ -174,7 +215,7 @@ if BAMBOO:
         limb(bm, pts, rad, 8, 5, False)
     trunk = mesh('trunk', bm)
 else:
-    fine = applied(raw, 'REMESH', mode='VOXEL', voxel_size=0.035 if DRAFT else 0.022, use_smooth_shade=True)
+    fine = applied(raw, 'REMESH', mode='VOXEL', voxel_size=(0.035 if DRAFT else 0.022) * (1.5 if SUN else 1), use_smooth_shade=True)
     bpy.data.objects.remove(raw)
     trunk = applied(fine, 'DECIMATE', ratio=min(1, FACES / (2 * len(fine.data.polygons))))
 bm = bmesh.new()
@@ -189,8 +230,8 @@ say(f'trunk: {len(fine.data.polygons)} faces sculpted, {len(trunk.data.polygons)
 
 # From afar: a few plain limbs, painted from the same sculpture.
 bm = bmesh.new()
-for i, (pts, rad) in enumerate(LIMBS[:3]):
-    limb(bm, pts, [r * (1.6 if BAMBOO else 1.15) for r in rad], 4 if i == 0 else 2, 4 if i == 0 else 3, False)
+for i, (pts, rad) in enumerate([q for k, q in enumerate(LIMBS) if k < 3 or k % 2 and k < 21] if SUN else LIMBS[:3]):
+    limb(bm, pts, [r * (1.6 if BAMBOO else 1.15) for r in rad], (9 if i < 2 else 4) if SUN else 4 if i == 0 else 2, 6 if SUN and i < 2 else 4 if i == 0 or SUN else 3, False)
 bmesh.ops.triangulate(bm, faces=bm.faces)
 twig = mesh('twig', bm)
 twig.data.polygons.foreach_set('use_smooth', [True] * len(twig.data.polygons))
@@ -303,6 +344,42 @@ def palm(press, at, n, r, shade):
     press.add([m @ V((0, -s, 0)), m @ V((0, s, 0)), m @ V((-0.55 * r, s, -0.05 * r)), m @ V((-0.55 * r, -s, -0.05 * r))], [(0, 1, 2, 3)], [srgb('#8a2a1c')] * 4)
 
 
+def fan(press, at, n, r, shade):
+    """A ginkgo leaf: a fan on a stalk, split in the middle and frilled along its edge."""
+    m = Matrix.Translation(at) @ facing(n, rng.uniform(0, math.tau))
+    root, mid, rim = blend('#b9962a', '#d8b23a', shade), blend('#d99c1c', '#f6cf4a', shade), blend('#e6a81e', '#fff09a', shade)
+    pts, cols = [m @ V((-0.35 * r, 0, 0))], [root]
+    for k in range(11):
+        a = (k - 5) * 0.225
+        L = r * (0.98 + 0.07 * (k % 2)) * (0.72 if k == 5 else 1)
+        for q, c in ((0.5, mid), (1.0, rim)):
+            pts.append(m @ V((-0.35 * r + math.cos(a) * L * q, math.sin(a) * L * q, (0.1 * (k % 2) - 0.12 * abs(k - 5) / 5) * r * q)))
+            cols.append(c)
+    f = [(0, 1 + k * 2, 3 + k * 2) for k in range(10)] + [(1 + k * 2, 2 + k * 2, 4 + k * 2, 3 + k * 2) for k in range(10)]
+    press.add(pts, f, cols)
+    s = r * 0.035
+    press.add([m @ V((-0.33 * r, -s, 0)), m @ V((-0.33 * r, s, 0)), m @ V((-r, s, -0.05 * r)), m @ V((-r, -s, -0.05 * r))], [(0, 1, 2, 3)], [srgb('#a8842a')] * 4)
+
+
+def mulberry(press, at, n, r, shade):
+    """A leaf of the sun tree: a toothed heart of beaten gold, bright along the veins."""
+    m = Matrix.Translation(at) @ facing(n, rng.uniform(0, math.tau))
+    vein, mid, rim = blend('#ffd76a', '#fff6c4', shade), blend('#b8741a', '#eeb23a', shade), blend('#d8912a', '#ffd968', shade)
+    pts, cols = [m @ V((-0.5 * r, 0, 0)), m @ V((0.72 * r, 0, -0.06 * r))], [vein, rim]
+    out = [(-0.72, 0.2), (-0.78, 0.44), (-0.5, 0.66), (-0.12, 0.62), (0.2, 0.46), (0.48, 0.26)]
+    for s in (-1, 1):
+        for i, (x, y) in enumerate(out):
+            q = 1.06 if i % 2 else 0.95
+            pts.append(m @ V((x * r * q, s * y * r * q, 0.09 * r)))
+            cols.append(rim if i % 2 else mid)
+    f = []
+    for b in (2, 8):
+        f += [(0, b + i, b + i + 1) for i in range(5)] + [(0, b + 5, 1)]
+    press.add(pts, f, cols)
+    s = r * 0.03
+    press.add([m @ V((-0.5 * r, -s, 0.03 * r)), m @ V((-0.5 * r, s, 0.03 * r)), m @ V((0.66 * r, 0, 0.0))], [(0, 1, 2)], [vein] * 3)
+
+
 def blade(press, at, d, L, shade):
     """A bamboo leaf: long, pointed and folded along its middle."""
     d = d.normalized()
@@ -407,9 +484,10 @@ def spray(which):
     if BAMBOO or SNOW:
         return (spray_bamboo if BAMBOO else spray_snow)(which)
     p = Press()
-    bloom, grow = (palm, 1.42) if MAPLE else (flower, 1)
+    bloom, grow = (palm, 1.42) if MAPLE else (fan, 1.3) if GINKGO else (mulberry, 1.3) if SUN else (flower, 1)
+    leafy_ = MAPLE or GINKGO or SUN
     if which == 0:
-        n = 13 if PINE else 64 if MAPLE else 34
+        n = 13 if PINE else 64 if leafy_ else 34
         for i in range(n):
             q = math.sqrt((i + 0.4) / n)
             a = i * 2.39996 + rng.uniform(-0.25, 0.25)
@@ -417,8 +495,8 @@ def spray(which):
             if PINE:
                 tuft(p, at, V((at.x * 1.6, at.y * 1.6, 0.55)), 0.19, 0.35 + 0.65 * rng.random())
             else:
-                bloom(p, at + V((0, 0, rng.uniform(-0.03, 0.03))), V((at.x * 1.5 + rng.uniform(-0.3, 0.3), at.y * 1.5 + rng.uniform(-0.3, 0.3), 1)), rng.uniform(0.075, 0.105) * grow * (0.88 if MAPLE else 1), rng.random())
-        if not PINE and not MAPLE:
+                bloom(p, at + V((0, 0, rng.uniform(-0.03, 0.03))), V((at.x * 1.5 + rng.uniform(-0.3, 0.3), at.y * 1.5 + rng.uniform(-0.3, 0.3), 1)), rng.uniform(0.075, 0.105) * grow * (0.88 if leafy_ else 1), rng.random())
+        if not PINE and not leafy_:
             for i in range(7):
                 a = i * 0.9 + rng.uniform(-0.2, 0.2)
                 d = V((math.cos(a), math.sin(a), 0.1))
@@ -435,7 +513,7 @@ def spray(which):
             else:
                 for _ in range(4):
                     bloom(p, e * 0.92 + V((rng.uniform(-0.09, 0.09), rng.uniform(-0.08, 0.06), rng.uniform(0, 0.05))), V((x * 2 + rng.uniform(-0.6, 0.6), rng.uniform(-0.2, 0.8), 1)), rng.uniform(0.065, 0.09) * grow, rng.random())
-                if not MAPLE:
+                if not leafy_:
                     leaf(p, e * 0.8, V((x + rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.3), 0)), V((0, 0, 1)), 0.12, rng.choice(('#8f9a48', '#a8743f')))
     return p.shoot(SIZE // 2)
 
@@ -456,8 +534,8 @@ def dense():
         if PINE:
             tuft(p, at, V((rng.uniform(-0.6, 0.6), rng.uniform(-0.6, 0.6), 0.7)), 0.15, rng.random() * 0.6, 40)
         else:
-            (palm if MAPLE else flower)(p, at, V((rng.uniform(-0.7, 0.7), rng.uniform(-0.7, 0.7), 1)), rng.uniform(0.06, 0.08) * (1.4 if MAPLE else 1), rng.random() * 0.7)
-    return p.shoot(SIZE // 4, '#1f4230' if PINE else '#8f1f1e' if MAPLE else '#eba3ba')
+            (palm if MAPLE else fan if GINKGO else mulberry if SUN else flower)(p, at, V((rng.uniform(-0.7, 0.7), rng.uniform(-0.7, 0.7), 1)), rng.uniform(0.06, 0.08) * (1.4 if MAPLE or GINKGO or SUN else 1), rng.random() * 0.7)
+    return p.shoot(SIZE // 4, '#1f4230' if PINE else '#8f1f1e' if MAPLE else '#a8781c' if GINKGO else '#8a5418' if SUN else '#eba3ba')
 
 
 page = np.array(atlas.pixels[:], dtype=np.float32).reshape(SIZE, SIZE, 4)
@@ -491,7 +569,7 @@ def canopy(o, clumps, share, size, hearts):
         for v in core.verts:
             d = v.co.normalized()
             lump = 0.8 + 0.22 * noise.noise(d * 1.7 + c)
-            q = bm.verts.new(c + V((d.x * s.x, d.y * s.y, d.z * s.z)) * lump * (1.0 if hearts != 1 else 0.56 if MAPLE else 0.78))
+            q = bm.verts.new(c + V((d.x * s.x, d.y * s.y, d.z * s.z)) * lump * (1.0 if hearts != 1 else 0.56 if MAPLE or GINKGO or SUN else 0.78))
             normals[q] = d
             base[v] = q
         for f in core.faces:
@@ -636,4 +714,6 @@ pick(trunk, twig)
 atlas.pack()
 bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB', use_selection=True, export_image_format='WEBP', export_image_quality=82, export_animations=False)
 zs = [v.co.z for v in trunk.data.vertices]
+if SUN:
+    print('ART SUNS ' + ' '.join('%.2f,%.2f,%.2f' % (x, z, -y) for x, y, z in SUNS), flush=True)
 say(f'saved: {near} triangles near, {far} afar, bottom {min(zs):.2f}, top {max(zs):.2f}')

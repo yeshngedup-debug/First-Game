@@ -1,4 +1,4 @@
-import { atkFor, BUILDINGS, hpFor, ITEMS, MAX_BUILDING, MAX_LEVEL, PARTNERS, qiNeed, REALMS, spiritFor, STAGES, type Cost } from '../data/content';
+import { atkFor, BUILDINGS, HEROES, hpFor, ITEMS, MAX_BUILDING, MAX_LEVEL, PARTNERS, qiNeed, REALMS, spiritFor, STAGES, WONDERS, type Cost } from '../data/content';
 import { clamp } from './math';
 
 export interface Bond {
@@ -9,11 +9,22 @@ export interface Bond {
   /** Playtime second when talking raises affinity again. */
   talkAt: number;
 }
+/** Goes up when the land itself changes, so that what a save says about places can be brought up to date. */
+export const WORLD = 2;
+/** Where each step of the story went when the outer lands brought steps of their own. */
+const MOVED = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 16, 17, 18, 20, 22, 23];
+/** Goes up when a step is put into the story, and from which step on the others then moved up by one. */
+export const TALE = 2;
+const GUESTS = 24;
 export interface Save {
   v: 1;
+  world: number;
+  tale: number;
   t: number;
   play: number;
   female: boolean;
+  /** Which of the HEROES a brother looks like. */
+  look: number;
   realm: number;
   stage: number;
   qi: number;
@@ -39,17 +50,18 @@ export interface Save {
   shrines: string[];
   chests: number[];
   bosses: Record<string, number>;
+  /** Wonders seen, and things done once that are remembered. */
+  found: string[];
+  deeds: string[];
   invasions: number;
   nextInvasion: number;
-  opts: { quality: number; music: number; sound: number; sens: number };
 }
 
 const fresh = (): Save => ({
-  v: 1, t: Date.now(), play: 0, female: false, realm: 0, stage: 0, qi: 0, hp: hpFor(0), sword: 0,
-  items: { stone: 10, healPill: 2 }, pos: [52, 47, 392], day: 0.35,
+  v: 1, world: WORLD, tale: TALE, t: Date.now(), play: 0, female: false, look: 0, realm: 0, stage: 0, qi: 0, hp: hpFor(0), sword: 0,
+  items: { stone: 10, healPill: 2 }, pos: [47.9, 47, 383.6], day: 0.35,
   sect: { founded: false, name: '', lv: {}, broken: {}, disciples: 0, jobs: { gather: 0, mine: 0, train: 0, guard: 0 }, renown: 0, frac: {} },
-  bonds: {}, companion: null, quest: 0, prog: 0, shrines: ['village'], chests: [], bosses: {}, invasions: 0, nextInvasion: 330,
-  opts: { quality: -1, music: 0.7, sound: 0.9, sens: 1 },
+  bonds: {}, companion: null, quest: 0, prog: 0, shrines: ['village'], chests: [], bosses: {}, found: [], deeds: [], invasions: 0, nextInvasion: 330,
 });
 
 const num = (v: unknown, or: number, lo = 0, hi = Infinity) => (typeof v === 'number' && Number.isFinite(v) ? clamp(v, lo, hi) : or);
@@ -64,7 +76,6 @@ export function mend(raw: unknown): Save {
   const d = obj(raw);
   const f = fresh();
   const sect = obj(d.sect);
-  const opts = obj(d.opts);
   const isB = (id: string) => BUILDINGS.some((b) => b.id === id);
   const realm = whole(d.realm, 0, 0, REALMS.length - 1);
   const stage = whole(d.stage, 0, 0, STAGES.length - 1);
@@ -78,16 +89,23 @@ export function mend(raw: unknown): Save {
     if (Object.keys(b).length) bonds[id] = { met: !!b.met, aff: num(b.aff, 0, 0, 100), bonded: !!b.bonded, request: whole(b.request, 0, 0, 2) as Bond['request'], talkAt: num(b.talkAt, 0) };
   }
   const hp = hpFor(realm * 4 + stage);
+  const strings = (v: unknown) => [...new Set(list(v).filter((q): q is string => typeof q === 'string'))];
+  const old = d.world !== WORLD;
+  const step = old ? (MOVED[whole(d.quest, 0)] ?? MOVED[MOVED.length - 1]) : whole(d.quest, 0);
+  const quest = d.tale !== TALE && step >= GUESTS ? step + 1 : step;
   return {
     v: 1,
+    world: WORLD,
+    tale: TALE,
     t: num(d.t, Date.now()),
     play: num(d.play, 0),
     female: !!d.female,
+    look: whole(d.look, 0, 0, HEROES.length - 1),
     realm,
     stage,
     qi: num(d.qi, 0, 0, qiNeed(realm * 4 + stage)),
-    // A partner's gift can carry health a little over the usual limit.
-    hp: num(d.hp, hp, 0, hp * 1.2),
+    // A partner's gift and a guardian's can carry health over the usual limit.
+    hp: num(d.hp, hp, 0, hp * 1.35),
     sword: whole(d.sword, 0, 0, MAX_BUILDING * 4),
     items: d.items && typeof d.items === 'object' ? nums(d.items, (k) => k in ITEMS) : f.items,
     pos: [pos[0], pos[1], pos[2]],
@@ -104,14 +122,16 @@ export function mend(raw: unknown): Save {
     },
     bonds,
     companion: typeof d.companion === 'string' && bonds[d.companion] ? d.companion : null,
-    quest: whole(d.quest, 0),
+    quest,
     prog: num(d.prog, 0),
     shrines: shrines.length ? shrines : f.shrines,
-    chests: list(d.chests).filter((q): q is number => typeof q === 'number'),
+    // The chests of the smaller world stood elsewhere, so in the new one all are full again.
+    chests: old ? [] : list(d.chests).filter((q): q is number => typeof q === 'number'),
     bosses: nums(d.bosses),
+    found: strings(d.found).filter((id) => WONDERS.some((w) => w.id === id)),
+    deeds: strings(d.deeds),
     invasions: whole(d.invasions, 0),
     nextInvasion: num(d.nextInvasion, f.nextInvasion),
-    opts: { quality: whole(opts.quality, -1, -1, 2), music: num(opts.music, 0.7, 0, 1), sound: num(opts.sound, 0.9, 0, 1), sens: num(opts.sens, 1, 0.1, 5) },
   };
 }
 
@@ -133,6 +153,8 @@ const KEY = 'ninefold-sky-save';
 export class State {
   s: Save = fresh();
   hadSave = false;
+  /** Settings used to live inside the journey. They are read once more, then kept apart. */
+  oldOpts: Record<string, number> | undefined;
   /** Set while wiping, so the page-hide autosave cannot bring the old run back. */
   private locked = false;
 
@@ -144,6 +166,7 @@ export class State {
       const d = JSON.parse(raw) as Save | null;
       if (d?.v !== 1) return;
       this.s = mend(d);
+      this.oldOpts = (d as unknown as { opts?: Record<string, number> }).opts;
       this.hadSave = true;
     } catch (e) {
       console.warn('Save could not be read; starting fresh.', e);
@@ -176,14 +199,18 @@ export class State {
   boon(id: string) {
     return this.s.companion === id || !!this.s.bonds[id]?.bonded;
   }
+  /** Whether one of the holy beasts has given its blessing. */
+  blessed(id: string) {
+    return id === 'qilin' ? this.s.deeds.includes('qilin') : id in this.s.bosses;
+  }
   get maxHp() {
-    return Math.round(hpFor(this.level) * (this.boon('shen') ? 1.15 : 1));
+    return Math.round(hpFor(this.level) * (this.boon('shen') ? 1.15 : 1) * (this.blessed('blacktortoise') ? 1.15 : 1));
   }
   get atk() {
-    return atkFor(this.level) * (1 + this.s.sword * 0.09) * (this.boon('yan') ? 1.15 : 1);
+    return atkFor(this.level) * (1 + this.s.sword * 0.09) * (this.boon('yan') ? 1.15 : 1) * (this.blessed('whitetiger') ? 1.12 : 1);
   }
   get crit() {
-    return 0.08 + (this.boon('lin') ? 0.12 : 0);
+    return 0.08 + (this.boon('lin') ? 0.12 : 0) + (this.blessed('whitetiger') ? 0.05 : 0);
   }
   get maxSpirit() {
     return spiritFor(this.level);
@@ -220,6 +247,7 @@ export class State {
 
   gainQi(n: number) {
     const s = this.s;
+    if (this.blessed('qilin')) n *= 1.1;
     s.qi += n;
     while (s.stage < 3 && s.qi >= this.need) {
       s.qi -= this.need;

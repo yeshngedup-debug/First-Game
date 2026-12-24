@@ -1,24 +1,28 @@
 import * as THREE from 'three';
-import { hash2, Rng, TAU } from '../core/math';
-import type { Heightfield } from './heightfield';
-import { HALF, LAKE, PADS, RIFT, SECT, SHRINES, SIZE, VILLAGE } from './layout';
-import { blob, boulder, Builder, GLSL_LAMP, GLSL_PAVE, GLSL_TERRAIN, inject, leafMat, patch, propMat, treeMat, U } from './materials';
-import type { Model } from './models';
+import { clamp, hash2, noise2, Rng, smooth, TAU } from '../core/math';
+import { FarWoods } from './farwoods';
+import { snowline, type Biome, type Heightfield } from './heightfield';
+import { BONES, DRUM, HALF, ISLES, LAKE, onSlope, PADDIES, PADS, PILLAR, poolsWide, RIFT, SECT, SHRINES, SIZE, SLOPE, TOMB, TOWN, VILLAGE, WATERS, type Isle, type Water } from './layout';
+import { GROVE, groveDepth, groveMat } from './grove';
+import { lushAt, overIsle, tarnAt, turfAt } from './isles';
+import { blob, boulder, Builder, leafMat, propMat } from './materials';
+import { Meadow } from './meadow';
+import { scanMat, type Shapes } from './sheets';
+import { CAP, SCRUB, thicket, type Scrub } from './thicket';
 
-/** Trees sculpted in Blender, with how each takes the light and the wind: see `treeMat`. A missing one is drawn by the game's own code instead. */
-export type TreeKind = 'pine' | 'bamboo' | 'maple' | 'blossom' | 'snowpine';
-export const TREES: Record<TreeKind, { shade: string; limber?: number; bare?: number }> = {
-  blossom: { shade: '#d99ab4' },
-  pine: { shade: '#7c9a92' },
-  maple: { shade: '#b8747c' },
-  bamboo: { shade: '#83a27c', limber: 0.15 },
-  snowpine: { shade: '#8fa9bd', bare: 0.9 },
-};
-export type TreeModels = Partial<Record<TreeKind, Model | null>>;
-
-type Kind = 'pine' | 'bamboo' | 'maple' | 'blossom' | 'snowpine' | 'dead' | 'rock';
-const KINDS: Kind[] = ['pine', 'bamboo', 'maple', 'blossom', 'snowpine', 'dead', 'rock'];
-const SOLID: Record<Kind, number> = { pine: 0.5, bamboo: 0.7, maple: 0.5, blossom: 0.5, snowpine: 0.55, dead: 0.4, rock: 1.1 };
+export type TreeKind = 'pine' | 'bamboo' | 'maple' | 'blossom' | 'snowpine' | 'ginkgo' | 'willow' | 'camphor';
+type Kind = TreeKind | 'dead' | 'rock' | 'charred';
+const KINDS: Kind[] = ['pine', 'bamboo', 'maple', 'blossom', 'snowpine', 'dead', 'rock', 'ginkgo', 'charred', 'willow', 'camphor'];
+const SOLID: Record<Kind, number> = { pine: 0.5, bamboo: 0.7, maple: 0.5, blossom: 0.5, snowpine: 0.45, dead: 0.45, rock: 1.1, ginkgo: 0.45, charred: 0.45, willow: 0.5, camphor: 0.55 };
+/** The shapes made for each kind by art/grove.py and art/scans.py; without them the game draws plainer ones itself. */
+const FORMS: Partial<Record<Kind, string[]>> = { pine: ['pine', 'pine2'], bamboo: ['bamboo', 'bamboo2'], maple: ['maple', 'maple2'], blossom: ['blossom', 'blossom2'], snowpine: ['snowpine'], dead: ['withered'], ginkgo: ['ginkgo'], charred: ['withered'], willow: ['willow'], camphor: ['camphor', 'camphor2'], rock: ['crag1', 'crag2', 'crag3', 'crag4', 'crag5', 'crag6'] };
+/** One shape of tree, drawn close by, at middling distance and far off. */
+interface Stand {
+  at: (THREE.InstancedMesh | null)[];
+  n: number[];
+}
+/** Places people have cleared: no tree grows on them. */
+const CLEAR = [VILLAGE, SECT, TOWN, { ...PILLAR, r: PILLAR.r + 8 }, { ...TOMB, r: TOMB.r + 14 }, { ...BONES, r: BONES.r - 6 }, DRUM];
 
 function limb(b: Builder, pts: [number, number, number][], r0: number, r1: number, c: string, seg: number, sway = 0, kind = -1) {
   const up = new THREE.Vector3(0, 1, 0);
@@ -134,8 +138,8 @@ function treeGeo(kind: Kind, far: boolean): THREE.BufferGeometry {
           }
       }
     }
-  } else if (kind === 'maple' || kind === 'blossom') {
-    const [c, c2, t] = kind === 'maple' ? ['#b8341f', '#ff9d3c', '#4c3a30'] : ['#ee86a8', '#fff1f2', '#54403a'];
+  } else if (kind === 'maple' || kind === 'blossom' || kind === 'ginkgo') {
+    const [c, c2, t] = kind === 'maple' ? ['#b8341f', '#ff9d3c', '#4c3a30'] : kind === 'ginkgo' ? ['#c98a1e', '#ffe27a', '#5f5044'] : ['#ee86a8', '#fff1f2', '#54403a'];
     limb(b, far ? [[0, -0.5, 0], [0.2, 4, 0]] : [[0, -0.5, 0], [0.15, 1.6, 0], [-0.1, 3, 0.2], [0.3, 4.6, 0.1]], 0.32, 0.12, t, seg, 0.012);
     if (!far) {
       roots(b, 0.32, t);
@@ -174,7 +178,9 @@ function treeGeo(kind: Kind, far: boolean): THREE.BufferGeometry {
       if (!far) cone.computeVertexNormals();
       b.add(cone, { c: '#33605a', c2: '#eef6fa', kind: 4, p: [0, 2.6 + f * 4.6, 0], r: [0, i, 0], sway: 0.05 + f * 0.05 });
     }
-  } else if (kind === 'dead') {
+  } else if (kind === 'dead' || kind === 'charred') {
+    // Fire still breathes in the ones of the Emberwaste; those of the marsh were split by lightning, and it has not quite left.
+    const [glow, glow2] = kind === 'dead' ? ['#ff5a20', '#ffb04a'] : ['#5a7cff', '#c9e4ff'];
     limb(b, [[0, -0.5, 0], [0.3, 2, 0.1], [-0.2, 3.8, 0]], 0.28, 0.07, '#2c2426', seg);
     limb(b, [[0.2, 2, 0.1], [1.4, 3.6, 0.4]], 0.12, 0.03, '#2c2426', 4);
     limb(b, [[0, 2.7, 0], [-1.3, 4.1, -0.5]], 0.1, 0.03, '#2c2426', 4);
@@ -182,8 +188,8 @@ function treeGeo(kind: Kind, far: boolean): THREE.BufferGeometry {
       roots(b, 0.3, '#2c2426', 6);
       for (const [x, y, z, x2, y2, z2, r] of [[1, 3.1, 0.3, 1.9, 3.5, -0.2, 0.06], [1.4, 3.6, 0.4, 1.3, 4.5, 0.9, 0.05], [-0.8, 3.5, -0.3, -1.9, 3.7, 0.1, 0.05], [-1.3, 4.1, -0.5, -1.5, 5, -0.9, 0.04], [-0.2, 3.7, 0, 0.3, 4.9, 0.3, 0.07], [0.2, 1.6, 0.1, -0.7, 2.1, 0.7, 0.07]]) limb(b, [[x, y, z], [(x + x2) / 2, (y + y2) / 2 + 0.12, (z + z2) / 2], [x2, y2, z2]], r, 0.012, '#2c2426', 4);
       // Embers still breathing in a split up the trunk.
-      for (let i = 0; i < 5; i++) b.box(0.05, 0.3, 0.05, { c: '#ff5a20', c2: '#ffb04a', kind: 5, p: [0.12 + i * 0.045, 0.7 + i * 0.28, 0.29 - i * 0.012], r: [0, 0, (i % 2 ? 0.4 : -0.3) - 0.1] });
-    } else b.ball(0.13, 0, { c: '#ff7a30', kind: 5, p: [0.25, 1.7, 0.24] });
+      for (let i = 0; i < 5; i++) b.box(0.05, 0.3, 0.05, { c: glow, c2: glow2, kind: 5, p: [0.12 + i * 0.045, 0.7 + i * 0.28, 0.29 - i * 0.012], r: [0, 0, (i % 2 ? 0.4 : -0.3) - 0.1] });
+    } else b.ball(0.13, 0, { c: glow, kind: 5, p: [0.25, 1.7, 0.24] });
   } else {
     b.add(boulder(far ? 1 : 3, 3), { c: '#7c7c76', c2: '#b4b3a8', kind: 6, p: [0, 0.35, 0], s: [1.45, 1.08, 1.22] });
     if (!far) b.add(boulder(2, 8), { c: '#77776f', c2: '#acac9e', kind: 6, p: [1.15, 0.12, 0.55], s: [0.68, 0.56, 0.78], r: [0.2, 1, 0] });
@@ -195,337 +201,473 @@ function treeGeo(kind: Kind, far: boolean): THREE.BufferGeometry {
   return b.build();
 }
 
-/** Undergrowth, drawn only around the camera. */
-const SCRUB = ['fern', 'bush', 'stones', 'shroom', 'reed', 'log', 'bloom'] as const;
-type Scrub = (typeof SCRUB)[number];
-function scrubGeo(kind: Scrub) {
-  const b = new Builder();
-  if (kind === 'fern') {
-    for (let i = 0; i < 9; i++) {
-      // Each frond arches over, with leaflets shortening toward the tip.
-      const a = i * 2.4;
-      const L = 0.65 + (i % 3) * 0.14;
-      const c = Math.cos(a);
-      const n = Math.sin(a);
-      for (let k = 1; k < 11; k++) {
-        const t = k / 11;
-        const r = L * t;
-        const y = 0.12 + Math.sin(t * 2.3) * 0.42;
-        for (const q of [-1, 1]) b.add(new THREE.ConeGeometry(0.022, 0.2 * (1.1 - t), 3).translate(0, 0.1 * (1.1 - t), 0), { c: '#3f7a3a', c2: '#9fcf62', p: [c * r, y, n * r], r: [0, -a, q * -1.35], s: [1, 1, 1], sway: 0.05 * t });
-      }
-    }
-  } else if (kind === 'bush') {
-    for (const [x, y, z, s] of [[0, 0.42, 0, 0.55], [0.5, 0.3, 0.2, 0.4], [-0.42, 0.32, -0.22, 0.42], [0.05, 0.28, 0.46, 0.36]]) {
-      b.add(blob(1, 0.42, x * 9 + 2), { c: '#1c3d24', c2: '#3f6a34', kind: 4, p: [x, y, z], s: [s * 0.68, s * 0.55, s * 0.68], sway: 0.03 });
-      b.add(puff(48, x * 7 + 3, 0.27, [s * 0.92, s * 0.74, s * 0.92]), { c: '#33683c', c2: '#94bd5e', kind: 4, p: [x, y, z], sway: 0.04 });
-    }
-    for (let i = 0; i < 9; i++) b.ball(0.04, 0, { c: '#b8323c', c2: '#ff8a7a', p: [Math.cos(i * 2.4) * (0.3 + (i % 3) * 0.16), 0.5 + ((i * 7) % 5) * 0.06, Math.sin(i * 2.4) * (0.3 + (i % 3) * 0.16)], sway: 0.04 });
-  } else if (kind === 'stones') {
-    for (let i = 0; i < 8; i++) {
-      const s = i < 2 ? 0.34 - i * 0.08 : 0.08 + ((i * 5) % 4) * 0.035;
-      b.add(boulder(i < 2 ? 2 : 1, i + 4), { c: '#7c7c76', c2: '#b4b3a8', kind: 6, p: [Math.cos(i * 2.4) * i * 0.13, s * 0.35, Math.sin(i * 2.4) * i * 0.13], s: [s, s * 0.75, s], r: [0, i, 0] });
-    }
-  } else if (kind === 'shroom') {
-    for (let i = 0; i < 6; i++) {
-      const h = 0.14 + ((i * 5) % 4) * 0.07;
-      const x = Math.cos(i * 2.4) * 0.1 * i * 0.6;
-      const z = Math.sin(i * 2.4) * 0.1 * i * 0.6;
-      const r = 0.07 + h * 0.28;
-      b.cyl(0.022, 0.034, h, 6, { c: '#d8cbae', c2: '#f4ecd8', p: [x, h / 2, z] }).add(new THREE.SphereGeometry(r, 10, 5, 0, TAU, 0, Math.PI / 2), { c: '#a83a2c', c2: '#e0684a', p: [x, h, z], s: [1, 0.75, 1] }).add(new THREE.CircleGeometry(r, 10), { c: '#e6d8bc', p: [x, h + 0.002, z], r: [Math.PI / 2, 0, 0] });
-      for (let k = 0; k < 4; k++) b.ball(0.014, 0, { c: '#fff4e0', p: [x + Math.cos(k * 1.6 + i) * r * 0.55, h + r * 0.6, z + Math.sin(k * 1.6 + i) * r * 0.55] });
-    }
-  } else if (kind === 'reed') {
-    for (let i = 0; i < 12; i++) {
-      const a = i * 2.4;
-      const r = 0.06 + i * 0.045;
-      const h = 1.1 + ((i * 7) % 5) * 0.2;
-      b.add(new THREE.ConeGeometry(0.035, h, 3).translate(0, h / 2, 0), { c: '#5a7a3c', c2: '#b8c46a', p: [Math.cos(a) * r, -0.1, Math.sin(a) * r], r: [Math.sin(a) * 0.16, a, -Math.cos(a) * 0.16], s: [1, 1, 0.4], sway: (_x, y) => Math.max(0, y) * 0.07 });
-      if (i % 4 === 0) b.cyl(0.009, 0.012, h * 1.1, 4, { c: '#7a8a4a', p: [Math.cos(a) * r, h * 0.5, Math.sin(a) * r], sway: 0.06 }).cyl(0.035, 0.035, 0.24, 7, { c: '#6a3f26', c2: '#8a5a36', p: [Math.cos(a) * r, h * 1.08, Math.sin(a) * r], sway: 0.1 });
-    }
-  } else if (kind === 'log') {
-    limb(b, [[-1.3, 0.2, 0], [0, 0.23, 0.06], [1.35, 0.19, -0.05]], 0.26, 0.21, '#5f4a3a', 10);
-    for (const q of [-1, 1]) b.add(new THREE.CircleGeometry(q < 0 ? 0.26 : 0.21, 10), { c: '#c9a878', p: [q * 1.36, q < 0 ? 0.2 : 0.19, q < 0 ? 0 : -0.05], r: [0, (q * Math.PI) / 2, 0] }).add(new THREE.RingGeometry(0.08, 0.11, 10), { c: '#8f6c48', p: [q * 1.365, q < 0 ? 0.2 : 0.19, q < 0 ? 0 : -0.05], r: [0, (q * Math.PI) / 2, 0] });
-    limb(b, [[0.5, 0.3, 0.05], [0.75, 0.68, 0.22]], 0.08, 0.04, '#5f4a3a', 5);
-    for (let i = 0; i < 5; i++) b.add(blob(1, 0.5, i), { c: '#4f7a34', c2: '#9fc45c', kind: 4, p: [-1 + i * 0.44, 0.4, (i % 2) * 0.1 - 0.04], s: [0.26, 0.09, 0.17] });
-    for (let i = 0; i < 4; i++) b.add(new THREE.SphereGeometry(0.1, 8, 4, 0, TAU, 0, Math.PI / 2), { c: '#b8753a', c2: '#ecc489', p: [-0.7 + i * 0.3, 0.2 + (i % 2) * 0.1, 0.27], s: [1, 0.35, 0.8] });
-  } else {
-    // A stand of wild lilies.
-    for (let i = 0; i < 5; i++) {
-      const a = i * 2.4;
-      const x = Math.cos(a) * 0.12 * i;
-      const z = Math.sin(a) * 0.12 * i;
-      const h = 0.45 + (i % 3) * 0.13;
-      b.cyl(0.01, 0.014, h, 4, { c: '#5f8a3e', p: [x, h / 2, z], sway: 0.04 });
-      for (let k = 0; k < 3; k++) b.add(new THREE.ConeGeometry(0.03, 0.34, 3).translate(0, 0.17, 0), { c: '#4a7a36', c2: '#9fcf62', p: [x, 0, z], r: [Math.sin(k * 2.1 + i) * 0.6, k, -Math.cos(k * 2.1 + i) * 0.6], sway: 0.02 });
-      for (let k = 0; k < 6; k++) b.add(new THREE.ConeGeometry(0.035, 0.17, 4).translate(0, 0.085, 0), { c: ['#e0567a', '#e8b23a', '#8a7ae0'][i % 3], c2: '#fff2ea', p: [x, h, z], r: [Math.sin(k * 1.05) * 1, 0, -Math.cos(k * 1.05) * 1], s: [1, 1, 0.5], sway: 0.05 });
-      b.ball(0.025, 0, { c: '#ffd86a', p: [x, h + 0.03, z], sway: 0.05 });
-    }
-  }
-  return b.build();
-}
+/** Lands where willows may stand by the water. */
+const WATERY = new Set(['plain', 'harbour', 'peach', 'jade', 'karst', 'bamboo', 'maple', 'sea', 'azure', 'gorge', 'elder']);
+/** Where trees give up, for lands whose snow says nothing about it. */
+const TREELINE: Partial<Record<Biome, number>> = { frost: 285, heaven: 270, roof: 380, aurora: 190 };
+const SNOWY = new Set(['frost', 'heaven', 'roof', 'aurora']);
 
 export interface Tree {
+  /** Its number within its square. */
   i: number;
   x: number;
   y: number;
   z: number;
   s: number;
   kind: number;
+  /** Which shape of its kind. */
+  form: number;
   r: number;
 }
+/** What grows in one square: trees, each with its matrix. */
+interface Plot {
+  trees: Tree[];
+  mats: Float32Array;
+}
+/** Undergrowth of one square: where each plant stands, which of `under` it is, and its matrix. */
+interface Bed {
+  at: Float32Array;
+  k: Uint8Array;
+  mats: Float32Array;
+}
+const MOON = WATERS.find((q) => q.id === 'moon')!;
+const GHOST = WATERS.find((q) => q.id === 'ghost')!;
 const TC = 64;
 const TN = SIZE / TC;
+/** Squares along one side of a yard: the woods in the distance are drawn a yard at a time. */
+const YARD = 8;
+const YN = TN / YARD;
+/** Squares round a visitor, nearest first. */
+const ROUND = (() => {
+  const out: [number, number, number][] = [];
+  for (let j = -TN; j <= TN; j++) for (let i = -TN; i <= TN; i++) out.push([i, j, i * i + j * j]);
+  return out.sort((a, b) => a[2] - b[2]);
+})();
 
+/**
+ * Everything that grows. The land is far too wide to plant at once, so each square is planted when it is first needed, or in a spare
+ * moment before that. What grows in a square depends on nothing but the square, so it is the same whoever comes first.
+ */
 export class Flora {
   group = new THREE.Group();
-  trees: Tree[] = [];
-  private cells: Tree[][] = Array.from({ length: TN * TN }, () => []);
-  private mats: Float32Array;
-  private near: THREE.InstancedMesh[] = [];
-  private far: THREE.InstancedMesh[] = [];
-  private scrubs: { x: number; z: number; k: number; i: number }[][] = Array.from({ length: TN * TN }, () => []);
-  private scrubMats!: Float32Array;
-  private under: THREE.InstancedMesh[] = [];
+  private plots: (Plot | undefined)[] = new Array(TN * TN);
+  private beds: (Bed | undefined)[] = new Array(TN * TN);
+  private stands: Stand[] = [];
+  /** The first shape of each kind among `stands`, and how many there are. */
+  private shapes: [number, number][] = [];
+  private under: { near: THREE.InstancedMesh; far: THREE.InstancedMesh | null; n: number; m: number }[] = [];
+  /** The shapes of the undergrowth, for whoever wants to plant some by hand. */
+  scrub!: ReturnType<typeof thicket>;
+  private first = {} as Record<Scrub, number>;
+  private forms = {} as Record<Scrub, number>;
+  private kept = new Map<number, [number, number, number][]>();
+  private more: { x: number; y: number; z: number; s: number; kind: TreeKind | 'rock' }[][] = [];
   private lx = 1e9;
+  private ly = 1e9;
   private lz = 0;
   private lyaw = 9;
   nearR = 80;
-  farR = 720;
-  grass: THREE.Mesh;
+  /** How far trees are drawn as shapes. Beyond that they are pictures. */
+  farR = 430;
+  private meadow = new Meadow();
+  readonly woods = new FarWoods();
+  /** Squares still to plant in each yard before its woods can be shown from afar. */
+  private left = new Uint8Array(YN * YN).fill(YARD * YARD);
+  private from = [-1, -1, 0];
 
-  constructor(hf: Heightfield, models: TreeModels = {}) {
-    const rng = new Rng(977);
-    const step = 9;
-    for (let gz = -HALF + 40; gz < HALF - 40; gz += step)
-      for (let gx = -HALF + 40; gx < HALF - 40; gx += step) {
-        const x = gx + rng.range(-4.2, 4.2);
-        const z = gz + rng.range(-4.2, 4.2);
+  /** `clear` lists ground to leave free as x, z and reach; `more` are trees and boulders set by hand. */
+  constructor(private hf: Heightfield, private grown: Shapes | null, wild: Shapes | null, more: { x: number; y: number; z: number; s: number; kind: TreeKind | 'rock' }[] = [], clear: [number, number, number][] = []) {
+    for (const q of clear) for (const dx of [-24, 0, 24]) for (const dz of [-24, 0, 24]) {
+      const k = this.plotOf(q[0] + dx, q[1] + dz);
+      this.kept.set(k, [...(this.kept.get(k) ?? []), q]);
+    }
+    for (const q of more) (this.more[Math.floor((q.z + HALF) / TC) * TN + Math.floor((q.x + HALF) / TC)] ??= []).push(q);
+    KINDS.forEach((k) => {
+      const from = k === 'rock' ? wild : grown;
+      const forms = (from && FORMS[k]?.every((f) => from.has(f)) && FORMS[k]) || null;
+      const n = forms?.length ?? 1;
+      const skin = k === 'rock' ? (forms ? scanMat('wild', { land: true, cap: 0.8, grain: ['cliff', 2.4] }) : propMat) : forms ? groveMat(GROVE[k]) : leafMat;
+      this.shapes.push([this.stands.length, n]);
+      for (let f = 0; f < n; f++) {
+        const mk = (geo: THREE.BufferGeometry | undefined, cap: number, shadow: boolean) => {
+          const m = new THREE.InstancedMesh(geo, skin, cap);
+          m.frustumCulled = false;
+          m.castShadow = shadow;
+          m.receiveShadow = true;
+          if (forms && k !== 'rock') m.customDepthMaterial = groveDepth;
+          m.count = 0;
+          m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          this.group.add(m);
+          return m;
+        };
+        const mid = from?.get(`${forms?.[f]}_mid`);
+        const at = forms ? [mk(from!.get(forms[f]), 260, true), mid ? mk(mid, 1100, true) : null, mk(from!.get(`${forms[f]}_far`), 2600, false)] : [mk(treeGeo(k, false), 420, true), null, mk(treeGeo(k, true), 2600, false)];
+        this.stands.push({ at, n: [0, 0, 0] });
+      }
+    });
+    const kinds = (this.scrub = thicket(wild));
+    for (const k of SCRUB) {
+      this.first[k] = this.under.length;
+      this.forms[k] = kinds[k].length;
+      for (const u of kinds[k]) {
+        const mk = (geo: THREE.BufferGeometry, near: boolean) => {
+          const m = new THREE.InstancedMesh(geo, u.mat, CAP[k]);
+          m.frustumCulled = false;
+          m.receiveShadow = true;
+          m.castShadow = near && !!u.shadow;
+          if (geo.hasAttribute('aTree') && u.shadow && k === 'bush') m.customDepthMaterial = groveDepth;
+          m.count = 0;
+          m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          this.group.add(m);
+          return m;
+        };
+        this.under.push({ near: mk(u.near, true), far: u.far ? mk(u.far, false) : null, n: 0, m: 0 });
+      }
+    }
+    this.group.add(this.meadow.group, this.woods.group);
+  }
+
+  /** Every tree planted so far. */
+  get trees() {
+    return this.plots.flatMap((q) => q?.trees ?? []);
+  }
+  /** Takes the pictures that stand in for trees in the distance. */
+  picture(renderer: THREE.WebGLRenderer) {
+    if (!this.grown) return;
+    const sitters = KINDS.flatMap((k, i) => (k === 'rock' || !FORMS[k]?.every((f) => this.grown!.has(f)) ? [] : FORMS[k]!.map((f, q) => ({ form: this.shapes[i][0] + q, geo: this.grown!.get(f)!, dress: GROVE[k] }))));
+    this.woods.picture(renderer, sitters);
+  }
+
+  private plotOf = (x: number, z: number) => Math.floor((x + HALF) / 24) * 1000 + Math.floor((z + HALF) / 24);
+  /** Whether something else stands within `r` metres. */
+  private used(x: number, z: number, r: number) {
+    const near = this.kept.get(this.plotOf(x, z));
+    return !!near && near.some((q) => (q[0] - x) ** 2 + (q[1] - z) ** 2 < (q[2] + r) ** 2);
+  }
+
+  /** What stands on a mountainside, if anything: woods in folds and on shoulders, thickest along the crests, thinning towards the snow. */
+  private uphill(biome: Biome, x: number, z: number, y: number, ny: number, p: number): Kind | null {
+    if (biome === 'sand' || biome === 'ghost') return ny > 0.6 && p > 0.988 ? 'rock' : null;
+    if (biome === 'ember' || biome === 'abyss') return ny > 0.6 ? (p < 0.03 ? 'dead' : p > 0.975 ? 'rock' : null) : null;
+    const line = TREELINE[biome] ?? snowline(biome);
+    if (p > 0.72 || y > line + 45 || ny < 0.36) return ny > 0.62 && p > 0.99 ? 'rock' : null;
+    const { hf } = this;
+    const crest = y - (hf.at(x + 26, z) + hf.at(x - 26, z) + hf.at(x, z + 26) + hf.at(x, z - 26)) / 4;
+    const wood = noise2(x * 0.0125 + 11, z * 0.0125 + 3) + 0.5 * noise2(x * 0.041, z * 0.041 + 7);
+    const share = clamp((line + 45 - y) / 90) * clamp((ny - 0.36) / 0.13) * clamp(0.06 + 0.8 * clamp(wood + 0.34) + 0.5 * smooth(1.5, 9, crest));
+    if (p > share * 0.72) return null;
+    const q = p / (share * 0.72);
+    if (y > line - 75 || SNOWY.has(biome)) return 'snowpine';
+    if (biome === 'bamboo' && y < 170 && q < 0.7) return 'bamboo';
+    if (biome === 'maple' && y < 250 && q < 0.6) return 'maple';
+    if (biome === 'elder') return q < 0.6 ? 'camphor' : 'pine';
+    return y < 190 && q < 0.35 ? 'camphor' : 'pine';
+  }
+  /** What stands at a spot, if anything. `p` is a number drawn for it, between 0 and 1. */
+  private choose(biome: Biome, x: number, z: number, y: number, ny: number, p: number, pool: Water | null): Kind | null {
+    const vd = Math.hypot(x - VILLAGE.x, z - VILLAGE.z);
+    const sd = Math.hypot(x - SECT.x, z - SECT.z);
+    const home = Math.min(vd - VILLAGE.r, sd - SECT.r) < 45;
+    // Willows trail over still water.
+    if (pool && y < pool.level + 3.4 && WATERY.has(biome) && ny > 0.72) return p < (biome === 'sea' ? 0.05 : 0.2) ? 'willow' : null;
+    if (ny < 0.72 || (y > 128 && !home && biome !== 'karst')) return this.uphill(biome, x, z, y, ny, p);
+    // Trees gather in groves rather than spreading evenly.
+    const grove = hash2(Math.floor(x / 42), Math.floor(z / 42));
+    // Broad-leaved woods fill the hollows; pines keep to the ridges.
+    const broad = noise2(x * 0.011 + 5, z * 0.011 + 40) + (ny - 0.9) * 2 > -0.12;
+    const rice = PADDIES.some((q) => Math.hypot(q.x - x, q.z - z) < q.r - 12);
+    switch (biome) {
+      case 'bamboo':
+        return p < 0.5 * (0.4 + grove) ? 'bamboo' : p > 0.98 ? 'rock' : null;
+      case 'maple':
+        return p < 0.34 * (0.3 + grove) ? 'maple' : p > 0.98 ? 'rock' : null;
+      case 'karst':
+        return p < 0.22 * (0.3 + grove) ? 'pine' : p > 0.97 ? 'rock' : null;
+      case 'frost':
+      case 'heaven':
+        return p < 0.2 * (0.3 + grove) ? 'snowpine' : p > 0.975 ? 'rock' : null;
+      case 'roof':
+      case 'aurora':
+        return p < 0.1 * (0.1 + grove) ? 'snowpine' : p > 0.982 ? 'rock' : null;
+      case 'marsh':
+        return p < 0.14 * (0.25 + grove) ? 'charred' : p > 0.985 ? 'rock' : null;
+      case 'sun':
+        return p < 0.27 * (0.2 + grove) ? 'ginkgo' : p > 0.985 ? 'rock' : null;
+      case 'sand':
+        return Math.hypot(x - MOON.x, z - MOON.z) < 86 ? (p < 0.25 ? 'ginkgo' : null) : p > 0.992 ? 'rock' : null;
+      case 'ghost':
+        return p < 0.05 * (0.3 + grove) ? 'charred' : p > 0.982 ? 'rock' : null;
+      case 'blade':
+        return p < 0.06 * grove ? 'pine' : p < 0.085 * grove ? 'charred' : p > 0.965 ? 'rock' : null;
+      case 'ember':
+        return p < 0.055 ? 'dead' : p > 0.95 ? 'rock' : null;
+      case 'abyss':
+        return p < 0.03 * (0.4 + grove) ? 'dead' : p > 0.955 ? 'rock' : null;
+      case 'elder':
+        // The young of the old wood stand in groups between the giants, with open ground to see them by.
+        return p < 0.42 * Math.max(0.06, grove * 1.25 - 0.3) ? (hash2(Math.floor(x * 3), Math.floor(z * 3)) < 0.8 ? 'camphor' : 'pine') : p > 0.988 ? 'rock' : null;
+      case 'azure':
+        return p < 0.36 * (0.2 + grove) ? (grove > 0.78 ? 'bamboo' : grove > 0.66 ? 'blossom' : broad ? 'camphor' : 'pine') : p > 0.98 ? 'rock' : null;
+      case 'sea':
+        return p < 0.26 * (0.1 + grove) ? (grove > 0.7 ? 'blossom' : broad ? 'camphor' : 'pine') : p > 0.984 ? 'rock' : null;
+      case 'gorge':
+        return p < 0.3 * (0.2 + grove) ? (grove > 0.72 ? 'maple' : broad ? 'camphor' : 'pine') : p > 0.978 ? 'rock' : null;
+      case 'jade':
+      case 'peach': {
+        // Peach trees crowd the pools and the hidden fields; pines keep the heights.
+        const [d, s] = onSlope(x, z);
+        const lime = biome === 'jade' && Math.abs(d) < SLOPE.half + 24 ? Math.abs(s) - poolsWide(d) : 999;
+        const low = biome === 'peach' && y < 68;
+        if (lime < 32 || low) return p < (PADDIES.some((q) => Math.hypot(q.x - x, q.z - z) < q.r * 0.8) ? 0.08 : 0.36) * (0.35 + grove) ? 'blossom' : null;
+        return p < 0.24 * (0.3 + grove) ? 'pine' : p > 0.98 ? 'rock' : null;
+      }
+      case 'harbour':
+        if (rice) return p < 0.01 ? 'pine' : null;
+        return p < 0.28 * grove ? (grove > 0.72 ? 'bamboo' : grove > 0.5 ? 'blossom' : broad ? 'camphor' : 'pine') : p > 0.988 ? 'rock' : null;
+    }
+    if (rice) return p < 0.01 ? 'pine' : null;
+    if (home) return p < 0.14 ? 'blossom' : p < 0.21 ? 'camphor' : p < 0.25 ? 'pine' : null;
+    if (x * x + z * z > 578000) {
+      // The wider plains: deep woods and open meadows, each wood of its own kind.
+      const wood = noise2(x * 0.0043 + 31, z * 0.0043);
+      const sort = noise2(x * 0.0027 + 70, z * 0.0027 + 9);
+      return p < 0.006 + 0.5 * smooth(-0.12, 0.3, wood + noise2(x * 0.021, z * 0.021 + 5) * 0.45) ? (sort > 0.34 ? 'maple' : sort < -0.38 ? 'bamboo' : grove > 0.86 ? 'blossom' : broad ? 'camphor' : 'pine') : p > 0.988 ? 'rock' : null;
+    }
+    // Copses with open meadow between them, and here and there a tree on its own.
+    const copse = noise2(x * 0.0125 + 17, z * 0.0125 + 60) + noise2(x * 0.037, z * 0.037 + 8) * 0.4;
+    return p < 0.012 + 0.42 * smooth(0.12, 0.46, copse) ? (grove > 0.84 ? 'blossom' : broad ? 'camphor' : 'pine') : p > 0.988 ? 'rock' : null;
+  }
+
+  /** The trees of one square, planted if nobody has been here yet. */
+  private plot(ci: number, cj: number): Plot {
+    const id = cj * TN + ci;
+    const old = this.plots[id];
+    if (old) return old;
+    const { hf } = this;
+    const rng = new Rng(977 + id * 7919);
+    const trees: Tree[] = [];
+    const put = (x: number, y: number, z: number, s: number, kind: Kind, q: number) => {
+      const k = KINDS.indexOf(kind);
+      const [first, n] = this.shapes[k];
+      trees.push({ x, y, z, s, kind: k, form: first + (q % n), r: SOLID[kind] * s, i: trees.length });
+    };
+    const step = 8;
+    for (let b = 0; b < TC / step; b++)
+      for (let a = 0; a < TC / step; a++) {
+        const x = ci * TC - HALF + (a + 0.5) * step + rng.range(-3.8, 3.8);
+        const z = cj * TC - HALF + (b + 0.5) * step + rng.range(-3.8, 3.8);
         const p = rng.next();
         const s = rng.range(0.9, 1.55);
         const y = hf.at(x, z);
-        if (y < 20) continue;
-        const { ny } = hf.slopeAt(x, z);
+        if (y < 20 || Math.abs(x) > HALF - 30 || Math.abs(z) > HALF - 30) continue;
         const biome = hf.biomeAt(x, z);
-        if (hf.roadAt(x, z) < 6.5 || Math.hypot(x - RIFT.x, z - RIFT.z) < 48) continue;
-        const vd = Math.hypot(x - VILLAGE.x, z - VILLAGE.z);
-        const sd = Math.hypot(x - SECT.x, z - SECT.z);
-        if (vd < VILLAGE.r + 2 || sd < SECT.r + 3) continue;
-        if (SHRINES.some((q) => Math.hypot(q.x - x, q.z - z) < 9)) continue;
-        if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 90 && y < LAKE.level + 1) continue;
-        // Trees gather in groves rather than spreading evenly.
-        const grove = hash2(Math.floor(x / 42), Math.floor(z / 42));
-        let kind: Kind | null = null;
-        if (ny < 0.72) kind = p < 0.12 && ny > 0.5 && biome !== 'ember' ? (biome === 'frost' ? 'snowpine' : 'pine') : null;
-        else if (y > 165) kind = p < 0.1 ? 'snowpine' : p > 0.985 ? 'rock' : null;
-        else if (biome === 'bamboo') kind = p < 0.62 * (0.4 + grove) ? 'bamboo' : p > 0.98 ? 'rock' : null;
-        else if (biome === 'maple') kind = p < 0.42 * (0.3 + grove) ? 'maple' : p > 0.98 ? 'rock' : null;
-        else if (biome === 'karst') kind = p < 0.24 * (0.3 + grove) ? 'pine' : p > 0.97 ? 'rock' : null;
-        else if (biome === 'frost') kind = p < 0.24 * (0.3 + grove) ? 'snowpine' : p > 0.975 ? 'rock' : null;
-        else if (biome === 'ember') kind = p < 0.07 ? 'dead' : p > 0.95 ? 'rock' : null;
-        else if (Math.min(vd - VILLAGE.r, sd - SECT.r) < 45) kind = p < 0.24 ? 'blossom' : p < 0.32 ? 'pine' : null;
-        else kind = p < 0.42 * grove * grove ? (grove > 0.86 ? 'blossom' : 'pine') : p > 0.988 ? 'rock' : null;
-        if (!kind) continue;
-        const t: Tree = { x, y: y - 0.1, z, s: kind === 'rock' ? s * rng.range(0.6, 1.7) : s, kind: KINDS.indexOf(kind), r: SOLID[kind] * s, i: this.trees.length };
-        this.trees.push(t);
-        this.cells[Math.floor((z + HALF) / TC) * TN + Math.floor((x + HALF) / TC)].push(t);
+        const pool = hf.poolAt(x, z);
+        if (hf.vergeAt(x, z) < 2.6 || hf.heatAt(x, z) > 0.03 || (pool && y < pool.level + (biome === 'marsh' ? 0.4 : pool.id === 'sea' ? 2.2 : 1)) || this.used(x, z, 1.5) || Math.hypot(x - RIFT.x, z - RIFT.z) < 48) continue;
+        // Nor in the middle of the Jade Pools.
+        if (biome === 'jade') {
+          const [d, s] = onSlope(x, z);
+          if (Math.abs(d) < SLOPE.half + 16 && Math.abs(s) < poolsWide(d) + 7) continue;
+        }
+        if (CLEAR.some((q) => (x - q.x) ** 2 + (z - q.z) ** 2 < (q.r + 3) ** 2) || SHRINES.some((q) => (q.x - x) ** 2 + (q.z - z) ** 2 < 81)) continue;
+        const kind = this.choose(biome, x, z, y, hf.slopeAt(x, z).ny, p, pool);
+        if (kind) put(x, y - 0.1, z, kind === 'rock' ? s * rng.range(0.6, 1.7) : s, kind, Math.floor(hash2(Math.round(x * 5), Math.round(z * 5)) * 997));
       }
-    this.mats = new Float32Array(this.trees.length * 16);
-    const o = new THREE.Object3D();
-    this.trees.forEach((t, i) => {
-      o.position.set(t.x, t.y, t.z);
-      o.rotation.set(0, hash2(i, 5) * TAU, 0);
-      o.scale.setScalar(t.s);
-      o.updateMatrix();
-      o.matrix.toArray(this.mats, i * 16);
+    // Trees set by hand, such as those on the floating isles.
+    for (const q of this.more[id] ?? []) put(q.x, q.y, q.z, q.s, q.kind, trees.length);
+    const mats = new Float32Array(trees.length * 16);
+    trees.forEach((t, i) => {
+      // Taller or squatter, so that two of a shape side by side do not look alike.
+      const [spin, tall] = [hash2(id, i) * TAU, KINDS[t.kind] === 'rock' ? 1 : 0.9 + 0.22 * hash2(i, id + 9)];
+      const [c, s] = [Math.cos(spin) * t.s, Math.sin(spin) * t.s];
+      mats.set([c, 0, -s, 0, 0, t.s * tall, 0, 0, s, 0, c, 0, t.x, t.y, t.z, 1], i * 16);
     });
-    KINDS.forEach((k, i) => {
-      const total = this.trees.reduce((n, t) => n + (t.kind === i ? 1 : 0), 0);
-      const model = k in TREES ? models[k as TreeKind] : null;
-      const skin = model?.far ? treeMat(model.mat.map, TREES[k as TreeKind]) : k === 'rock' ? propMat : leafMat;
-      const mk = (far: boolean, cap: number) => {
-        const m = new THREE.InstancedMesh((model?.far && (far ? model.far : model.geo)) || treeGeo(k, far), skin, Math.max(1, cap));
-        m.frustumCulled = false;
-        m.castShadow = !far;
-        m.receiveShadow = !far;
-        m.count = 0;
-        m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        this.group.add(m);
-        return m;
-      };
-      this.near.push(mk(false, Math.min(total, 420)));
-      this.far.push(mk(true, total));
-    });
-    this.plantScrub(hf);
-    this.grass = this.makeGrass(9000);
-    this.group.add(this.grass);
+    const made = (this.plots[id] = { trees, mats });
+    const [yi, yj] = [Math.floor(ci / YARD), Math.floor(cj / YARD)];
+    if (!--this.left[yj * YN + yi]) this.raiseYard(yi, yj);
+    return made;
+  }
+  /** Hands the trees of a whole yard to the woods in the distance. */
+  private raiseYard(yi: number, yj: number) {
+    const spots: number[] = [];
+    for (let j = yj * YARD; j < (yj + 1) * YARD; j++)
+      for (let i = yi * YARD; i < (yi + 1) * YARD; i++) {
+        const { trees, mats } = this.plots[j * TN + i]!;
+        for (const t of trees) if (KINDS[t.kind] !== 'rock') spots.push(t.x, t.y, t.z, t.s, t.form, mats[t.i * 16 + 5] / t.s, hash2(Math.round(t.x), Math.round(t.z)));
+      }
+    this.woods.add(spots);
+  }
+  /** Plants the nearest bare squares for about `ms` milliseconds. False once nothing within `reach` metres is left. */
+  grow(x: number, z: number, ms: number, reach = 1e9) {
+    const [ci, cj] = [clamp(Math.floor((x + HALF) / TC), 0, TN - 1), clamp(Math.floor((z + HALF) / TC), 0, TN - 1)];
+    if (this.from[0] !== ci || this.from[1] !== cj) this.from = [ci, cj, 0];
+    const end = performance.now() + ms;
+    for (let n = 0; this.from[2] < ROUND.length; this.from[2]++) {
+      const [i, j, d] = ROUND[this.from[2]];
+      if (d * TC * TC > reach * reach) return false;
+      const [a, b] = [ci + i, cj + j];
+      if (a < 0 || b < 0 || a >= TN || b >= TN || this.plots[b * TN + a]) continue;
+      if (n++ && performance.now() > end) return true;
+      this.plot(a, b);
+    }
+    return false;
   }
 
-  /** Ferns, shrubs, fallen logs, stones and reeds. Own random stream, so trees and treasure stay where they were. */
-  private plantScrub(hf: Heightfield) {
-    const rng = new Rng(4099);
+  /** Ferns, shrubs, fallen logs, stones and reeds of one square. */
+  private bed(ci: number, cj: number): Bed {
+    const id = cj * TN + ci;
+    const old = this.beds[id];
+    if (old) return old;
+    const { hf } = this;
+    const rng = new Rng(4099 + id * 6151);
+    const at: number[] = [];
+    const ks: number[] = [];
     const all: number[] = [];
-    const o = new THREE.Object3D();
-    const up = new THREE.Vector3(0, 1, 0);
-    const n = new THREE.Vector3();
-    const q = new THREE.Quaternion();
-    let count = 0;
-    for (let gz = -HALF + 60; gz < HALF - 60; gz += 6)
-      for (let gx = -HALF + 60; gx < HALF - 60; gx += 6) {
-        const x = gx + rng.range(-2.9, 2.9);
-        const z = gz + rng.range(-2.9, 2.9);
+    const add = (x: number, z: number, k: number) => {
+      o.updateMatrix();
+      at.push(x, z);
+      ks.push(k);
+      for (const v of o.matrix.elements) all.push(v);
+    };
+    const step = TC / 11;
+    for (let b = 0; b < 11; b++)
+      for (let a = 0; a < 11; a++) {
+        const x = ci * TC - HALF + (a + 0.5) * step + rng.range(-2.8, 2.8);
+        const z = cj * TC - HALF + (b + 0.5) * step + rng.range(-2.8, 2.8);
         const p = rng.next();
         const s = rng.range(0.75, 1.35);
         const spin = rng.range(0, TAU);
         const patch = hash2(Math.floor(x / 24) + 7, Math.floor(z / 24));
         if (p > 0.28 + patch * 0.5) continue;
         const y = hf.at(x, z);
-        if (y < LAKE.level - 0.5) continue;
+        const pool = hf.poolAt(x, z);
+        if (y < (pool ? pool.level : LAKE.level) - 0.5 || (pool?.ice && y < pool.level)) continue;
         const sl = hf.slopeAt(x, z);
-        if (sl.ny < 0.82 || hf.roadAt(x, z) < 4.6) continue;
-        if (Math.hypot(x - VILLAGE.x, z - VILLAGE.z) < VILLAGE.r - 6 || Math.hypot(x - SECT.x, z - SECT.z) < SECT.r - 2 || Math.hypot(x - RIFT.x, z - RIFT.z) < 40) continue;
+        if (sl.ny < 0.82 || hf.vergeAt(x, z) < 0.7 || hf.heatAt(x, z) > 0.03 || this.used(x, z, 0)) continue;
+        if (CLEAR.some((q) => Math.hypot(x - q.x, z - q.z) < q.r - 5) || Math.hypot(x - RIFT.x, z - RIFT.z) < 40) continue;
         if (SHRINES.some((a) => Math.hypot(a.x - x, a.z - z) < 5) || PADS.some((a) => Math.hypot(a[0] - x, a[1] - z) < a[2] + 1)) continue;
         const biome = hf.biomeAt(x, z);
-        const lake = Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 90;
         const pick = (hash2(Math.round(x * 3), Math.round(z * 3)) + patch) % 1;
         let k: Scrub;
-        if (lake && y < LAKE.level + 0.5) k = 'reed';
-        else if (biome === 'ember' || y > 165) k = 'stones';
-        else if (biome === 'frost') k = 'stones';
+        if (pool && y < pool.level + 0.5) {
+          if (biome === 'sun' || biome === 'ghost' || biome === 'sand' || pool.id === 'sea' || pool.id.startsWith('rim')) continue;
+          k = 'reed';
+        } else if (STONY.has(biome) || y > (TREELINE[biome] ?? snowline(biome)) - 60) {
+          if (biome === 'sand' && p > 0.06) continue;
+          k = 'stones';
+        } else if (biome === 'ghost') continue;
+        else if (biome === 'marsh') k = pick < 0.4 ? 'reed' : pick < 0.62 ? 'shroom' : pick < 0.85 ? 'stones' : 'log';
+        else if (biome === 'jade' && hf.grassAt(x, z) < 0.3) continue;
         else if (biome === 'bamboo') k = pick < 0.6 ? 'fern' : pick < 0.74 ? 'shroom' : pick < 0.86 ? 'stones' : pick < 0.93 ? 'log' : 'bush';
-        else if (biome === 'karst') k = pick < 0.35 ? 'fern' : pick < 0.7 ? 'stones' : pick < 0.94 ? 'bush' : 'log';
+        else if (biome === 'elder') k = pick < 0.52 ? 'fern' : pick < 0.8 ? 'shroom' : pick < 0.88 ? 'log' : pick < 0.95 ? 'bush' : 'stones';
+        else if (biome === 'karst' || biome === 'gorge') k = pick < 0.35 ? 'fern' : pick < 0.7 ? 'stones' : pick < 0.94 ? 'bush' : 'log';
         else k = pick < 0.24 ? 'bush' : pick < 0.44 ? 'fern' : pick < 0.68 ? 'bloom' : pick < 0.86 ? 'stones' : pick < 0.94 ? 'shroom' : 'log';
         o.position.set(x, y - 0.04, z);
-        o.quaternion.setFromAxisAngle(up, spin);
-        if (k === 'log' || k === 'stones') o.quaternion.premultiply(q.setFromUnitVectors(up, n.set(sl.nx, sl.ny, sl.nz)));
-        o.scale.setScalar(s * (k === 'fern' ? 1.15 : k === 'bloom' ? 1.3 : 1));
-        o.updateMatrix();
-        all.push(...o.matrix.elements);
-        this.scrubs[Math.floor((z + HALF) / TC) * TN + Math.floor((x + HALF) / TC)].push({ x, z, k: SCRUB.indexOf(k), i: count++ });
+        o.quaternion.setFromAxisAngle(UP, spin);
+        if (k === 'log' || k === 'stones') o.quaternion.premultiply(turn.setFromUnitVectors(UP, lie.set(sl.nx, sl.ny, sl.nz)));
+        o.scale.setScalar(s);
+        // Flowers keep to one kind a glade; everything else is mixed.
+        const forms = this.forms[k];
+        add(x, z, this.first[k] + (Math.floor((k === 'bloom' ? hash2(Math.floor(x / 48) + 3, Math.floor(z / 48)) : hash2(ks.length + id, 21)) * forms) % forms));
       }
-    this.scrubMats = new Float32Array(all);
-    for (const k of SCRUB) {
-      const m = new THREE.InstancedMesh(scrubGeo(k), k === 'stones' ? propMat : leafMat, 260);
-      m.frustumCulled = false;
-      m.receiveShadow = true;
-      m.count = 0;
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      this.group.add(m);
-      this.under.push(m);
-    }
+    // Lilies follow the crimson earth of the Yellow Springs, thickest along the river.
+    const [x0, z0] = [ci * TC - HALF, cj * TC - HALF];
+    if (Math.abs(x0 + TC / 2 - GHOST.x) < 294 && Math.abs(z0 + TC / 2 - GHOST.z) < 294)
+      for (let u = 0; u < TC; u += 2.3)
+        for (let v = 0; v < TC; v += 2.3) {
+          const [px, pz] = [x0 + u + rng.range(-1.1, 1.1), z0 + v + rng.range(-1.1, 1.1)];
+          const pick = rng.next();
+          if (hf.biomeAt(px, pz) !== 'ghost' || hf.vergeAt(px, pz) < 0.7 || this.used(px, pz, 0)) continue;
+          const y = hf.at(px, pz);
+          if (y < GHOST.level + 0.35 || y > 62 || hf.slopeAt(px, pz).ny < 0.85) continue;
+          const near = clamp(1.25 - Math.abs(y - 40) * 0.13) * (0.5 + 0.8 * noise2(px * 0.045, pz * 0.045));
+          if (pick > near) continue;
+          o.position.set(px, y - 0.04, pz);
+          o.quaternion.setFromAxisAngle(UP, pick * 40);
+          o.scale.setScalar(rng.range(0.95, 1.5));
+          add(px, pz, this.first.lily);
+        }
+    return (this.beds[id] = { at: new Float32Array(at), k: new Uint8Array(ks), mats: new Float32Array(all) });
   }
 
-  setGrass(count: number) {
-    (this.grass.geometry as THREE.InstancedBufferGeometry).instanceCount = count;
-    this.grass.visible = count > 0;
+  private isleBeds = new Map<Isle, Bed>();
+  /** The same for a floating isle: ferns and shrubs, flowers in drifts, reeds at its tarns. */
+  private isleBed(q: Isle): Bed {
+    const old = this.isleBeds.get(q);
+    if (old) return old;
+    const rng = new Rng(7001 + ISLES.indexOf(q) * 977);
+    const at: number[] = [];
+    const ks: number[] = [];
+    const all: number[] = [];
+    const step = q.grand ? 5.6 : 4.2;
+    const n = Math.ceil((q.r * 1.1) / step);
+    for (let j = -n; j <= n; j++)
+      for (let i = -n; i <= n; i++) {
+        const [x, z] = [q.x + i * step + rng.range(-2, 2), q.z + j * step + rng.range(-2, 2)];
+        const [p, s, spin] = [rng.next(), rng.range(0.75, 1.3), rng.range(0, TAU)];
+        const patch = hash2(Math.floor(x / 20) + 7, Math.floor(z / 20));
+        if (p > 0.3 + patch * 0.5 || !overIsle(q, x, z, 1.2)) continue;
+        const wet = q.grand && !tarnAt(x, z) && [0, 1, 2, 3].some((k) => tarnAt(x + Math.cos(k * 1.571) * 2.4, z + Math.sin(k * 1.571) * 2.4));
+        if (!wet && lushAt(q, x, z) < 0.9) continue;
+        const pick = (hash2(Math.round(x * 3), Math.round(z * 3)) + patch) % 1;
+        const k: Scrub = wet ? 'reed' : pick < 0.3 ? 'fern' : pick < 0.56 ? 'bush' : pick < 0.94 ? 'bloom' : 'shroom';
+        const forms = this.forms[k];
+        o.position.set(x, turfAt(q, x, z) - 0.05, z);
+        o.quaternion.setFromAxisAngle(UP, spin);
+        o.scale.setScalar(s);
+        o.updateMatrix();
+        at.push(x, z);
+        ks.push(this.first[k] + (Math.floor((k === 'bloom' ? hash2(Math.floor(x / 36) + 3, Math.floor(z / 36)) : hash2(ks.length, 23)) * forms) % forms));
+        for (const v of o.matrix.elements) all.push(v);
+      }
+    const bed = { at: new Float32Array(at), k: new Uint8Array(ks), mats: new Float32Array(all) };
+    this.isleBeds.set(q, bed);
+    return bed;
   }
 
-  private makeGrass(max: number) {
-    const g = new THREE.InstancedBufferGeometry();
-    const pos: number[] = [];
-    const nor: number[] = [];
-    for (let i = 0; i < 7; i++) {
-      const a = i * 2.39;
-      const r = 0.04 + i * 0.05;
-      const x = Math.cos(a) * r;
-      const z = Math.sin(a) * r;
-      const w = 0.036;
-      const ht = 0.44 + ((i * 5) % 7) * 0.065;
-      const lx = Math.cos(a) * 0.22;
-      const lz = Math.sin(a) * 0.22;
-      pos.push(x - Math.sin(a) * w, 0, z + Math.cos(a) * w, x + Math.sin(a) * w, 0, z - Math.cos(a) * w, x + lx, ht, z + lz);
-      for (let k = 0; k < 3; k++) nor.push(0, 1, 0);
-    }
-    // A four-petalled bloom on every tuft, folded away in most of them. normal.x marks petals, normal.z their tips.
-    for (let i = 0; i < 4; i++) {
-      const a = i * 1.571 + 0.4;
-      const p = (e: number, r: number, y: number) => pos.push(Math.cos(a + e) * r, y, Math.sin(a + e) * r);
-      p(0, 0, 0.66);
-      p(0.5, 0.05, 0.69);
-      p(-0.5, 0.05, 0.69);
-      nor.push(1, 1, 0, 1, 1, 1, 1, 1, 1);
-    }
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    const off = new Float32Array(max * 4);
-    const rng = new Rng(5);
-    for (let i = 0; i < max * 4; i++) off[i] = rng.next();
-    g.setAttribute('aOff', new THREE.InstancedBufferAttribute(off, 4));
-    g.instanceCount = max;
-    const mat = patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 'grass', (s) => {
-      s.vertexShader = inject(s.vertexShader, 'common', `${GLSL_TERRAIN}\nattribute vec4 aOff; uniform sampler2D uGround,uGData; uniform vec3 uPlayer,uGrassC; uniform float uTime,uNight; varying vec3 vGC,vGL;${GLSL_LAMP}${GLSL_PAVE}`);
-      s.vertexShader = inject(
-        s.vertexShader,
-        'begin_vertex',
-        `float GS = 84.0;
-        vec2 base = (aOff.xy - 0.5) * GS;
-        vec2 w = base + floor((uGrassC.xz - base) / GS + 0.5) * GS;
-        vec2 guv = (w + ${HALF.toFixed(1)}) / ${SIZE.toFixed(1)};
-        vec4 gi = texture2D(uGData, guv);
-        float ed = length(w - uGrassC.xz) / (GS * 0.5);
-        float keep = step(aOff.w * 0.85 + 0.12, gi.b) * smoothstep(1.0, 0.72, ed) * step(paved(w) + aOff.z * 0.5, 0.15);
-        float sc = keep * (0.65 + 0.75 * aOff.w) * (0.22 + 0.78 * smoothstep(1.6, 6.0, length(w - cameraPosition.xz)));
-        float ca = cos(aOff.z * 6.283), sa = sin(aOff.z * 6.283);
-        float petal = step(0.5, normal.x);
-        sc *= mix(1.0, step(0.93, aOff.w), petal);
-        vec3 q = position * vec3(1.35, 1.0, 1.35) * sc;
-        q.xz = mat2(ca, -sa, sa, ca) * q.xz;
-        float tip = position.y;
-        float wv = sin(uTime * 1.7 + w.x * 0.22 + w.y * 0.17) + 0.5 * sin(uTime * 3.1 + w.x * 0.7);
-        q.x += wv * 0.13 * tip * sc; q.z += wv * 0.07 * tip * sc;
-        vec2 away = w - uPlayer.xz; float pd = length(away);
-        q.xz += away / max(pd, 0.1) * smoothstep(1.3, 0.2, pd) * tip * 0.6 * step(abs(uPlayer.y - terrainH(w)), 1.5);
-        transformed = vec3(w.x, terrainH(w) - 0.03, w.y) + q;
-        vec3 gcol = texture2D(uGround, guv).rgb;
-        vec3 fl = aOff.z < 0.33 ? vec3(0.95,0.85,0.9) : aOff.z < 0.66 ? vec3(0.95,0.7,0.2) : vec3(0.5,0.55,0.9);
-        vGC = mix(gcol * mix(0.62, 1.7, smoothstep(0.0, 0.8, tip)) * mix(vec3(0.9,1.02,0.9), vec3(1.08,1.04,0.82), aOff.x * aOff.z * 1.6), mix(vec3(1.0,0.8,0.25), fl * 1.25, normal.z), petal);
-        vGL = uNight > 0.02 ? vGC * lampLight(transformed, vec3(0.0, 1.0, 0.0)) * uNight : vec3(0.0);`,
-      );
-      s.fragmentShader = inject(s.fragmentShader, 'common', 'varying vec3 vGC, vGL;');
-      s.fragmentShader = inject(s.fragmentShader, 'emissivemap_fragment', 'totalEmissiveRadiance += vGL;');
-      s.fragmentShader = inject(s.fragmentShader, 'color_fragment', 'diffuseColor.rgb = vGC;');
-      s.fragmentShader = inject(s.fragmentShader, 'normal_fragment_begin', 'normal = normalize((viewMatrix * vec4(0.0,1.0,0.0,0.0)).xyz);');
-    });
-    const m = new THREE.Mesh(g, mat);
-    m.frustumCulled = false;
-    m.receiveShadow = true;
-    return m;
+  /** How thick the grass stands, from 0 to 3. */
+  setGrass(level: number) {
+    this.meadow.set(level);
   }
 
   /** Refill the instance buffers around the camera when it has moved or turned enough. */
-  update(cam: THREE.Vector3, yaw: number, halfFov: number, focus: THREE.Vector3) {
-    U.uGrassC.value.set(focus.x + Math.sin(yaw) * 24, 0, focus.z + Math.cos(yaw) * 24);
+  update(cam: THREE.Vector3, yaw: number, halfFov: number) {
+    this.meadow.update(cam, yaw);
+    this.woods.from(this.farR);
     const turn = Math.abs(Math.atan2(Math.sin(yaw - this.lyaw), Math.cos(yaw - this.lyaw)));
-    if (Math.hypot(cam.x - this.lx, cam.z - this.lz) < 7 && turn < 0.16) return;
+    if (Math.hypot(cam.x - this.lx, cam.y - this.ly, cam.z - this.lz) < 7 && turn < 0.16) return;
     this.lx = cam.x;
+    this.ly = cam.y;
     this.lz = cam.z;
     this.lyaw = yaw;
-    const { mats } = this;
-    const nc = KINDS.map(() => 0);
-    const fc = KINDS.map(() => 0);
+    for (const s of this.stands) s.n.fill(0);
+    // Every leaf is drawn up to `closeR`; from `midR` on a tree is a handful of large sprays.
+    const closeR = this.nearR * 0.6;
+    const midR = this.nearR * 2;
     const cosLim = Math.cos(Math.min(Math.PI, halfFov + 0.24));
     const fx = Math.sin(yaw);
     const fz = Math.cos(yaw);
-    for (let cj = 0; cj < TN; cj++)
-      for (let ci = 0; ci < TN; ci++) {
-        const cell = this.cells[cj * TN + ci];
-        if (!cell.length) continue;
+    const cell = (v: number) => Math.floor((v + HALF) / TC);
+    for (let cj = Math.max(0, cell(cam.z - this.farR)); cj <= Math.min(TN - 1, cell(cam.z + this.farR)); cj++)
+      for (let ci = Math.max(0, cell(cam.x - this.farR)); ci <= Math.min(TN - 1, cell(cam.x + this.farR)); ci++) {
         const dx = ci * TC - HALF + 32 - cam.x;
         const dz = cj * TC - HALF + 32 - cam.z;
         const d = Math.hypot(dx, dz);
         if (d > this.farR + 45) continue;
         if (d > 110 && (dx * fx + dz * fz) / d < cosLim - 45 / d) continue;
-        for (const t of cell) {
-          const td = Math.hypot(t.x - cam.x, t.z - cam.z);
+        const { trees, mats } = this.plot(ci, cj);
+        for (const t of trees) {
+          const [ex, ey, ez] = [t.x - cam.x, t.y - cam.y, t.z - cam.z];
+          // Measured as in farwoods.ts, where the pictures take over.
+          const td = Math.sqrt(ex * ex + ey * ey + ez * ez);
           if (td > this.farR) continue;
-          // Thin out the horizon.
-          const i = t.i;
-          if (td > 380 && i % 2) continue;
-          const isNear = td < this.nearR && nc[t.kind] < this.near[t.kind].instanceMatrix.count;
-          const m = isNear ? this.near[t.kind] : this.far[t.kind];
-          const cnt = isNear ? nc : fc;
+          const { at, n } = this.stands[t.form];
+          let lod = at[1] ? (td < closeR ? 0 : td < midR ? 1 : 2) : td < this.nearR ? 0 : 2;
+          while (lod < 2 && (!at[lod] || n[lod] >= at[lod]!.instanceMatrix.count)) lod++;
+          const m = at[lod]!;
+          if (n[lod] >= m.instanceMatrix.count) continue;
           const out = m.instanceMatrix.array as Float32Array;
-          const o = cnt[t.kind]++ * 16;
-          for (let q = 0, s = i * 16; q < 16; q++) out[o + q] = mats[s + q];
+          const o = n[lod]++ * 16;
+          for (let q = 0, s = t.i * 16; q < 16; q++) out[o + q] = mats[s + q];
         }
       }
     const flush = (m: THREE.InstancedMesh, n: number) => {
@@ -535,29 +677,30 @@ export class Flora {
       m.instanceMatrix.addUpdateRange(0, n * 16);
       m.instanceMatrix.needsUpdate = true;
     };
-    // Undergrowth reaches as far as the grass does.
-    const uc = SCRUB.map(() => 0);
-    const R = Math.min(58, this.nearR * 0.8);
-    const c0 = Math.max(0, Math.floor((cam.x - R + HALF) / TC));
-    const c1 = Math.min(TN - 1, Math.floor((cam.x + R + HALF) / TC));
-    const r0 = Math.max(0, Math.floor((cam.z - R + HALF) / TC));
-    const r1 = Math.min(TN - 1, Math.floor((cam.z + R + HALF) / TC));
-    for (let j = r0; j <= r1; j++)
-      for (let i = c0; i <= c1; i++)
-        for (const t of this.scrubs[j * TN + i]) {
-          const dx = t.x - cam.x;
-          const dz = t.z - cam.z;
-          const d = Math.hypot(dx, dz);
-          if (d > R || (d > 14 && (dx * fx + dz * fz) / d < cosLim - 3 / d)) continue;
-          const m = this.under[t.k];
-          if (uc[t.k] >= m.instanceMatrix.count) continue;
-          (m.instanceMatrix.array as Float32Array).set(this.scrubMats.subarray(t.i * 16, t.i * 16 + 16), uc[t.k]++ * 16);
-        }
-    this.under.forEach((m, i) => flush(m, uc[i]));
-    KINDS.forEach((_, i) => {
-      flush(this.near[i], nc[i]);
-      flush(this.far[i], fc[i]);
-    });
+    // Undergrowth reaches a little further than the grass does.
+    for (const u of this.under) u.n = u.m = 0;
+    const R = this.nearR * 1.3;
+    const lay = ({ at, k, mats }: Bed) => {
+      for (let q = 0; q < k.length; q++) {
+        const dx = at[q * 2] - cam.x;
+        const dz = at[q * 2 + 1] - cam.z;
+        const d = Math.hypot(dx, dz, mats[q * 16 + 13] - cam.y);
+        if (d > R || (d > 14 && (dx * fx + dz * fz) / d < cosLim - 3 / d)) continue;
+        const u = this.under[k[q]];
+        const near = !u.far || d < this.nearR * 0.4;
+        const m = near ? u.near : u.far!;
+        if ((near ? u.n : u.m) >= m.instanceMatrix.count) continue;
+        (m.instanceMatrix.array as Float32Array).set(mats.subarray(q * 16, q * 16 + 16), (near ? u.n++ : u.m++) * 16);
+      }
+    };
+    for (const q of ISLES) if (Math.hypot(cam.x - q.x, cam.z - q.z) < q.r + R && cam.y > q.top - R && cam.y < q.top + R + (q.grand ? 80 : 0)) lay(this.isleBed(q));
+    for (let j = Math.max(0, cell(cam.z - R)); j <= Math.min(TN - 1, cell(cam.z + R)); j++)
+      for (let i = Math.max(0, cell(cam.x - R)); i <= Math.min(TN - 1, cell(cam.x + R)); i++) lay(this.bed(i, j));
+    for (const u of this.under) {
+      flush(u.near, u.n);
+      if (u.far) flush(u.far, u.m);
+    }
+    for (const s of this.stands) s.at.forEach((m, i) => m && flush(m, s.n[i]));
   }
   invalidate() {
     this.lx = 1e9;
@@ -570,12 +713,12 @@ export class Flora {
     for (let j = cj - 1; j <= cj + 1; j++)
       for (let i = ci - 1; i <= ci + 1; i++) {
         if (i < 0 || j < 0 || i >= TN || j >= TN) continue;
-        for (const t of this.cells[j * TN + i]) {
+        for (const t of this.plot(i, j).trees) {
           const dx = p.x - t.x;
           const dz = p.z - t.z;
           const R = r + t.r;
           const d2 = dx * dx + dz * dz;
-          if (d2 > R * R || d2 < 1e-6 || p.y > t.y + (KINDS[t.kind] === 'rock' ? 1.2 * t.s : 4)) continue;
+          if (d2 > R * R || d2 < 1e-6 || p.y > t.y + (KINDS[t.kind] === 'rock' ? 1.2 * t.s : 4) || p.y < t.y - 6) continue;
           const d = Math.sqrt(d2);
           p.x = t.x + (dx / d) * R;
           p.z = t.z + (dz / d) * R;
@@ -583,3 +726,8 @@ export class Flora {
       }
   }
 }
+const STONY = new Set(['ember', 'frost', 'heaven', 'blade', 'sand', 'roof', 'abyss', 'aurora']);
+const UP = new THREE.Vector3(0, 1, 0);
+const o = new THREE.Object3D();
+const lie = new THREE.Vector3();
+const turn = new THREE.Quaternion();

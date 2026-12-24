@@ -80,7 +80,7 @@ def bracket(x, z, k):
         ball('gold', (x, wy * k + 0.01, h), 0.05 * k)
 
 
-def roof(x0, xe, xr, ly, z0, h, lift, gable, step=0.25, brk=1.0, run=None, colours=('green', 'gold'), beasts=(0.06, 0.2, 0.34), inset=0.32, span=None, under='beam', wall=None):
+def roof(x0, xe, xr, ly, z0, h, lift, gable, step=0.25, brk=1.0, run=None, colours=('green', 'gold'), beasts=(0.06, 0.2, 0.34), inset=0.32, span=None, under='beam', wall=None, plain=False, sweep=1.7, tiles=('tile', 'tileside')):
     """One end of a tiled roof: eaves reach x = xe and y = ly, the ridge stops at xr, corners sweep up.
 
     `gable` closes the end at x0 where it meets a taller post. `step` is the space between rows of tiles.
@@ -89,6 +89,8 @@ def roof(x0, xe, xr, ly, z0, h, lift, gable, step=0.25, brk=1.0, run=None, colou
     `colours` are those of the rafters and of the ridges. An upright gable stands `inset` in from the roof's
     edge and is at most `span` wide to each side. `under` is the material of the boards below the tiles.
     `wall` is the (x, y) of the beams that carry the roof: boards close the gap above them.
+    `plain` leaves out rafters and drip tiles, for roofs seen many at a time. `sweep` is how far from a corner the eaves begin to rise.
+    `tiles` are the paints of the long and the short slopes.
     """
     size = step / 0.25
     run = run or ly
@@ -96,7 +98,7 @@ def roof(x0, xe, xr, ly, z0, h, lift, gable, step=0.25, brk=1.0, run=None, colou
     rafter, trim = colours
 
     def at(x, y, t):
-        a, b = ease((x - xe + 1.7) / 1.7), y / ly
+        a, b = ease((x - xe + sweep) / sweep), y / ly
         return Vector((x, y, z0 + h * (0.45 * t + 0.55 * t * t) + lift * a ** 2.2 * b ** 2))
 
     front = lambda x, t: at(x, ly - run * t, t)
@@ -107,9 +109,10 @@ def roof(x0, xe, xr, ly, z0, h, lift, gable, step=0.25, brk=1.0, run=None, colou
     us = [1 - (1 - i / 7) ** 1.5 for i in range(8)]
     F = [[front(x0 + (hip(t) - x0) * u, t) for u in us] for t in ts]
     S = [[side((ly - run * t) * i / 4, t) for i in range(5)] for t in low]
-    lay('tile', sheet('', F)[1], Z)
+    long, short = tiles
+    lay(long, sheet('', F)[1], Z)
     if brk:
-        lay('tileside', sheet('', S)[1], Z)
+        lay(short, sheet('', S)[1], Z)
     drop = Vector((0, 0, -0.1))
     lay(under, sheet('', [[p + drop for p in r] for r in F])[1], -Z)
     if brk:
@@ -147,28 +150,33 @@ def roof(x0, xe, xr, ly, z0, h, lift, gable, step=0.25, brk=1.0, run=None, colou
         bm = bmesh.new()
         vs = [bm.verts.new(p + out * 0.035 + q) for q in (across * -0.06 * size + Z * 0.0, across * 0.06 * size, Z * -0.12 * size)]
         bm.faces.new(vs)
-        lay('tile', bm, out)
+        lay(long, bm, out)
 
+    # A straight rafter under a hollow slope comes through it, if it runs too far up a steep one.
+    deep = 0.8 / math.sqrt(h)
     x = x0 + step / 2
     while x < xe - 0.12:
         top = 1 if x <= xr or not brk else brk * (xe - x) / (xe - xr)
-        n = 4 if top > 0.6 else 2
-        row('tile', [front(x, top * i / n) for i in range(n + 1)], X, Y)
-        if x + step < xe - 0.12:
+        n = (2 if plain else 4) if top > 0.6 else 1 if plain else 2
+        row(long, [front(x, top * i / n) for i in range(n + 1)], X, Y)
+        if x + step < xe - 0.12 and not plain:
             drip(front(x + step / 2, 0), X, Y)
         # Rafters show under the eaves, each with a gilt end.
-        if top > 0.2:
-            a, b = front(x, 0.03) + drop * 1.35, front(x, min(top, 0.5)) + drop * 1.35
+        if top > 0.2 and not plain:
+            a, b = front(x, 0.03) + drop * 1.35, front(x, min(top, 0.5, deep)) + drop * 1.35
             tube(rafter, [a, b], [0.045 * size] * 2, 4, 1, None, X)
             plate(trim, a + Y * 0.01, 0.06 * size, Y, 4)
         x += step
     y = step / 2
     while brk and y < ly - 0.12:
         top = min(brk, (ly - y) / run)
-        n = 3 if top > 0.5 else 2
-        row('tileside', [side(y, top * i / n) for i in range(n + 1)], Y, X)
+        n = 1 if plain and top <= 0.5 else 2 if plain or top <= 0.5 else 3
+        row(short, [side(y, top * i / n) for i in range(n + 1)], Y, X)
+        if plain:
+            y += step
+            continue
         drip(side(y + step / 2, 0) if y + step / 2 < ly else side(ly, 0), Y, X)
-        a, b = side(y, 0.03) + drop * 1.35, side(y, min(top, 0.6)) + drop * 1.35
+        a, b = side(y, 0.03) + drop * 1.35, side(y, min(top, 0.6, deep)) + drop * 1.35
         tube(rafter, [a, b], [0.045 * size] * 2, 4)
         y += step
     k = 1.0 if h > 1 else 0.72
@@ -176,7 +184,7 @@ def roof(x0, xe, xr, ly, z0, h, lift, gable, step=0.25, brk=1.0, run=None, colou
         # Ridge: glazed courses under a gilt cap, rising a little to the ends.
         crown = lambda x: Vector((x, 0, z0 + h + 0.1 * ease((x - x0) / (xr - x0)) ** 2))
         line = [crown(x0 + (xr - x0) * i / 6) for i in range(7)]
-        tube('tile', [p + Z * 0.08 for p in line], [0.17] * 7, 8, 0.6)
+        tube(long, [p + Z * 0.08 for p in line], [0.17] * 7, 8, 0.6)
         tube(trim, [p + Z * 0.27 for p in line], [0.055] * 7, 5, 1.7)
         tube(trim, [p + Z * 0.03 + Y * 0.11 for p in line], [0.035] * 7, 4)
         # Ridge dragon: jaws on the ridge, tail curling up and in.
@@ -233,7 +241,7 @@ def roof(x0, xe, xr, ly, z0, h, lift, gable, step=0.25, brk=1.0, run=None, colou
         if brk:
             # The end slope runs in under the gable.
             edge = [side((ly - run * brk) * i / 4, brk) for i in range(5)]
-            lay('tileside', sheet('', [edge, [p - X * inset + Z * 0.04 for p in edge]])[1], Z)
+            lay(short, sheet('', [edge, [p - X * inset + Z * 0.04 for p in edge]])[1], Z)
         slope = [t for t in ts if t >= brk]
         for a, b in zip(slope, slope[1:]):
             for off, kind, r in ((0.02, 'beam', 0.12), (-0.28, 'beam', 0.07)):
@@ -248,13 +256,72 @@ def roof(x0, xe, xr, ly, z0, h, lift, gable, step=0.25, brk=1.0, run=None, colou
         spike(trim, Vector((xr + 0.05, 0, top.z - 0.7)), Vector((xr + 0.05, 0, top.z - 0.95)), 0.05)
 
 
-def glyph(ch, size, places, fine=2):
-    """One raised character, `size` tall, at each matrix in `places` (its face looks along local z)."""
-    path = os.path.join(bpy.utils.resource_path('LOCAL'), 'datafiles', 'fonts', 'Noto Sans CJK Regular.woff2')
+def side_roof(n, out, inn, z0, h, lift, step=0.42, trim='trim', snow=None, segs=3, tile='tile', bell=True):
+    """The roof over one of `n` sides, facing -y: eaves `out` from the middle and top `inn`, its corners swept up.
+    Rows of tiles run up it, cut off by the hips; one hip, on the +x side, comes with it. `snow` is the chance to strew snow by."""
+    tan = math.tan(math.pi / n)
+
+    def at(u, t, off=0.0):
+        r = out + (inn - out) * t
+        return Vector((u * r * tan * (1 + 0.035 * abs(u) ** 5 * (1 - t)), -r - 0.05 * abs(u) ** 4 * (1 - t), z0 + h * (0.42 * t + 0.58 * t * t) + lift * abs(u) ** 3.2 * (1 - t) ** 2 + off))
+
+    us = [-1, -0.72, -0.4, 0, 0.4, 0.72, 1]
+    ts = [i / segs for i in range(segs + 1)]
+    lay(tile, sheet('', [[at(u, t) for u in us] for t in ts])[1], Z)
+    lay('under', sheet('', [[at(u, t, -0.13) for u in us] for t in ts])[1], -Z)
+    tube('beam', [at(u, 0, -0.06) for u in us], [0.075] * len(us), 4, 1, None, Z)
+    half = out * tan
+    k = int(half / step)
+    for i in range(-k, k + 1):
+        x = i * step
+        if abs(x) > half - 0.1:
+            continue
+        # Where this row meets the hip.
+        top = 1 if abs(x) <= inn * tan else (out - abs(x) / tan) / (out - inn)
+        pts = []
+        for j in range(segs):
+            t = top * j / (segs - 1)
+            r = out + (inn - out) * t
+            pts.append(at(x / (r * tan), t, 0.02))
+        bm = bmesh.new()
+        rings = [[bm.verts.new(p + X * math.cos(a) * 0.115 + Z * (math.sin(a) * 0.12)) for a in (0, math.pi / 2, math.pi)] for p in pts]
+        for a, b in zip(rings, rings[1:]):
+            for q in range(2):
+                bm.faces.new((a[q], a[q + 1], b[q + 1], b[q]))
+        lay(tile, bm, Z)
+        plate(trim, pts[0] + Vector((0, -0.03, 0.03)), 0.13, -Y, 6)
+    line = [at(1, t, 0.08) for t in (1, 0.66, 0.33, 0)]
+    d = Vector((line[-1].x - line[-2].x, line[-1].y - line[-2].y, 0)).normalized()
+    c = line[-1]
+    line += [c + d * 0.24 + Z * 0.2, c + d * 0.34 + Z * 0.52, c + d * 0.2 + Z * 0.74]
+    tube(trim, line, [0.12, 0.12, 0.12, 0.12, 0.1, 0.06, 0.012], 5, 1, None, Vector((d.y, -d.x, 0)))
+    for t in (0.12, 0.3):
+        p = at(1, t, 0.2)
+        spike(trim, p, p + Z * 0.3, 0.09, 5)
+    if bell:
+        # A wind bell under the horn.
+        tube(trim, [c + d * 0.1 - Z * 0.02, c + d * 0.1 - Z * 0.34], [0.012, 0.012], 3)
+        tube('bronze', [c + d * 0.1 - Z * q for q in (0.32, 0.42, 0.66)], [0.05, 0.11, 0.16], 6)
+    if snow:
+        # Snow lies thick near the top and slides off the edge in slabs.
+        rows = []
+        for t in (0.05, 0.3, 0.65, 1):
+            rows.append([at(u * 0.97, min(1, t + (0.1 * snow.random() if t < 0.1 else 0)), 0.17 + 0.09 * snow.random()) for u in (-1, -0.7, -0.35, 0, 0.35, 0.7, 1)])
+        lay('snow', sheet('', rows)[1], Z)
+        lay('snow', sheet('', [rows[0], [p - Z * 0.2 - Y * 0.05 for p in rows[0]]])[1], -Y)
+        for i in range(6):
+            u = snow.uniform(-0.95, 0.95)
+            p = at(u, 0, -0.04)
+            spike('ice', p, p - Z * snow.uniform(0.35, 1.1), snow.uniform(0.05, 0.1), 4)
+
+
+def glyph(text, size, places, fine=2, wide=None, space=1.08):
+    """Raised lettering, capitals `size` tall and drawn in to fit `wide`, at each matrix in `places` (its face looks along local z)."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'node_modules', '@fontsource', 'marcellus', 'files', 'marcellus-latin-400-normal.woff2')
     cu = bpy.data.curves.new('glyph', 'FONT')
-    cu.body, cu.font, cu.size = ch, bpy.data.fonts.load(path, check_existing=True), 0.64
-    cu.align_x, cu.align_y = 'CENTER', 'CENTER'
-    cu.extrude, cu.offset, cu.resolution_u = 0.014, 0.003, fine
+    cu.body, cu.font, cu.size = text, bpy.data.fonts.load(path, check_existing=True), 0.64
+    cu.align_x, cu.align_y, cu.space_character = 'CENTER', 'CENTER', space
+    cu.extrude, cu.offset, cu.resolution_u = 0.014, 0.0075, fine
     o = bpy.data.objects.new('glyph', cu)
     bpy.context.scene.collection.objects.link(o)
     bpy.context.view_layer.update()
@@ -262,6 +329,8 @@ def glyph(ch, size, places, fine=2):
     bpy.data.objects.remove(o)
     xs, ys = [v.co.x for v in me.vertices], [v.co.y for v in me.vertices]
     k = size / (max(ys) - min(ys))
+    if wide:
+        k = min(k, wide / (max(xs) - min(xs)))
     me.transform(Matrix.Diagonal((k, k, 1, 1)) @ Matrix.Translation((-(min(xs) + max(xs)) / 2, -(min(ys) + max(ys)) / 2, 0)))
     for m in places:
         bm = bmesh.new()

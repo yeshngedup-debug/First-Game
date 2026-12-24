@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { fbm, hash2, noise2, TAU } from '../core/math';
+import { hash2, TAU } from '../core/math';
 import { boulder, Builder, LazyBuilder, propMat } from './materials';
 
 export interface Solid {
@@ -11,6 +11,8 @@ export interface Solid {
   rot: number;
   y0: number;
   y1: number;
+  /** True for what does not rest on the ground: rails, upper walls, things that hang. */
+  free?: boolean;
 }
 /** Something that throws light on its surroundings after dark. */
 export interface Lamp {
@@ -22,13 +24,40 @@ export interface Lamp {
 }
 export const WARM: Lamp['c'] = [1.8, 0.88, 0.36];
 export const TEAL: Lamp['c'] = [0.32, 1.02, 1.05];
+/** Lamps inside a house, which burn by day too. */
+export const ROOM: Lamp['c'] = [1.7, 1.02, 0.56];
+/** Pearls, which shine by day and by night. */
+export const GLOW: Lamp['c'] = [0.6, 1.36, 1.5];
+/** The colours a sculpted model can ask for by name. */
+export const LIGHTS: Record<string, Lamp['c']> = { warm: WARM, room: ROOM, teal: TEAL, pearl: GLOW, cold: [0.4, 1.2, 0.85], spark: [0.5, 0.8, 1.8], fire: [2.1, 0.36, 0.14], sun: [2.6, 1.5, 0.45] };
 export interface Platform {
   x: number;
   z: number;
   hw: number;
+  /** 0 makes it a circle of radius hw. */
   hd: number;
   rot: number;
+  /** Its height; for a ramp that of its front edge, for a roof that of the eaves. */
   y: number;
+  /** How much higher its back edge lies, or the ridge of a roof. */
+  rise?: number;
+  /** A roof climbs over this many metres from its sides, and from its ends. */
+  rx?: number;
+  rz?: number;
+}
+/** Height of a floor under a spot, or null beside it. */
+export function footing(p: Platform, x: number, z: number): number | null {
+  const [dx, dz] = [x - p.x, z - p.z];
+  const slope = (t: number) => p.y + p.rise! * (0.45 * t + 0.55 * t * t);
+  if (!p.hd) {
+    const d = Math.hypot(dx, dz);
+    return d >= p.hw ? null : p.rx ? slope(Math.min(1, (p.hw - d) / p.rx)) : p.y;
+  }
+  const [c, s] = [Math.cos(p.rot), Math.sin(p.rot)];
+  const [lx, lz] = [dx * c - dz * s, dx * s + dz * c];
+  if (Math.abs(lx) >= p.hw || Math.abs(lz) >= p.hd) return null;
+  if (p.rise === undefined) return p.y;
+  return p.rx ? slope(Math.min(1, (p.hw - Math.abs(lx)) / p.rx, (p.hd - Math.abs(lz)) / p.rz!)) : p.y + (p.rise * (p.hd - lz)) / (2 * p.hd);
 }
 export interface Palette {
   roof: string;
@@ -106,17 +135,27 @@ export class Site {
 
 const TILE = 0.36;
 
-/** A few brush strokes that read as a character. */
-function glyph(b: Builder, x: number, y: number, z: number, s: number, seed: number, c: string, r = 0) {
-  const n = 5 + (seed % 3);
-  for (let i = 0; i < n; i++) {
-    const flat = (i + seed) % 2 === 0;
-    const u = (hash2(i, seed) - 0.5) * s * 0.5;
-    const v = ((i + 0.5) / n - 0.5) * s * 0.9;
-    const w = flat ? s * (0.5 + hash2(seed, i) * 0.4) : s * 0.11;
-    const h = flat ? s * 0.11 : s * (0.35 + hash2(seed + 3, i) * 0.4);
-    b.add(new THREE.PlaneGeometry(w, h), { c, p: [x + (flat ? 0 : u) * Math.cos(r), y + v * (flat ? 1 : 0.4), z - (flat ? 0 : u) * Math.sin(r)], r: [0, r, flat ? 0.06 : (hash2(i, seed + 9) - 0.5) * 0.7] });
-  }
+/** Capitals as strokes between points of a grid four wide and six high, for signs built in code. */
+const STROKES: Record<string, string> = {
+  A: '00 26 40,12 32', B: '00 06 36 45 44 33 03,33 42 41 30 00', C: '45 36 16 05 01 10 30 41', D: '00 06 26 44 42 20 00', E: '40 00 06 46,03 33', F: '00 06 46,03 33', G: '45 36 16 05 01 10 30 41 43 23',
+  H: '00 06,40 46,03 43', I: '20 26', J: '36 31 20 10 01', K: '00 06,46 03 40', L: '06 00 40', M: '00 06 23 46 40', N: '00 06 40 46', O: '10 01 05 16 36 45 41 30 10', P: '00 06 36 45 44 33 03',
+  Q: '10 01 05 16 36 45 41 30 10,22 40', R: '00 06 36 45 44 33 03,23 40', S: '45 36 16 05 04 13 33 42 41 30 10 01', T: '20 26,06 46', U: '06 01 10 30 41 46', V: '06 20 46', W: '06 10 23 30 46', X: '00 46,06 40', Y: '06 23 46,23 20', Z: '06 46 00 40',
+};
+/** Raised lettering, capitals `s` tall, centred on a point and turned by `r`. With `down` the letters stand one under another. */
+function letters(b: Builder, text: string, x: number, y: number, z: number, s: number, c: string, r = 0, down = false) {
+  const u = s / 6;
+  const each = down ? s * 1.36 : u * 5.4;
+  [...text].forEach((ch, n) => {
+    const at = (n - (text.length - 1) / 2) * each;
+    for (const line of (STROKES[ch] ?? '').split(',')) {
+      const p = line.split(' ').filter(Boolean).map((q) => [(+q[0] - 2) * u + (down ? 0 : at), (+q[1] - 3) * u - (down ? at : 0)]);
+      for (let i = 0; i < p.length - 1; i++) {
+        const [dx, dy] = [p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]];
+        const mx = (p[i][0] + p[i + 1][0]) / 2;
+        b.add(new THREE.PlaneGeometry(Math.hypot(dx, dy) + u * 0.6, u * 0.72), { c, p: [x + mx * Math.cos(r), y + (p[i][1] + p[i + 1][1]) / 2, z - mx * Math.sin(r)], r: [0, r, Math.atan2(dy, dx)] });
+      }
+    }
+  });
 }
 
 /** Interlocking bracket arms that carry the eaves. */
@@ -414,13 +453,13 @@ export function hall(s: Site, o: HallOpts) {
           s.f.ball(0.07, 1, { c: '#b98a48', kind: 11, p: [q * 0.17, y + dh * 0.45, dz + 0.13], s: [1, 1, 0.6] }).add(new THREE.TorusGeometry(0.08, 0.014, 5, 14), { c: '#d9b066', kind: 11, p: [q * 0.17, y + dh * 0.41, dz + 0.17] });
           // Red couplets beside the door.
           s.f.box(0.3, dh * 0.74, 0.03, { c: '#a82a22', c2: '#c43a2c', p: [q * 1.34, y + dh * 0.54, dz + 0.04] });
-          for (let k = 0; k < 4; k++) glyph(s.f, q * 1.34, y + dh * (0.8 - k * 0.175), dz + 0.06, 0.2, k * 3 + (q > 0 ? 1 : 12) + Math.round(w), '#f0cf7a');
+          letters(s.f, q > 0 ? 'WEALTH' : 'HEALTH', q * 1.34, y + dh * 0.54, dz + 0.06, dh * 0.08, '#f0cf7a', 0, true);
         }
         s.b.box(2.3, 0.18, 0.24, { c: pal.wood, kind: 9, p: [0, y + dh + 0.06, dz + 0.1] }).box(2.1, 0.1, 0.3, { c: '#a39d8c', p: [0, y + 0.05, dz + 0.12] });
         const by = y + h * 0.89;
         s.b.box(2, 0.6, 0.1, { c: '#1f2a2c', p: [0, by, fd / 2 + 0.16] });
         for (const q of [-1, 1]) s.b.box(2.12, 0.07, 0.15, { c: pal.trim, p: [0, by + q * 0.3, fd / 2 + 0.17] }).box(0.07, 0.6, 0.15, { c: pal.trim, p: [q * 1.03, by, fd / 2 + 0.17] });
-        for (let k = 0; k < 3; k++) glyph(s.f, (k - 1) * 0.55, by, fd / 2 + 0.225, 0.38, k * 5 + Math.round(w * 3 + d), '#f0cf7a');
+        letters(s.f, w > 10 ? 'SERENE' : 'PEACE', 0, by, fd / 2 + 0.225, 0.28, '#f0cf7a');
         s.solid(0, 0, iw / 2, id / 2, ph + h + 3);
       } else {
         // Balcony rail round every upper storey.
@@ -491,7 +530,7 @@ export function gate(s: Site, w: number, pal: Palette, sculpted = false) {
   for (const q of [-1, 1]) {
     s.b.box(2.6, 0.32, 0.3, { c: pal.wood, kind: 9, p: [q * (w / 2 + 1.2), 3.7, 0] });
     for (const e of [-1, 1]) s.b.box(w * 0.5 + 0.12, 0.08, 0.3, { c: pal.trim, p: [0, 5.85 + e * 0.46, 0] }).box(0.08, 0.95, 0.3, { c: pal.trim, p: [e * w * 0.25, 5.85, 0] });
-    for (let k = 0; k < 4; k++) glyph(s.f, q * (k - 1.5) * w * 0.115, 5.85, q * 0.135, 0.62, k * 4 + 2, '#f0cf7a', q > 0 ? 0 : Math.PI);
+    letters(s.f, pal === SECT_PAL ? 'NINEFOLD SKY' : 'JADE HOLLOW', 0, 5.85, q * 0.135, Math.min(0.5, (w * 0.46) / 10.8), '#f0cf7a', q > 0 ? 0 : Math.PI);
     // Painted panels along the great beam, carved spandrels where it meets the posts.
     for (let k = 0; k < 5; k++) {
       const u = (k - 2) * w * 0.19;
@@ -539,7 +578,7 @@ export function stall(s: Site, c: string) {
     else s.f.cyl(0.01, 0.07, 0.32, 5, { c: '#6f8f4a', c2: '#a8a05a', p: [x, 2.06, 0.72] });
   }
   s.f.box(0.62, 0.95, 0.03, { c: '#efe4c8', p: [1.62, 1.75, 0.9] }).box(0.7, 0.05, 0.05, { c: '#6a4632', p: [1.62, 2.24, 0.9] });
-  for (const k of [0, 1]) glyph(s.f, 1.62, 1.96 - k * 0.42, 0.925, 0.34, 7 + k + c.length + c.charCodeAt(2), '#2a2422');
+  letters(s.f, ['TEA', 'SILK', 'RICE', 'HERB'][c.charCodeAt(2) % 4], 1.62, 1.76, 0.925, 0.17, '#2a2422', 0, true);
   s.solid(0, 0.1, 1.4, 0.7, 1);
 }
 
@@ -619,7 +658,7 @@ export function giantSword(s: Site, h: number) {
   s.b.box(w * 3.6, h * 0.035, w * 0.9, { c: '#8a6a3a', c2: '#c9a45a', kind: 11, p: [0, h * 0.71, 0] });
   // Runes down the blade, a beast-mask guard, wire binding on the grip, and moss where it meets the rock.
   for (const q of [-1, 1]) {
-    for (let k = 0; k < 9; k++) glyph(s.b, 0, h * (0.14 + k * 0.058), q * w * 0.2, w * 0.42, k * 3 + 1, '#a8fff0', q > 0 ? 0 : Math.PI);
+    letters(s.b, 'SKYFALL', 0, h * 0.38, q * w * 0.2, w * 0.4, '#a8fff0', q > 0 ? 0 : Math.PI, true);
     s.b.ball(w * 0.5, 1, { c: '#a87c3e', c2: '#e0b860', kind: 11, p: [0, h * 0.71, q * w * 0.36], s: [1.1, 0.8, 0.5] });
     for (const e of [-1, 1]) s.b.ball(w * 0.1, 0, { c: '#a8fff0', kind: 5, p: [e * w * 0.22, h * 0.718, q * w * 0.58] });
   }
@@ -634,63 +673,3 @@ export function giantSword(s: Site, h: number) {
   s.solid(0, 0, w * 0.7, 0, h);
 }
 
-/** Flat boat-shaped rock hanging in the sky. */
-export const isleEdge = (r: number, a: number) => r * (0.86 + 0.16 * noise2(Math.cos(a) * 1.7 + r, Math.sin(a) * 1.7 - r));
-export const isleTop = (r: number, d: number, x: number, z: number) => 1.6 * (1 - (d / r) ** 2) + noise2(x * 0.12, z * 0.12) * 0.5;
-export function isleGeo(r: number, cx: number, cz: number) {
-  const b = new Builder();
-  const A = 44;
-  const R = 8;
-  const mk = (top: boolean) => {
-    const pos: number[] = [];
-    const idx: number[] = [];
-    for (let j = 0; j <= R; j++)
-      for (let i = 0; i <= A; i++) {
-        const a = (i / A) * TAU;
-        const f = j / R;
-        const e = isleEdge(r, a) * f;
-        const x = Math.cos(a) * e;
-        const z = Math.sin(a) * e;
-        const rough = fbm(x * 0.14 + cx, z * 0.14 + cz, 3);
-        const y = top ? isleTop(r, e, cx + x, cz + z) - (j === R ? 0.8 : 0) : j === R ? -0.8 : -(r * 1.05) * Math.pow(1 - f, 1.1) * (1 + rough * 0.7) - 1.4;
-        pos.push(x, y, z);
-      }
-    for (let j = 0; j < R; j++)
-      for (let i = 0; i < A; i++) {
-        const q = j * (A + 1) + i;
-        if (top) idx.push(q, q + 1, q + A + 1, q + 1, q + A + 2, q + A + 1);
-        else idx.push(q, q + A + 1, q + 1, q + 1, q + A + 1, q + A + 2);
-      }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setIndex(idx);
-    g.computeVertexNormals();
-    // The first and last columns are the same edge: share one normal so no seam shows.
-    const nr = g.attributes.normal;
-    for (let j = 0; j <= R; j++) {
-      const p = j * (A + 1);
-      const v = new THREE.Vector3().fromBufferAttribute(nr, p).add(new THREE.Vector3().fromBufferAttribute(nr, p + A)).normalize();
-      nr.setXYZ(p, v.x, v.y, v.z);
-      nr.setXYZ(p + A, v.x, v.y, v.z);
-    }
-    return g;
-  };
-  b.add(mk(true), { c: '#7f9c4c', c2: '#a9b862' });
-  b.add(mk(false), { c: '#6b665f', c2: '#b5aa90', kind: 6 });
-  // Broken spurs of rock below, roots trailing over the rim.
-  for (let i = 0; i < 7; i++) {
-    const a = i * 2.4 + r;
-    const f = 0.25 + 0.5 * hash2(i, Math.round(r));
-    const e = isleEdge(r, a) * f;
-    b.add(boulder(2, i), { c: '#5f5b56', c2: '#a89f8a', kind: 6, p: [Math.cos(a) * e, -r * 0.92 * Math.pow(1 - f, 1.1) - 1.6, Math.sin(a) * e], s: [r * 0.1, r * (0.3 + 0.16 * hash2(i, 3)), r * 0.1], r: [0.2, i, 0.1] });
-  }
-  const vines = Math.round(r * 1.6);
-  for (let i = 0; i < vines; i++) {
-    const a = (i / vines) * TAU + hash2(i, 4) * 0.2;
-    const e = isleEdge(r, a);
-    const L = 1.2 + hash2(i, Math.round(cx)) * r * 0.14;
-    b.cyl(0.07, 0.02, L, 4, { c: '#4d6a34', c2: '#7f9c4c', p: [Math.cos(a) * (e + 0.03), -0.9 - L / 2, Math.sin(a) * (e + 0.03)], r: [Math.sin(a) * -0.08, 0, Math.cos(a) * 0.08] }, true);
-    if (i % 2) b.add(boulder(1, i % 12), { c: '#6b665f', c2: '#b5aa90', kind: 6, p: [Math.cos(a) * e * 0.97, -0.6, Math.sin(a) * e * 0.97], s: [0.9 + hash2(i, 8), 0.7, 0.9 + hash2(i, 9)] });
-  }
-  return b.build();
-}

@@ -178,10 +178,11 @@ def door(wall, z):
         box('red2', (k * 1.34, 0.03, z + dh * 0.54), (0.32, 0.05, dh * 0.8), w=0.008, m=m)
     box('beam2', (0, 0.1, z + dh + 0.07), (2.36, 0.26, 0.19), w=0.02, m=m)
     box('paving2', (0, 0.12, z + 0.04), (2.1, 0.32, 0.1), w=0.015, m=m)
-    right, left = {'cottage': ('春滿人間', '福臨門第'), 'farmhouse': ('風調雨順', '五穀豐登'), 'manor': ('雲來山靜', '月出天清')}[KIND]
+    left, right = {'cottage': ('HEALTH', 'WEALTH'), 'farmhouse': ('GRAIN', 'GRACE'), 'manor': ('SERENE', 'BRIGHT')}[KIND]
     for x, text in ((1.34, right), (-1.34, left)):
+        n = len(text)
         for i, ch in enumerate(text):
-            glyph(ch, 0.24, [Matrix.Translation((x, -wall - 0.062, z + dh * (0.82 - i * 0.187))) @ Matrix.Rotation(Q, 4, 'X')], 1)
+            glyph(ch, 0.17, [Matrix.Translation((x, -wall - 0.062, z + dh * (0.54 + (n / 2 - 0.5 - i) * 0.72 / n))) @ Matrix.Rotation(Q, 4, 'X')], 1, 0.22)
 
 
 def walls(w, d, z, h, nx, ground=True):
@@ -221,8 +222,7 @@ def sign(y, z, text):
     for q in (-1, 1):
         box('trim2', (0, -y - 0.02, z + q * 0.3), (2.14, 0.15, 0.08), w=0.016)
         box('trim2', (q * 1.02, -y - 0.02, z), (0.08, 0.15, 0.6), w=0.016)
-    for i, ch in enumerate(text):
-        glyph(ch, 0.38, [Matrix.Translation(((len(text) / 2 - 0.5 - i) * 0.58, -y - 0.055, z)) @ Matrix.Rotation(Q, 4, 'X')], 1)
+    glyph(text, 0.3, [Matrix.Translation((0, -y - 0.055, z)) @ Matrix.Rotation(Q, 4, 'X')], 1, 1.72)
 
 
 footing()
@@ -232,13 +232,13 @@ door(D / 2 - 0.35, FLOOR)
 EAVE = FLOOR + H + 0.02
 LOOK = dict(step=0.36, colours=('beam', 'trim'), under='under')
 if KIND == 'cottage':
-    sign(D / 2 + 0.18, FLOOR + H * 0.89, '平安')
+    sign(D / 2 + 0.18, FLOOR + H * 0.89, 'PEACE')
     roof(0, 5.35, 3.55, 4.3, EAVE, 2.9, 0.65, False, brk=0.5, beasts=(0.05, 0.13), wall=(W / 2, D / 2), **LOOK)
 elif KIND == 'farmhouse':
-    sign(D / 2 + 0.18, FLOOR + H * 0.89, '五福')
+    sign(D / 2 + 0.18, FLOOR + H * 0.89, 'PLENTY')
     roof(0, 5.1, 5.1, 4.25, EAVE, 2.75, 0.22, False, brk=0, beasts=(), inset=1.08, span=D / 2, wall=(W / 2, D / 2), **LOOK)
 else:
-    sign(D / 2 + 0.18, FLOOR + H * 0.89, '雲來居')
+    sign(D / 2 + 0.18, FLOOR + H * 0.89, 'CLOUD REST')
     roof(0, 6.8, 4.9, 4.8, EAVE, 1.05, 0.55, False, run=1.9, beasts=(0.08, 0.3), wall=(W / 2, D / 2), **LOOK)
     # Upper storey behind a railed balcony.
     w, d, z, h = W * 0.72, D * 0.72, EAVE + 1.1, H * 0.78

@@ -3,7 +3,8 @@ import { bus } from '../core/state';
 import { clamp, rnd, TAU } from '../core/math';
 import { BUILDINGS, REALMS, STAGES } from '../data/content';
 import type { Game } from '../game';
-import { GATE, ISLES, SECT, SHRINES } from '../world/layout';
+import { isleUnder } from '../world/isles';
+import { GATE, SECT, SHRINES } from '../world/layout';
 import type { Enemy } from './enemies';
 
 const A = new THREE.Vector3();
@@ -27,7 +28,9 @@ export class Meditation {
     const out: [string, number][] = [];
     if (SHRINES.some((s) => Math.hypot(s.x - p.x, s.z - p.z) < 15)) out.push(['Waystone', 0.5]);
     if (g.sect.inside(p) && g.state.lv('pavilion')) out.push(['Pavilion', g.state.lv('pavilion') * 0.6]);
-    if (ISLES.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < q.r && p.y > q.top - 4)) out.push(['Sky isle', 0.8]);
+    const isle = isleUnder(p.x, p.y, p.z);
+    if (isle) out.push(isle.grand ? ['Ninth heaven', 1.8] : isle.r > 60 ? ['Isle of immortals', 1.4] : ['Sky isle', 0.8]);
+    out.push(...g.wonders.qi());
     const c = g.partners.companion;
     if (c?.alive && c.bond.aff > 20) out.push([c.bond.bonded ? 'Dao partner' : 'Companion', c.bond.bonded ? 0.7 : 0.25]);
     return out;
@@ -104,7 +107,7 @@ export class Tribulation {
   begin() {
     const { g } = this;
     if (this.active || this.blocked()) return;
-    if (g.player.mode === 'fly') g.player.toggleFly();
+    if (g.player.aloft) return;
     g.player.sit(false);
     this.active = true;
     this.total = this.left = REALMS[g.state.s.realm + 1].bolts;
@@ -209,10 +212,16 @@ export class Invasion {
   private lv = 0;
   private gates: THREE.Vector3[] = [];
   private wardT = 0;
+  private bugle = 0;
 
   constructor(private g: Game) {}
   get fighting() {
     return this.state === 'fight';
+  }
+  /** One more for the horde. */
+  join(e: Enemy) {
+    e.invader = true;
+    this.foes.push(e);
   }
   get remaining() {
     return this.foes.filter((f) => !f.dead).length + this.queue.length;
@@ -227,6 +236,10 @@ export class Invasion {
       if (!g.tribulation.active && !g.ui.talking) s.nextInvasion -= dt;
       if (s.nextInvasion <= 0) this.warn(75);
       return;
+    }
+    if ((this.bugle -= dt) <= 0) {
+      this.bugle = 8;
+      this.muster();
     }
     if (this.state === 'warn') {
       // Heaven goes first: the horde waits for a tribulation to pass.
@@ -279,6 +292,7 @@ export class Invasion {
     if (this.state !== 'calm') return;
     this.state = 'warn';
     this.t = sec;
+    this.bugle = 0;
     this.g.sky.doomTarget = 0.55;
     this.g.audio.play('roar');
     bus.emit('banner', 'Demons stir beyond the rift', `They will reach ${this.g.state.s.sect.name} soon`, 'bad');
@@ -304,17 +318,43 @@ export class Invasion {
     });
     this.nextWave();
   }
+  /** Who comes this time, wave by wave. */
+  private hordes(): Record<string, number>[] {
+    const { g } = this;
+    const n = g.state.s.invasions;
+    const extra = Math.min(4, Math.floor(n / 2));
+    const half = Math.floor(extra / 2);
+    // Three hordes take turns: the beasts of the pit, the restless dead, and the gaolers of the deep. A sect that has grown great meets the Asura.
+    const king = n >= 3 && g.state.level >= 24;
+    const all: Record<string, number>[][] = [
+      [
+        { imp: 5 + extra, ...(n && { hound: 1 + half }) },
+        { imp: 3 + extra, brute: 1 + Math.min(2, n), cultivator: 1, ...(n && { hound: 2 }) },
+        { imp: 2 + extra, brute: 1 + half, cultivator: 1 + half, [king ? 'asura' : 'lord']: 1 },
+      ],
+      [
+        { imp: 2 + half, bat: 3 + extra },
+        { corpse: 3 + extra, bride: 1 },
+        { corpse: 2 + extra, bride: 1, bat: 2, lord: 1 },
+      ],
+      [
+        { hound: 5 + extra },
+        { brute: 2 + half, bat: 2 + half, cultivator: 1 + half },
+        { hound: 2 + half, corpse: 1 + half, ox: 1, horse: 1 },
+      ],
+    ];
+    return all[n % all.length];
+  }
+  /** Has the bodies of the whole horde fetched, and kept until it is over. */
+  private muster() {
+    void this.g.enemies.bring(this.hordes().flatMap((w) => Object.keys(w)));
+  }
   private nextWave() {
     const { g } = this;
     this.wave++;
     this.clock = 0;
-    const n = g.state.s.invasions;
-    const extra = Math.min(4, Math.floor(n / 2));
-    const plan = [
-      { imp: 5 + extra, brute: 0, lord: 0 },
-      { imp: 4 + extra, brute: 1 + Math.min(2, n), lord: 0 },
-      { imp: 3 + extra, brute: 1 + Math.floor(extra / 2), lord: 1 },
-    ][this.wave - 1];
+    const plan = this.hordes()[this.wave - 1];
+    const head = 'asura' in plan ? 'The King of the Asuras' : 'ox' in plan ? 'The Gaolers of the Deep' : 'The Demon General';
     this.queue = [];
     let at = this.wave === 1 ? 1.2 : 2.6;
     for (const [kind, c] of Object.entries(plan)) for (let i = 0; i < c; i++) this.queue.push({ kind, at: (at += 0.8) });
@@ -324,7 +364,7 @@ export class Invasion {
     }
     g.audio.play(this.wave === 3 ? 'roar' : 'gong');
     g.shake = Math.max(g.shake, 0.4);
-    bus.emit('banner', this.wave === 3 ? 'The Demon General' : `Wave ${this.wave} of ${this.waves}`, 'Guard the heart crystal', 'bad');
+    bus.emit('banner', this.wave === 3 ? head : `Wave ${this.wave} of ${this.waves}`, 'Guard the heart crystal', 'bad');
   }
   private end(won: boolean) {
     const { g } = this;
@@ -351,7 +391,10 @@ export class Invasion {
       s.items.stone = g.state.count('stone') - lost;
       const up = Object.keys(s.sect.lv).filter((i) => i !== 'hall' && s.sect.lv[i] > 0 && !s.sect.broken[i]);
       const hit = up.length ? rnd.pick(up) : null;
-      if (hit) s.sect.broken[hit] = true;
+      if (hit) {
+        s.sect.broken[hit] = true;
+        g.world.setSect(true, s.sect.lv, s.sect.broken);
+      }
       g.audio.play('die');
       bus.emit('banner', 'The heart has cracked', hit ? `${BUILDINGS.find((b) => b.id === hit)!.name} needs repair. ${lost} stones lost.` : `${lost} stones lost. The sect will rebuild.`, 'bad');
       bus.emit('invasion', false);

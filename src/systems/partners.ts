@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { bus, type Bond } from '../core/state';
-import { clamp, damp, dampAngle, rnd } from '../core/math';
+import { clamp, damp, dampAngle, Facing, rnd } from '../core/math';
 import { AFF_BOND, AFF_COMPANION, ITEMS, PARTNERS, PENDANT, type PartnerDef } from '../data/content';
 import { Humanoid, type Act, type Mode } from '../entities/humanoid';
 import type { Game } from '../game';
@@ -15,20 +15,28 @@ const STYLE: Record<string, { cd: number; mult: number; aoe: number; reach: numb
   yan: { cd: 1.25, mult: 0.75, aoe: 2.6, reach: 2.8 },
 };
 
+/** Where each of them waits at the sect, in metres from its middle: by the herbs, at the drill yard, on the lawn, and near the wards. */
+const HOMES = [[-33.4, -5], [-14.6, 26.4], [36, 6], [-11.4, 38.4]];
+
 export class Partner implements Actor {
   pos = new THREE.Vector3();
   radius = 0.4;
   alive = true;
   human: Humanoid;
   yaw = rnd.range(0, 6);
+  private facing = new Facing();
   hp = 1;
   private vel = new THREE.Vector3();
   private act: (Act & { d: number }) | null = null;
+  private under = (x: number, z: number) => this.g.world.ground(x, z, this.pos.y + 1, this.wades);
+  private wades = false;
   private cd = 0;
   private down = 0;
   private heal = 6;
   private calm = 9;
   private side = 1;
+  /** Swimming: how far the body lies forward, the stroke, and how much of it is the quick one. */
+  private swim = { lie: 0, ph: Math.random(), quick: 0 };
   constructor(private g: Game, public def: PartnerDef) {
     this.human = new Humanoid(def.look, def.weapon);
     this.goHome();
@@ -43,7 +51,8 @@ export class Partner implements Actor {
   }
   goHome() {
     // Once bonded, a partner waits at the sect rather than the wilds.
-    const at = this.bond.bonded && this.g.state.s.sect.founded ? { x: SECT.x + 24 + PARTNERS.indexOf(this.def) * 3.2, z: SECT.z - 16 - PARTNERS.indexOf(this.def) * 3 } : this.def;
+    const [dx, dz] = HOMES[PARTNERS.indexOf(this.def)] ?? [16, 24];
+    const at = this.bond.bonded && this.g.state.s.sect.founded ? { x: SECT.x + dx, z: SECT.z + dz } : this.def;
     this.pos.set(at.x, this.g.world.ground(at.x, at.z, this.g.world.hf.at(at.x, at.z) + 2), at.z);
   }
   hurt(d: number) {
@@ -86,8 +95,8 @@ export class Partner implements Actor {
     } else if (this.follows) {
       const st = STYLE[def.id];
       if (this.calm > 5) this.hp = Math.min(g.state.maxHp * 0.9, this.hp + g.state.maxHp * 0.06 * dt);
-      const foe = p.mode === 'fly' || g.ui.talking ? null : g.enemies.list.filter((e) => !e.dead && e.st !== 'idle' && e.st !== 'home' && e.pos.distanceTo(p.pos) < 22).sort((a, b) => a.pos.distanceTo(this.pos) - b.pos.distanceTo(this.pos))[0];
-      const fly = p.mode === 'fly' && p.pos.y - g.world.ground(this.pos.x, this.pos.z, this.pos.y) > 2;
+      const foe = p.aloft || g.ui.talking ? null : g.enemies.list.filter((e) => !e.dead && e.st !== 'idle' && e.st !== 'home' && e.pos.distanceTo(p.pos) < 22).sort((a, b) => a.pos.distanceTo(this.pos) - b.pos.distanceTo(this.pos))[0];
+      const fly = p.aloft && p.pos.y - g.world.ground(this.pos.x, this.pos.z, this.pos.y) > 2;
       if (def.id === 'shen' && g.state.hurtRatio() < 0.75) {
         this.heal -= dt;
         if (this.heal <= 0) {
@@ -98,9 +107,9 @@ export class Partner implements Actor {
           g.vfx.burst(A.copy(p.pos).setY(p.pos.y + 1), '#9ff0c0', { n: 18, speed: 2, up: 2, grav: -1, size: 0.28, life: 0.9 });
         }
       }
-      if (dist > 60 || (dist > 26 && !fly && p.mode !== 'fly')) {
+      if (dist > 60 || (dist > 26 && !fly && !p.aloft)) {
         this.pos.copy(p.pos).add(A.set(Math.cos(p.yaw) * 2, 0, -Math.sin(p.yaw) * 2));
-        this.pos.y = p.mode === 'fly' ? p.pos.y : g.world.ground(this.pos.x, this.pos.z, p.pos.y + 1);
+        this.pos.y = p.aloft || p.mode === 'swim' ? p.pos.y : g.world.ground(this.pos.x, this.pos.z, p.pos.y + 1);
         g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 1), def.color, { n: 18, speed: 4 });
       }
       if (foe) {
@@ -129,7 +138,7 @@ export class Partner implements Actor {
             else foe.hurt(dmg, this.pos);
           }
         }
-      } else if (fly || (p.mode === 'fly' && dist > 5)) {
+      } else if (fly || (p.aloft && dist > 5)) {
         mode = 'fly';
         A.set(p.pos.x - Math.sin(p.yaw) * 2 - Math.cos(p.yaw) * 3.4, p.pos.y + 0.4 + Math.sin(g.time * 1.3) * 0.4, p.pos.z - Math.cos(p.yaw) * 2 + Math.sin(p.yaw) * 3.4);
         this.vel.copy(A).sub(this.pos).multiplyScalar(3.4);
@@ -139,7 +148,8 @@ export class Partner implements Actor {
         this.pos.y = Math.max(this.pos.y, g.world.ground(this.pos.x, this.pos.z, this.pos.y + 1) + 0.5);
         this.finish(dt, 'fly', this.vel.length());
         return;
-      } else if (p.mode === 'sit') {
+      } else if (p.mode === 'swim' && this.dip(dt)) return;
+      else if (p.mode === 'sit') {
         // Sit back to back while the other breathes.
         A.set(p.pos.x - Math.sin(p.yaw) * 1.15, 0, p.pos.z - Math.cos(p.yaw) * 1.15);
         const dx = A.x - this.pos.x;
@@ -171,15 +181,57 @@ export class Partner implements Actor {
       this.pos.z += Math.cos(this.yaw) * speed * dt;
       g.world.collide(this.pos, 0.35);
     }
-    const h = g.world.ground(this.pos.x, this.pos.z, this.pos.y + 0.6);
-    this.pos.y = h > this.pos.y ? h : Math.max(h, this.pos.y - 24 * dt);
+    // Through the shallows on foot; where it is deeper, over the top.
+    let h = g.world.ground(this.pos.x, this.pos.z, this.pos.y + 0.6, true);
+    const top = g.world.water;
+    this.wades = top === null || top - h < 1.25;
+    if (!this.wades) h = top!;
+    this.pos.y = h > this.pos.y ? damp(this.pos.y, h, 20, dt) : Math.max(h, this.pos.y - 24 * dt);
     this.finish(dt, mode, speed);
+  }
+  /** Swims along beside the other, as deep as they. False where the water is too low for it. */
+  private dip(dt: number) {
+    const { g, swim } = this;
+    const p = g.player;
+    A.set(p.pos.x - Math.sin(p.yaw) * 1.3 - Math.cos(p.yaw) * 2.2 * this.side, p.pos.y, p.pos.z - Math.cos(p.yaw) * 1.3 + Math.sin(p.yaw) * 2.2 * this.side);
+    A.sub(this.pos);
+    const far = A.length();
+    A.multiplyScalar(2.4 * clamp((far - 0.4) / Math.max(far, 0.01))).clampLength(0, 15);
+    this.vel.lerp(A, 1 - Math.exp(-3 * dt));
+    this.pos.addScaledVector(this.vel, dt);
+    g.world.collide(this.pos, 0.4);
+    const h = g.world.ground(this.pos.x, this.pos.z, this.pos.y + 0.5, true);
+    const top = g.world.water;
+    if (top === null || top - h < 1.25) return false;
+    const speed = this.vel.length();
+    const sunk = p.sunk && p.wet > 2;
+    swim.lie = damp(swim.lie, speed > 1 || sunk ? 1 : 0, 3, dt);
+    swim.quick = damp(swim.quick, speed > 6.5 ? 1 : 0, 3, dt);
+    swim.ph = (swim.ph + dt * (0.4 + 0.3 * clamp(speed / 4.6)) * (1 + 1.4 * swim.quick)) % 1;
+    const rest = top - (1.38 - 0.32 * swim.lie);
+    this.pos.y = Math.max(h + 0.05, sunk ? Math.min(this.pos.y, rest) : damp(this.pos.y, rest, 4, dt));
+    if (speed > 0.6) this.yaw = dampAngle(this.yaw, Math.atan2(this.vel.x, this.vel.z), 4, dt);
+    if (this.calm > 6) this.human.draw(false);
+    const q = this.human.group;
+    q.rotation.order = 'YXZ';
+    q.rotation.x = damp(q.rotation.x, swim.lie * clamp(Math.atan2(-this.vel.y, Math.max(0.9, Math.hypot(this.vel.x, this.vel.z))), -1.1, 1.1), 4, dt);
+    if (!sunk && speed > 1.2 && rnd.chance(dt * 3)) g.world.ripple(this.pos.x, this.pos.z, 0.4);
+    if (sunk && rnd.chance(dt * 4)) g.vfx.mote(this.pos.x + Math.sin(this.yaw) * 0.8, this.pos.y + 1.1, this.pos.z + Math.cos(this.yaw) * 0.8, '#dff6ff', rnd.range(0.05, 0.11), 1.2, 1);
+    this.finish(dt, 'swim', speed);
+    return true;
   }
   private finish(dt: number, mode: Mode, speed: number) {
     const q = this.human.group;
     q.position.copy(this.pos);
-    q.rotation.y = this.yaw;
-    this.human.animate(dt, { mode, speed, act: this.act });
+    q.rotation.y = this.facing.to(this.yaw, 16, 11, dt);
+    if (mode === 'swim') {
+      // Turned about the middle of the body, not the feet.
+      const a = q.rotation.x;
+      q.position.y += 0.95 * (1 - Math.cos(a));
+      q.position.x -= 0.95 * Math.sin(a) * Math.sin(this.yaw);
+      q.position.z -= 0.95 * Math.sin(a) * Math.cos(this.yaw);
+    } else if (mode !== 'fly') q.rotation.x = damp(q.rotation.x, 0, 7, dt);
+    this.human.animate(dt, { mode, speed, vy: this.vel.y, act: this.act, ground: this.under, swim: this.swim });
     this.human.rig.fade(this.g.ui.talking ? 0 : nearLens(this.g, this.pos));
   }
 }

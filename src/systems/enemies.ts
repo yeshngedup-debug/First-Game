@@ -1,15 +1,36 @@
 import * as THREE from 'three';
 import { bus } from '../core/state';
-import { angleDelta, clamp, damp, dampAngle, rnd, Rng, smooth, TAU } from '../core/math';
-import { BEASTS, BOSSES, qiNeed, type Beast, type Boss } from '../data/content';
-import { BeastModel } from '../entities/beasts';
+import { angleDelta, clamp, damp, dampAngle, Facing, fmt, rnd, Rng, smooth, TAU } from '../core/math';
+import { BEASTS, BOSSES, GUARDIANS, qiNeed, type Beast, type Body, type Boss, type Move } from '../data/content';
+import { bodyHere, bringBody, dropBody, enemyModel, idleBody, type BeastAnim, type EnemyModel } from '../entities/beasts';
 import type { Game } from '../game';
-import { CAMPS, HALF, LAKE, SECT, SHRINES, VILLAGE, ZONES } from '../world/layout';
+import { CAMPS, HALF, SECT, SHRINES, TOWN, VILLAGE, ZONES } from '../world/layout';
 import type { Actor } from './player';
+import { SWEEP } from './vfx';
 
-type St = 'idle' | 'chase' | 'windup' | 'strike' | 'recover' | 'hurt' | 'home' | 'dead';
+type St = 'idle' | 'chase' | 'windup' | 'strike' | 'recover' | 'hurt' | 'home' | 'ashes' | 'dead';
 const A = new THREE.Vector3();
 const B = new THREE.Vector3();
+
+/** Seconds a blow takes once it is loosed. */
+const LASTS: Record<Move, number> = { bite: 0.34, slam: 0.34, bolt: 0.34, sweep: 0.42, charge: 0.55, hook: 0.85, leap: 0.6, dive: 0.8, whirl: 1.7, storm: 1.8, raise: 0.6 };
+/** Blows that keep the direction their mark was drawn in. */
+const SET: Move[] = ['charge', 'sweep', 'hook', 'leap', 'dive'];
+/** How tall they stand, and where their hearts are. */
+const TALL: Partial<Record<Body, number>> = { ape: 2.4, brute: 2.5, lord: 2.6, cultivator: 2.4, tortoise: 2.2, ox: 2.75, horse: 2.75, asura: 3.7, corpse: 2.1, bride: 2.3, hound: 1.4, bat: 1.9, tiger: 1.75, serpent: 1.9, spider: 1.9, scorpion: 2, golem: 3.2, dragon: 2.1, phoenix: 1.7, whitetiger: 1.8, guardian: 2.1 };
+const HEART: Partial<Record<Body, number>> = { crane: 1.1, bat: 1.05, brute: 1.2, lord: 1.25, ox: 1.3, horse: 1.3, asura: 1.7, corpse: 1, bride: 1.25, tiger: 0.95, serpent: 0.8, spider: 0.85, scorpion: 0.6, golem: 1.6, dragon: 1.05, phoenix: 1, whitetiger: 0.95, guardian: 1.05 };
+/** The heavy ones are heard coming. */
+const HEAVY: Body[] = ['brute', 'lord', 'ox', 'horse', 'asura', 'golem'];
+/** Those who eat, or follow a scent, while nobody disturbs them. */
+const GRAZES: Body[] = ['boar', 'fox', 'tortoise', 'tiger'];
+/** Blows that reach somebody high above, or far below. */
+const FAR: Move[] = ['bolt', 'hook', 'dive', 'storm', 'raise'];
+/** How far a chain is thrown, how wide a dead hound bursts, and how long after its death. */
+const [THROW, BLAST, FUSE] = [13, 2.7, 0.6];
+/** Blows for which whoever flies has to come down. */
+const LOW: Move[] = ['bite', 'slam', 'sweep', 'charge', 'whirl'];
+/** How long a bird lies in its ashes, and how far the fire reaches when it rises. */
+const [ASHES, RISE] = [3.4, 6.5];
 
 export const beastHp = (lv: number) => 62 * Math.pow(1.275, lv);
 export const beastAtk = (lv: number) => 9 * Math.pow(1.24, lv);
@@ -34,43 +55,137 @@ export class Enemy {
   private wx = 0;
   private wz = 0;
   private speed = 0;
+  /** The way it is going, which takes a moment to change, and the way it is seen to face. */
+  private gx = 0;
+  private gz = 0;
+  private facing = new Facing();
   private hitOnce = false;
-  private move: Beast['move'];
+  private move: Move;
   private kv = new THREE.Vector3();
   private cool = rnd.range(0.3, 1.4);
   private tele: { stop: () => void } | null = null;
+  private line: { stop: () => void } | null = null;
+  /** It goes about in a borrowed skin until its own has been fetched. */
+  lent = false;
+  /** Called back from the dead: it leaves nothing behind the second time. */
+  risen = false;
+  /** How far off the ground it is in the middle of a hop, how far through the hop, and how hard it has just come down. */
+  private lift = 0;
+  private beat = 0;
+  private landed = 0;
+  /** Whom it holds, and where a leap, a dive or a chain is meant to end. */
+  private prey: Actor | null = null;
+  private hold = 0;
+  private spot = new THREE.Vector3();
+  private start = new THREE.Vector3();
+  private tip = new THREE.Vector3();
+  private hand = new THREE.Vector3();
+  private pulse = 0;
+  private count = 0;
+  private fuse = 0;
+  /** How far it has been driven: which of its faces looks at its enemy, for those who change. */
+  private phase = 0;
+  /** It has been to ashes and back. How much of its body is embers, how many leaps it has made in a row, and when its next cloud or spark is due. */
+  private reborn = false;
+  thin = 0;
+  private again = 0;
+  private air = 0;
+  private glyph = 0;
+  /** Until it may call the dead, or slip away, again. */
+  private rest = 0;
+  private hasty = false;
+  private called: Grave[] = [];
   private stagger = 0;
   private alt = 0;
   private enraged = false;
+  /** How fast time runs for it, and for how long yet. Ice stops it, a sword domain slows it. */
+  pace = 1;
+  private held = 0;
 
-  constructor(private g: Game, public kind: string, public def: Beast, public model: BeastModel, public lv: number, public boss: Boss | null) {
-    this.scale = (def.scale ?? 1) * (boss ? 1.75 : rnd.range(0.94, 1.08));
-    this.maxHp = this.hp = beastHp(lv) * def.hp * (boss ? (kind === 'lord' ? 8 : 11) : 1);
+  constructor(private g: Game, public kind: string, public def: Beast, public model: EnemyModel, public lv: number, public boss: Boss | null) {
+    this.scale = (def.scale ?? 1) * (boss ? (def.grand ?? 1.75) : rnd.range(0.94, 1.08));
+    this.maxHp = this.hp = beastHp(lv) * def.hp * (boss ? (def.hp >= 8 ? 8 : 11) : 1);
     this.atk = beastAtk(lv) * def.atk * (boss ? 1.5 : 1);
     this.radius = def.radius * this.scale;
     this.name = boss?.name ?? def.name;
     this.move = def.move;
-    model.rig.group.scale.setScalar(this.scale);
-    this.alt = def.flying ? 3.2 : 0;
+    this.alt = def.flying ? (def.body === 'bat' ? 4.3 : 3.2) : 0;
+    this.wear(model);
   }
+  wear(model: EnemyModel) {
+    this.model = model;
+    model.rig.group.scale.setScalar(this.scale);
+    model.tread?.(HEAVY.includes(this.def.body) ? this.tread : undefined);
+  }
+  private tread = () => {
+    const { g } = this;
+    const d = this.pos.distanceTo(g.player.pos);
+    if (d > 24 || this.speed < 0.8) return;
+    if (d < 15) g.audio.play('stomp');
+    if (this.boss) g.shake = Math.max(g.shake, 0.14 * (1 - d / 24));
+    if (rnd.chance(0.6)) g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 0.1), '#b8a890', { n: 5, speed: 1.6, up: 0.6, size: 0.4, life: 0.6, spread: 0.5, grav: 0.4 });
+  };
   center(out: THREE.Vector3) {
-    return out.copy(this.pos).setY(this.pos.y + (this.def.flying ? 1.1 : 0.75) * this.scale);
+    return out.copy(this.pos).setY(this.pos.y + this.lift + (HEART[this.def.body] ?? 0.75) * this.scale);
   }
   get top() {
-    return this.pos.y + (this.def.body === 'ape' || this.def.body === 'brute' || this.def.body === 'lord' ? 2.4 : this.def.body === 'tortoise' ? 2.2 : 1.55) * this.scale;
+    return this.pos.y + this.lift + (TALL[this.def.body] ?? 1.55) * this.scale;
   }
   private go(s: St) {
+    // Whatever cuts a blow short lets go of whoever was caught in it.
+    if (s === 'hurt' || s === 'dead' || s === 'home') this.drop();
+    if (s === 'chase') this.move = this.choose();
     this.st = s;
     this.t = 0;
   }
+  private drop() {
+    this.tele?.stop();
+    this.line?.stop();
+    this.tele = this.line = this.prey = null;
+    this.hold = 0;
+  }
+  /** What it will try next. */
+  private choose(): Move {
+    const { def } = this;
+    if (this.hasty) return 'slam';
+    if (def.faces) return rnd.pick(def.faces[this.phase].filter((m) => m !== this.move));
+    for (const [m, p] of def.mix ?? []) if (rnd.chance(p) && (m !== 'raise' || (this.rest <= 0 && this.g.enemies.graves(this.pos).length))) return m;
+    // Bosses mix in a second move.
+    if (this.boss && rnd.chance(0.42)) return def.move === 'slam' ? 'charge' : 'slam';
+    return def.move;
+  }
+  /** How near it wants to be for that. */
+  private get span() {
+    const { def, move } = this;
+    const k = this.boss ? 1.25 : 1;
+    switch (move) {
+      case 'bolt': return (move === def.move ? def.reach : 15) * 0.8 * k;
+      case 'charge': return 7 * k;
+      case 'hook': return THROW * 0.82;
+      case 'sweep': return this.sweepR * 0.78;
+      case 'leap': case 'dive': return this.spring * 0.85;
+      case 'whirl': return 5.5;
+      case 'storm': case 'raise': return 14;
+      default: return this.boss ? Math.min(def.reach * 0.94, 5.6) : (move === def.move ? def.reach : 4) * 0.75;
+    }
+  }
+
+  /** How far it springs, and how wide the place is where it comes down. */
+  private get spring() {
+    const { def } = this;
+    return def.move === 'leap' || def.move === 'dive' ? def.reach : this.boss ? 11 : 8.5;
+  }
+  private get landR() {
+    return this.def.move === 'leap' ? 2.2 : 2 * this.scale;
+  }
 
   hurt(dmg: number, from: THREE.Vector3, crit = false, heavy = false) {
-    if (this.dead) return;
+    if (this.dead || this.st === 'ashes') return;
     const { g } = this;
     this.hp -= dmg;
     this.model.rig.fx.uFlash.value = (crit ? 1 : 0.65) * (this.boss ? 0.4 : 1);
     this.center(A);
-    g.ui.number(B.copy(A).setY(this.top), String(Math.ceil(dmg)), crit ? 'crit' : 'dmg');
+    g.ui.number(B.copy(A).setY(this.top), dmg < 9999 ? String(Math.ceil(dmg)) : fmt(dmg), crit ? 'crit' : 'dmg');
     g.vfx.burst(A, this.def.demon ? '#ff6a7a' : '#fff0c0', { n: crit ? 16 : 7, speed: crit ? 8 : 5, size: 0.24, life: 0.35 });
     g.audio.play(crit ? 'crit' : 'hit');
     if (this.st === 'idle' || this.st === 'home') {
@@ -85,19 +200,24 @@ export class Enemy {
     this.stagger += dmg / this.maxHp + (heavy ? 0.3 : 0);
     if (this.stagger > (this.boss ? 1.3 : 0.45) && this.st !== 'strike') {
       this.stagger = 0;
-      this.tele?.stop();
       this.go('hurt');
     }
     if (this.hp <= 0) this.die();
   }
   private die() {
     const { g } = this;
+    if (this.def.ashes && this.boss && !this.reborn) return this.burn();
     this.dead = true;
-    this.tele?.stop();
     this.go('dead');
     this.center(A);
     g.vfx.burst(A, this.def.demon ? '#ff5a6a' : '#bff4e0', { n: this.boss ? 60 : 20, speed: this.boss ? 11 : 6, up: 2, size: 0.34, life: 0.8 });
     g.audio.play('die');
+    if (this.def.burst) {
+      this.fuse = FUSE;
+      this.tele = g.vfx.circle(A.copy(this.pos), BLAST, FUSE, '#ff8a2a');
+    }
+    if (this.risen) return void bus.emit('kill', this.kind, this);
+    g.enemies.bury(this);
     const s = g.state;
     const over = s.level - this.lv;
     const qi = qiNeed(this.lv) * 0.115 * Math.sqrt(this.def.hp) * (this.boss ? 7 : 1) * (over > 2 ? Math.pow(0.78, over - 2) : 1);
@@ -109,6 +229,8 @@ export class Enemy {
         if (rnd.chance(p * more)) g.loot.drop(A, id, rnd.int(a, b));
       }
     if (this.boss) {
+      const holy = GUARDIANS.find((q) => q.id === this.boss!.id);
+      if (holy) this.bow(holy, !s.blessed(holy.id));
       s.s.bosses[this.boss.id] = s.s.play;
       g.slow = 0.9;
       g.shake = 0.9;
@@ -118,11 +240,141 @@ export class Enemy {
     bus.emit('kill', this.kind, this);
   }
 
+  /** A guardian is not killed. It goes back to where it came from, and leaves something of itself behind. */
+  private bow(who: (typeof GUARDIANS)[number], first: boolean) {
+    const { g } = this;
+    const at = this.center(new THREE.Vector3());
+    const low = at.clone().setY(g.world.ground(at.x, at.z, at.y));
+    g.vfx.beam(low, who.color, 3.2, 90, 2.6);
+    g.vfx.stroke.sigil(low.clone().setY(low.y + 0.12), 8, who.color, 3);
+    for (let i = 0; i < 5; i++) g.later(i * 0.34, () => g.vfx.burst(at, i % 2 ? '#fff6d8' : who.color, { n: 34, speed: 3 + i, up: 4, size: 0.34, life: 1.6, spread: 2.6, grav: -0.8 }));
+    g.later(0.9, () => {
+      if (first) {
+        g.audio.play('realm');
+        bus.emit('banner', who.yields, who.gift, 'gold');
+        g.later(4.5, () => bus.emit('toast', `The blessing of the ${who.name} is yours for good`, 'good'));
+      } else bus.emit('banner', who.yields, 'It has not forgotten you', 'gold');
+    });
+  }
+  /** Beaten for the first time, the bird falls into its own fire. */
+  private burn() {
+    const { g } = this;
+    this.hp = 1;
+    this.reborn = true;
+    this.go('ashes');
+    g.audio.play('burn');
+    g.audio.play('wail');
+    g.vfx.stroke.sigil(A.copy(this.pos).setY(g.world.ground(this.pos.x, this.pos.z, this.pos.y) + 0.12), 5, '#ff8a2a', ASHES);
+    g.vfx.burst(this.center(A), '#ff8a2a', { n: 60, speed: 9, up: 3, size: 0.45, life: 0.9 });
+    this.tele = g.vfx.circle(A.copy(this.pos).setY(g.world.ground(this.pos.x, this.pos.z, this.pos.y)), RISE, ASHES, '#ff7a2a');
+    this.pulse = this.count = 0;
+    bus.emit('toast', 'The Vermilion Bird is ash. The ash is still warm', 'warn');
+  }
+  /** And out of it again. */
+  private rise() {
+    const { g } = this;
+    const at = this.pos.clone().setY(g.world.ground(this.pos.x, this.pos.z, this.pos.y) + 0.4);
+    this.hp = this.maxHp * 0.45;
+    this.phase = 1;
+    this.enraged = true;
+    this.model.rig.ember.value = 2;
+    g.vfx.beam(at, '#ffb04a', 2.4, 60, 1);
+    g.vfx.blast(at, '#ff6a1a', RISE * 0.9, 0.8);
+    g.vfx.stroke.crater(at, RISE * 0.8, '#ff7a2a', 3.2);
+    for (let i = 0; i < 3; i++) g.later(i * 0.12, () => g.vfx.ring(at, i ? '#ffd08a' : '#ff8a3a', RISE * (0.8 + i * 0.35), 0.6));
+    g.vfx.burst(at, '#ffb35a', { n: 80, speed: 13, up: 6, size: 0.5, life: 1.1 });
+    g.audio.play('blast');
+    g.audio.play('screech');
+    g.shake = Math.max(g.shake, 0.6);
+    for (const v of this.victims()) if (Math.hypot(v.pos.x - at.x, v.pos.z - at.z) < RISE + v.radius && Math.abs(v.pos.y - at.y) < 4) v.hurt(this.atk * 1.3, at);
+    this.go('recover');
+  }
+  /** What the air does around a guardian. */
+  private aura(dt: number) {
+    const { g, pos, scale: k } = this;
+    const { vfx } = g;
+    const some = (n: number) => rnd.chance(dt * n);
+    const [s, c] = [Math.sin(this.yaw), Math.cos(this.yaw)];
+    /** A place seen from the beast: to its left, up, and ahead. */
+    const at = (x: number, y: number, z: number) => A.set(pos.x + (x * c + z * s) * k, pos.y + this.lift + y * k, pos.z + (z * c - x * s) * k);
+    this.air -= dt;
+    this.glyph -= dt;
+    // While nobody disturbs it, its sign lies on the ground under it.
+    if (this.st === 'idle' && this.glyph <= 0 && g.player.pos.distanceTo(pos) < 80) {
+      this.glyph = 5.2;
+      B.copy(this.home).setY(g.world.ground(this.home.x, this.home.z, this.home.y + 1) + 0.12);
+      vfx.stroke.sigil(B, 9, this.def.glow ?? '#ffe9b0', 6);
+    }
+    if (this.def.body === 'phoenix') {
+      for (let i = 0; i < 2; i++)
+        if (some(30)) {
+          const x = rnd.range(-1.7, 1.7);
+          at(x, rnd.range(0.8, 1.2), rnd.range(-1.9, 0.2));
+          vfx.mote(A.x, A.y, A.z, rnd.pick(['#ffb43a', '#ff6a2a', '#ffe08a']), rnd.range(0.2, 0.42), rnd.range(0.6, 1.2), -0.5);
+        }
+    } else if (this.def.body === 'dragon') {
+      // It brings its own weather.
+      if (some(9 + this.phase * 5)) {
+        at(rnd.range(-0.9, 0.9), rnd.range(0.2, 1), rnd.range(-3.6, 0.8));
+        vfx.puff(A.x, A.y, A.z, rnd.range(-0.4, 0.4), rnd.range(-0.1, 0.3), rnd.range(-0.4, 0.4), this.phase > 1 ? '#7f92ab' : '#c9d8ea', rnd.range(1.1, 2.2), rnd.range(1.2, 2.2), 0.6);
+      }
+      if (this.air <= 0) {
+        this.air = rnd.range(0.7, 2) / (1 + this.phase);
+        B.copy(at(rnd.range(-0.5, 0.5), rnd.range(0.7, 1.2), rnd.range(-2.8, 0.4)));
+        vfx.bolt(B.clone(), at(rnd.range(-1, 1), rnd.range(0, 1.4), rnd.range(-3, 1)).clone(), '#a8dcff', 0.16, 0.2);
+      }
+    } else if (this.def.body === 'whitetiger') {
+      if (some(7)) {
+        at(rnd.range(-0.4, 0.4), rnd.range(0.5, 1.3), rnd.range(-0.9, 0.9));
+        vfx.mote(A.x, A.y, A.z, '#fff0c4', 0.2, 0.9, 0.5);
+      }
+      if (this.speed > 4 && some(16)) {
+        at(rnd.range(-0.3, 0.3), 0.1, -0.8);
+        vfx.puff(A.x, A.y, A.z, -s * 1.5, 0.5, -c * 1.5, '#e6dcc4', rnd.range(0.5, 1), 0.7, 1.4);
+      }
+    } else if (this.def.body === 'guardian') {
+      if (some(15)) {
+        at(rnd.range(-1.6, 1.6), rnd.range(1, 2.2), rnd.range(-1.6, 1.6));
+        vfx.mote(A.x, A.y, A.z, '#d6f1ff', 0.18, 1.6, -0.55);
+      }
+      if (some(5)) {
+        at(rnd.range(-1.5, 1.5), 0.08, rnd.range(-1.5, 1.5));
+        vfx.puff(A.x, A.y, A.z, rnd.range(-0.7, 0.7), 0.08, rnd.range(-0.7, 0.7), '#dcecf4', rnd.range(0.9, 1.7), 1.6, 0.7);
+      }
+    }
+  }
+
+  chill(pace: number, sec: number) {
+    if (this.dead || this.st === 'ashes' || (this.held > sec && this.pace < pace)) return;
+    // What it was about to do is forgotten, so that the mark on the ground never lies about when the blow falls.
+    if (this.pace === 1 && this.st === 'windup') {
+      this.drop();
+      this.go('chase');
+      this.cool = 0.4;
+    }
+    this.pace = pace;
+    this.held = sec;
+  }
+  /** Drawn towards a spot, the harder the lighter it is. */
+  pull(to: THREE.Vector3, force: number, dt: number) {
+    if (this.dead) return;
+    B.set(to.x - this.pos.x, 0, to.z - this.pos.z);
+    const d = B.length();
+    if (d > 1.2) this.kv.lerp(B.multiplyScalar((force * Math.min(1, d / 4)) / d / Math.sqrt(this.radius + 0.4)), 1 - Math.exp(-9 * dt));
+  }
+  /** The enemy's own share of a moment. */
+  tick(dt: number) {
+    if (this.held > 0) {
+      this.held -= dt;
+      if (this.held <= 0 || this.dead) this.pace = 1;
+    }
+    this.update(dt * this.pace);
+  }
+
   /** Dragged back through the rift: no spoils. */
   banish() {
     if (this.dead) return;
     this.dead = true;
-    this.tele?.stop();
     this.go('dead');
     this.g.vfx.burst(this.center(A), '#ff5a6a', { n: 20, implode: true, spread: 2, size: 0.4, life: 0.8 });
   }
@@ -146,22 +398,45 @@ export class Enemy {
 
   update(dt: number) {
     const { g, def } = this;
+    // Nobody fights before they can be seen.
+    if (this.lent && !this.dead) return;
     this.t += dt;
     const w = g.world;
     let vx = 0;
     let vz = 0;
-    const anim = { speed: 0, state: 'move' as 'move' | 'windup' | 'strike' | 'hurt' | 'dead', t: 0, ground: this.under };
+    const anim: BeastAnim = { speed: 0, state: 'move', t: 0, ground: this.under, move: this.move, face: this.phase };
     this.stagger = Math.max(0, this.stagger - dt * 0.16);
     if (this.st === 'dead') {
       anim.state = 'dead';
-      this.model.rig.fade(clamp((this.t - 0.9) / 0.8));
+      this.model.rig.fade(def.burst ? clamp((this.t - FUSE) / 0.12) : clamp((this.t - 0.9 - this.late) / 0.8));
+      if (this.fuse > 0 && this.t >= this.fuse) this.blow();
+      this.lift = Math.max(0, this.lift - dt * 6);
       if (def.flying) this.pos.y = damp(this.pos.y, w.ground(this.pos.x, this.pos.z, this.pos.y), 4, dt);
     } else {
       this.cool -= dt;
+      this.rest -= dt;
+      this.landed = damp(this.landed, 0, 9, dt);
       const tgt = this.st === 'idle' || this.st === 'home' ? null : (this.goal = this.pick());
       const pd = g.player.alive ? this.pos.distanceTo(g.player.pos) : 1e9;
       const homeD = Math.hypot(this.pos.x - this.home.x, this.pos.z - this.home.z);
-      if (this.boss && !this.enraged && this.hp < this.maxHp * 0.5) {
+      if (this.boss && def.faces && this.st !== 'ashes') {
+        const n = def.faces.length;
+        const face = Math.min(n - 1, Math.floor((1 - this.hp / this.maxHp) * n));
+        if (face > this.phase) {
+          this.phase = face;
+          this.enraged = face === n - 1;
+          this.model.rig.ember.value = 1 + face * 0.8;
+          this.cool = 0.2;
+          if (this.st === 'chase') this.move = this.choose();
+          g.audio.play('roar');
+          const c = def.body !== 'asura' ? (def.glow ?? '#ffb060') : this.enraged ? '#ff5a2a' : '#6a8cff';
+          for (let i = 0; i < 3; i++) g.later(i * 0.16, () => g.vfx.ring(this.center(A), c, 7 + i * 4, 0.7));
+          g.vfx.burst(this.center(A), def.demon ? '#ffb060' : c, { n: 50, speed: 10, up: 3, size: 0.4, life: 0.9 });
+          if (def.storm === 'thunder') for (let i = 0; i < 4; i++) g.later(0.1 + i * 0.13, () => this.strike(this.pos.x + rnd.range(-7, 7), this.pos.z + rnd.range(-7, 7)));
+          g.shake = Math.max(g.shake, 0.6);
+          bus.emit('toast', def.turns?.[face - 1] ?? `${this.name} is enraged`, 'bad');
+        }
+      } else if (this.boss && !this.enraged && this.hp < this.maxHp * 0.5) {
         this.enraged = true;
         g.audio.play('roar');
         g.vfx.ring(this.center(A), '#ff6a4a', 9, 0.7);
@@ -171,7 +446,11 @@ export class Enemy {
       if (this.st === 'idle' || this.st === 'home') {
         // Wounds close once a fight is over, and a boss's fury goes with them.
         this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.25 * dt);
-        if (this.hp >= this.maxHp) this.enraged = false;
+        if (this.hp >= this.maxHp && (this.enraged || this.phase || this.reborn)) {
+          this.enraged = this.reborn = false;
+          this.phase = 0;
+          this.model.rig.ember.value = 1;
+        }
       }
       switch (this.st) {
         case 'idle': {
@@ -189,6 +468,7 @@ export class Enemy {
           }
           vx = this.wx * 1.5;
           vz = this.wz * 1.5;
+          if (!this.wx && !this.wz && GRAZES.includes(def.body)) anim.graze = def.body === 'fox' || def.body === 'tiger' ? 0.6 : 1;
           const sight = this.boss ? 24 : this.invader ? 60 : def.demon ? 19 : 12.5;
           const dy = Math.abs(g.player.pos.y - this.pos.y);
           if (this.invader || (pd < sight && dy < 12 && g.player.alive && !g.ui.talking)) {
@@ -196,7 +476,7 @@ export class Enemy {
             g.enemies.alert(this);
             if (this.boss) {
               g.audio.play('roar');
-              bus.emit('banner', this.name, 'The master of these lands has seen you', 'bad');
+              bus.emit('banner', this.name, this.boss.wakes ?? 'The master of these lands has seen you', 'bad');
             }
           }
           break;
@@ -216,38 +496,43 @@ export class Enemy {
           const dx = tgt.pos.x - this.pos.x;
           const dz = tgt.pos.z - this.pos.z;
           const d = Math.hypot(dx, dz) || 1;
-          const reach = (this.move === 'bolt' ? def.reach * 0.8 : this.move === 'charge' ? 7 : def.reach * 0.75) * (this.boss ? 1.25 : 1) + tgt.radius;
+          // Too close to throw a chain at.
+          if (this.move === 'hook' && d < 4.4) this.move = 'slam';
+          const reach = this.span + tgt.radius;
           this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 7, dt);
           if (d > reach) {
             vx = (dx / d) * def.speed;
             vz = (dz / d) * def.speed;
-          } else if (this.move === 'bolt' && d < 5) {
+          } else if (this.aloof && d < 5.5) {
             vx = (-dx / d) * def.speed * 0.6;
             vz = (-dz / d) * def.speed * 0.6;
           } else if (this.cool > 0) {
             // Circle while waiting for an opening.
             const s = this.home.x % 2 > 0 ? 1 : -1;
-            vx = (-dz / d) * s * 1.9;
-            vz = (dx / d) * s * 1.9;
+            const v = def.body === 'bat' ? 6.5 : 1.9;
+            vx = (-dz / d) * s * v;
+            vz = (dx / d) * s * v;
           }
           const vert = Math.abs(tgt.pos.y - this.pos.y);
-          if (d <= reach + 0.6 && this.cool <= 0 && (vert < 5 || this.move === 'bolt') && g.enemies.token(this)) this.wind(tgt);
+          if (d <= reach + 0.6 && this.cool <= 0 && (vert < 5 || FAR.includes(this.move)) && g.enemies.token(this)) this.wind(tgt);
           break;
         }
         case 'windup': {
           const wt = this.windT;
           anim.state = 'windup';
           anim.t = clamp(this.t / wt);
-          if (tgt && this.t < wt * 0.45 && this.move !== 'charge') this.yaw = dampAngle(this.yaw, Math.atan2(tgt.pos.x - this.pos.x, tgt.pos.z - this.pos.z), 6, dt);
+          if (tgt && this.t < wt * 0.45 && !SET.includes(this.move)) this.yaw = dampAngle(this.yaw, Math.atan2(tgt.pos.x - this.pos.x, tgt.pos.z - this.pos.z), 6, dt);
           if (this.t >= wt) {
             this.go('strike');
-            this.hitOnce = false;
+            this.hitOnce = this.hasty = false;
+            this.pulse = this.count = 0;
+            this.start.copy(this.pos);
             this.release();
           }
           break;
         }
         case 'strike': {
-          const dur = this.move === 'charge' ? 0.55 : 0.34;
+          const dur = LASTS[this.move];
           anim.state = 'strike';
           anim.t = clamp(this.t / dur);
           if (this.move === 'charge') {
@@ -255,32 +540,113 @@ export class Enemy {
             vx = Math.sin(this.yaw) * v;
             vz = Math.cos(this.yaw) * v;
             anim.speed = 9;
-            this.sweep(this.radius + 0.75);
+            this.graze(this.radius + 0.75);
+          } else [vx, vz] = this.during(anim.t, dt);
+          if (this.t >= dur) {
+            if (this.move === 'leap') this.come();
+            this.go('recover');
           }
-          if (this.t >= dur) this.go('recover');
           break;
         }
-        case 'recover':
-          if (this.t > (this.boss ? 0.55 : 0.7)) {
-            this.cool = rnd.range(0.5, 1.7) * (this.boss ? 0.5 : 1);
+        case 'recover': {
+          if (this.prey) {
+            this.clutch(dt);
+            anim.grip = true;
+            this.t = 0;
+          } else if (this.move === 'leap' && def.body === 'whitetiger' && this.again < this.phase && this.goal) {
+            // It lands and is already in the air again.
+            if (this.t > 0.16) {
+              this.again++;
+              this.move = 'leap';
+              this.wind(this.goal);
+            }
+          } else if (this.t > (this.hasty ? 0.12 : this.boss ? 0.55 : def.body === 'bat' ? 1.2 : 0.7)) {
+            this.cool = this.hasty ? 0 : rnd.range(0.5, 1.7) * (this.boss ? 0.5 : 1);
+            this.again = 0;
             this.go('chase');
           }
           break;
+        }
+        case 'ashes': {
+          anim.state = 'dead';
+          this.thin = 0.93 * smooth(0.5, 1.2, this.t);
+          this.hp = Math.max(1, this.maxHp * 0.45 * smooth(0.9, ASHES, this.t));
+          this.pulse -= dt;
+          if (this.pulse <= 0) {
+            this.pulse = 0.3;
+            A.copy(this.pos).setY(this.pos.y + 0.4);
+            g.vfx.burst(A, this.count++ % 2 ? '#ffb43a' : '#ff6a2a', { n: 16, implode: true, spread: 1.2 + this.t * 0.9, size: 0.34, life: 0.6 });
+            const up = this.t / ASHES;
+            g.vfx.blast(A, this.count % 2 ? '#ff6a1a' : '#ff8a2a', 0.7 + 1.5 * up * up, 0.5);
+            g.vfx.beam(A.setY(this.pos.y), '#ffa040', 0.25 + 0.5 * up, 6 + 26 * up, 0.45);
+            if (this.count % 3 === 0) {
+              g.vfx.ring(A, '#ff9a3a', 2 + 3.5 * up, 0.7);
+              g.audio.play('burn');
+            }
+          }
+          if (this.t >= ASHES) this.rise();
+          break;
+        }
         case 'hurt':
           anim.state = 'hurt';
-          if (this.t > 0.42) this.go('chase');
+          if (this.t > 0.42) {
+            if (def.body === 'bride' && this.rest < 4 && this.goal) this.flit(this.goal);
+            this.go('chase');
+          }
           break;
       }
+      // Weight: nobody is off at full speed at once, or stands still from one step to the next.
+      if (this.st === 'strike') [this.gx, this.gz] = this.move === 'charge' ? [vx * 0.4, vz * 0.4] : [vx * 0.15, vz * 0.15];
+      else {
+        const quick = (vx * vx + vz * vz > this.gx * this.gx + this.gz * this.gz ? 6.5 : 8) / Math.sqrt(Math.max(0.7, this.scale));
+        this.gx = damp(this.gx, vx, quick, dt);
+        this.gz = damp(this.gz, vz, quick, dt);
+        const still = !vx && !vz && this.gx * this.gx + this.gz * this.gz < 0.01;
+        [vx, vz] = still ? [0, 0] : [this.gx, this.gz];
+      }
+      if (def.body === 'corpse' && this.st !== 'strike') {
+        // Its knees will not bend, so it goes in hops, and only while it is off the ground.
+        const AIR = 0.66;
+        if (this.beat > 0 || (Math.hypot(vx, vz) > 0.3 && this.st !== 'windup')) {
+          const was = this.beat;
+          this.beat += dt / 0.6;
+          if (was < AIR && this.beat >= AIR) this.thud(1);
+          if (this.beat >= 1) this.beat = 0;
+        }
+        const up = this.beat < AIR ? this.beat / AIR : 0;
+        this.lift = 1.7 * up * (1 - up) * this.scale;
+        const go = up > 0 ? 1 / AIR : 0;
+        vx *= go;
+        vz *= go;
+      }
+      anim.hop = this.lift / this.scale;
+      anim.land = this.landed;
+      // What burns, burns; and the dead bring their own lights.
+      if (def.body === 'hound' && rnd.chance(dt * 11)) g.vfx.mote(this.pos.x - Math.sin(this.yaw) * rnd.range(-0.4, 0.6), this.pos.y + 0.95 * this.scale, this.pos.z - Math.cos(this.yaw) * rnd.range(-0.4, 0.6), '#ff8a3a', 0.26, 0.7, 1.1);
+      if (this.st !== 'ashes') this.thin = damp(this.thin, 0, 5, dt);
+      if (def.faces && !def.demon && pd < 95 && this.st !== 'ashes') this.aura(dt);
+      if (def.body === 'bride' && pd < 70)
+        for (const k of [0, 1]) if (rnd.chance(dt * 24)) {
+          const a = g.time * 1.1 + k * Math.PI + this.home.x;
+          g.vfx.mote(this.pos.x + Math.sin(a) * 1.5, this.pos.y + 1.7 + Math.sin(a * 1.7) * 0.4, this.pos.z + Math.cos(a) * 1.5, k ? '#9affd8' : '#ff6a92', 0.3, 0.55, 0.15);
+        }
     }
+    const [ox, oz] = [this.pos.x, this.pos.z];
     this.pos.x += (vx + this.kv.x) * dt;
     this.pos.z += (vz + this.kv.z) * dt;
+    if (this.wades && !this.dead) this.shore(ox, oz, dt);
     this.kv.multiplyScalar(Math.exp(-7 * dt));
     if (!this.dead) {
       w.collide(this.pos, Math.min(0.8, this.radius));
-      const h = w.ground(this.pos.x, this.pos.z, this.pos.y + 1.5);
-      if (def.flying) {
-        const ty = Math.max(h + (this.st === 'recover' || this.st === 'hurt' ? 0.7 : this.alt), this.goal && this.st === 'chase' ? this.goal.pos.y + 1.4 : -99);
-        this.pos.y = damp(this.pos.y, ty, 2.4, dt);
+      let h = w.ground(this.pos.x, this.pos.z, this.pos.y + 1.5, this.wades);
+      // Out of its depth it paddles.
+      if (w.water !== null) h = Math.max(h, w.water - this.scale);
+      if (this.st === 'strike' && this.move === 'dive') this.pos.y = Math.max(h + 0.1, this.swoop(clamp(this.t / LASTS.dive)));
+      else if (def.flying) {
+        const down = (this.st === 'windup' || this.st === 'strike') && LOW.includes(this.move);
+        const over = this.st === 'ashes' ? 0 : this.st === 'recover' || this.st === 'hurt' ? 0.7 : down ? 0.35 : this.alt;
+        const ty = Math.max(h + over, this.goal && this.st === 'chase' ? this.goal.pos.y + 1.4 : -99);
+        this.pos.y = damp(this.pos.y, ty, down ? 4.5 : 2.4, dt);
       } else this.pos.y = h > this.pos.y ? damp(this.pos.y, h, 24, dt) : Math.max(h, this.pos.y - 22 * dt);
     }
     const sp = Math.hypot(vx, vz);
@@ -289,25 +655,87 @@ export class Enemy {
     anim.speed = Math.max(anim.speed, this.speed / Math.sqrt(this.scale));
     const q = this.model.rig.group;
     q.position.copy(this.pos);
-    q.rotation.y = this.yaw;
-    this.model.animate(dt, anim);
+    q.rotation.y = this.facing.to(this.yaw, this.st === 'windup' ? 13 : 9, (this.st === 'windup' ? 13 : 8) / Math.sqrt(Math.max(0.8, this.scale)), dt);
+    // Held fast by ice or a domain no time passes at all, and nothing can be measured in no time.
+    this.model.animate(Math.max(dt, 1e-4), anim);
   }
 
-  private under = (x: number, z: number) => this.g.world.ground(x, z, this.pos.y + 1.5);
+  private under = (x: number, z: number) => this.g.world.ground(x, z, this.pos.y + 1.5, this.wades);
+  /** Beasts go into water no deeper than their chest. Whoever has cultivated a body walks upon it. */
+  private get wades() {
+    return !this.def.flying && this.def.body !== 'cultivator' && this.def.body !== 'bride';
+  }
+  /** How long it has stood at the water's edge. */
+  private halt = 0;
+  private shore(ox: number, oz: number, dt: number) {
+    const w = this.g.world, { pos } = this;
+    const deep = (x: number, z: number) => w.hf.depthAt(x, z) > 0.9 * this.scale && w.ground(x, z, pos.y + 1.5, true) < (w.water ?? -1e9) - 0.9 * this.scale;
+    if (this.st === 'home' || !deep(pos.x, pos.z) || deep(ox, oz)) {
+      this.halt = Math.max(0, this.halt - dt);
+      return;
+    }
+    // Along the edge, if that is any use.
+    if (!deep(pos.x, oz)) pos.z = oz;
+    else if (!deep(ox, pos.z)) pos.x = ox;
+    else [pos.x, pos.z] = [ox, oz];
+    this.wander = Math.min(this.wander, 0.1);
+    this.halt += dt * 2;
+    if (this.halt > 9 && this.st === 'chase' && !this.invader) {
+      this.halt = 0;
+      this.go('home');
+    }
+  }
 
   private get windT() {
-    return this.def.windup * (this.enraged ? 0.72 : 1) * (this.boss ? 1.1 : 1);
+    const long = this.move === 'raise' ? 1.5 : this.move === 'whirl' || this.move === 'storm' ? 1.15 : 1;
+    return this.def.windup * long * (this.enraged ? 0.72 : 1) * (this.boss ? 1.1 : 1) * (this.hasty ? 0.72 : this.again ? 0.55 : 1);
+  }
+  /** Masters lie a little longer where they fell. */
+  get late() {
+    return this.boss ? 1.2 : 0;
+  }
+  /** Those who throw things keep their distance. */
+  private get aloof() {
+    return this.def.move === 'bolt' && (this.move === 'bolt' || this.move === 'raise');
   }
   private wind(t: Actor) {
-    const { g, def } = this;
-    // Bosses mix in a second move.
-    this.move = this.boss && rnd.chance(0.42) ? (def.move === 'slam' ? 'charge' : 'slam') : def.move;
+    const { g } = this;
     this.go('windup');
     this.yaw = Math.atan2(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
-    const dur = this.windT;
+    const dur = this.windT / Math.max(0.1, this.pace);
     if (this.move === 'charge') this.tele = g.vfx.lane(this.pos, this.yaw, this.boss ? 14.5 : 10.5, this.radius * 2 + 1, dur);
     else if (this.move === 'slam') this.tele = g.vfx.circle(this.slamAt(A), this.slamR, dur);
     else if (this.move === 'bite') this.tele = g.vfx.circle(this.slamAt(A), 1.9 * this.scale, dur);
+    else if (this.move === 'sweep') this.tele = g.vfx.fan(this.pos, this.yaw, this.sweepR, dur);
+    else if (this.move === 'whirl') this.tele = g.vfx.circle(this.pos, this.whirlR, dur);
+    else if (this.move === 'hook') {
+      this.spot.copy(t.pos);
+      this.tele = g.vfx.lane(this.pos, this.yaw, THROW, 1.5, dur);
+      g.audio.play('chain');
+    } else if (this.move === 'leap') {
+      // It reckons a little with where its prey is going.
+      const p = g.player;
+      this.spot.copy(t.pos);
+      if (t === p) this.spot.add(B.set(p.vel.x, 0, p.vel.z).clampLength(0, 7).multiplyScalar(0.35));
+      B.copy(this.spot).sub(this.pos).setY(0);
+      if (B.length() > this.spring) this.spot.copy(this.pos).add(B.setLength(this.spring));
+      this.spot.y = g.world.ground(this.spot.x, this.spot.z, t.pos.y + 1);
+      this.yaw = Math.atan2(this.spot.x - this.pos.x, this.spot.z - this.pos.z);
+      this.tele = g.vfx.circle(this.spot, this.landR, dur + LASTS.leap);
+    } else if (this.move === 'dive') {
+      this.spot.copy(t.pos);
+      const d = Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
+      this.tele = g.vfx.lane(A.copy(this.pos).setY(t.pos.y), this.yaw, d + 5, 1.9, dur + LASTS.dive * 0.5);
+      g.audio.play('screech');
+    } else if (this.move === 'raise') {
+      this.called = g.enemies.graves(this.pos).slice(0, 2);
+      for (const q of this.called) {
+        g.vfx.circle(A.set(q.x, q.y, q.z), 1.3, dur, '#ff4a78');
+        g.vfx.burst(A.setY(q.y + 0.5), '#ff6a92', { n: 26, implode: true, spread: 2.4, life: dur, size: 0.3 });
+      }
+      this.tele = null;
+      g.audio.play('wail');
+    }
     else if (this.boss) this.tele = g.vfx.circle(this.pos, 2.2 * this.scale, dur, '#ff9a4a');
     else {
       this.center(A);
@@ -316,10 +744,16 @@ export class Enemy {
     }
   }
   private get slamR() {
-    return this.boss ? 6.2 : this.def.reach * 0.78 * this.scale;
+    return this.boss ? 6.2 : (this.def.move === 'slam' || this.def.body === 'asura' ? this.def.reach : 4) * 0.78 * this.scale;
+  }
+  private get sweepR() {
+    return Math.min(8.4, this.def.reach * 0.98 * this.scale);
+  }
+  private get whirlR() {
+    return 3.5 * this.scale;
   }
   private get boltColor() {
-    return this.def.body === 'crane' ? '#8fc0ff' : '#ff9a4a';
+    return this.def.glow ?? (this.def.body === 'crane' ? '#8fc0ff' : this.def.body === 'cultivator' ? '#ff4668' : '#ff9a4a');
   }
   private slamAt(out: THREE.Vector3) {
     const f = this.move === 'bite' ? 1.5 * this.scale : this.boss ? 1.2 : this.radius * 0.9;
@@ -347,33 +781,354 @@ export class Enemy {
         g.audio.play('swing');
       }
       for (const v of this.victims()) if (Math.hypot(v.pos.x - at.x, v.pos.z - at.z) < r + v.radius && Math.abs(v.pos.y - at.y) < 2.6) v.hurt(this.atk * (slam && this.boss ? 1.35 : 1), this.pos);
+    } else if (this.move === 'sweep') {
+      const r = this.sweepR;
+      g.audio.play('heavy');
+      A.copy(this.pos).setY(this.pos.y + 1.05 * this.scale);
+      g.vfx.arc(A, this.yaw, rnd.range(-0.16, 0.16), this.def.glow ?? '#ff6a4a', r, 1, 0.36);
+      // Four claws, four cuts.
+      if (this.def.body === 'whitetiger' || this.def.body === 'dragon') for (const q of [0.62, 0.78, 0.9]) g.vfx.arc(A, this.yaw, (q - 0.75) * 0.9, '#fff6e0', r * q, 1, 0.3);
+      g.vfx.burst(A.set(this.pos.x + Math.sin(this.yaw) * r * 0.7, this.pos.y + 0.2, this.pos.z + Math.cos(this.yaw) * r * 0.7), '#d8b894', { n: 14, speed: 5, up: 1.5, size: 0.4, spread: r * 0.45, life: 0.5 });
+      if (this.boss) g.shake = Math.max(g.shake, 0.25);
+      for (const v of this.victims()) {
+        const [dx, dz] = [v.pos.x - this.pos.x, v.pos.z - this.pos.z];
+        const d = Math.hypot(dx, dz);
+        // Somebody hard against its legs is as good as in front of it.
+        if (d < r + v.radius && Math.abs(v.pos.y - this.pos.y) < 2.6 * this.scale && (d < this.radius + 0.6 || Math.abs(angleDelta(this.yaw, Math.atan2(dx, dz))) < SWEEP + 0.08)) v.hurt(this.atk * 1.15, this.pos);
+      }
+    } else if (this.move === 'raise') {
+      this.rest = 9;
+      g.enemies.wake(this.called, this);
+      this.called = [];
+    } else if (this.move === 'whirl' || this.move === 'leap') g.audio.play(this.move === 'leap' ? 'jump' : 'heavy');
+    else if (this.move === 'dive') g.audio.play('swing');
+    else if (this.move === 'storm') g.audio.play('roar');
+    else if (this.move === 'hook') {
+      this.tip.copy(this.fist());
+      this.line = g.vfx.chain(LASTS.hook / Math.max(0.1, this.pace), (_, hand, hook) => {
+        hand.copy(this.fist());
+        hook.copy(this.tip);
+      });
+      g.audio.play('chain');
+      g.audio.play('swing');
+    } else if (this.move === 'bolt' && this.def.body === 'whitetiger') {
+      // The wind off its claws cuts as well as they do.
+      g.audio.play('heavy');
+      g.audio.play('swing');
+      for (const q of [-1, 0, 1]) {
+        const from = this.center(new THREE.Vector3());
+        const dir = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw)).applyAxisAngle(B.set(0, 1, 0), q * 0.36);
+        from.y = this.pos.y + 1.1;
+        g.vfx.shot('crescent', { pos: from.addScaledVector(dir, this.radius), dir, speed: 19, life: 1.05, color: this.boltColor, size: 1.15, roll: q * 0.5 + 0.2, step: (s) => this.struck(s.pos, 0.95, 1.5) });
+      }
+    } else if (this.move === 'bolt' && (this.def.body === 'bride' || this.def.body === 'dragon')) {
+      // Three curses, or three pearls full of thunder, that know where their victim lives.
+      const t = this.goal;
+      const pearl = this.def.body === 'dragon';
+      if (!t) return;
+      g.audio.play(pearl ? 'rumble' : 'wail');
+      for (const q of [-1, 0, 1]) {
+        const from = pearl ? this.mouth().clone() : this.center(new THREE.Vector3());
+        const dir = new THREE.Vector3(t.pos.x, t.pos.y + 0.9, t.pos.z).sub(from).normalize().applyAxisAngle(B.set(0, 1, 0), q * 0.7);
+        g.vfx.shot('orb', {
+          pos: from.addScaledVector(dir, 0.8), dir, speed: pearl ? 12 : 9.5, life: 2.7, color: pearl ? '#5fb4ff' : '#ff2a62', size: pearl ? 1.7 : 0.95,
+          step: (s, dt) => {
+            if (pearl && rnd.chance(dt * 9)) g.vfx.bolt(s.pos.clone(), s.pos.clone().add(B.set(rnd.range(-1.3, 1.3), rnd.range(-1.3, 1.3), rnd.range(-1.3, 1.3))), '#c4e8ff', 0.1, 0.14);
+            A.copy(t.pos).setY(t.pos.y + 0.9).sub(s.pos).normalize();
+            s.dir.lerp(A, 1 - Math.exp(-(s.life > 0.8 ? 1.9 : 0) * dt)).normalize();
+            return this.struck(s.pos, 0.8);
+          },
+        });
+      }
     } else if (this.move === 'bolt') {
       const t = this.goal;
       if (!t) return;
-      const n = this.boss ? 5 : 1;
+      // A fallen cultivator throws three curses in a fan.
+      const n = this.def.body === 'asura' || this.def.body === 'phoenix' ? 7 : this.boss ? 5 : this.def.body === 'cultivator' ? 3 : 1;
       g.audio.play('bolt');
       for (let i = 0; i < n; i++) {
-        const from = this.center(new THREE.Vector3());
+        const from = this.def.body === 'phoenix' || this.def.body === 'guardian' ? this.mouth().clone() : this.center(new THREE.Vector3());
         const dir = new THREE.Vector3(t.pos.x, t.pos.y + 0.9, t.pos.z).sub(from).normalize();
         dir.applyAxisAngle(B.set(0, 1, 0), (i - (n - 1) / 2) * 0.24);
         g.vfx.shot('orb', {
           pos: from.addScaledVector(dir, this.radius), dir, speed: this.boss ? 14 : 15.5, life: 2, color: this.boltColor, size: this.boss ? 1.7 : 1.1,
-          step: (s) => {
-            for (const v of this.victims()) {
-              A.copy(v.pos).setY(v.pos.y + 0.9);
-              if (A.distanceTo(s.pos) < v.radius + 0.55) {
-                v.hurt(this.atk * 0.9, s.pos);
-                g.vfx.burst(s.pos, this.boltColor, { n: 14, speed: 6 });
-                return true;
-              }
-            }
-            return s.pos.y < g.world.ground(s.pos.x, s.pos.z, s.pos.y + 1);
-          },
+          step: (s) => this.struck(s.pos, 0.9),
         });
       }
     } else g.audio.play('heavy');
   }
-  private sweep(r: number) {
+  /** Whether something it threw has found somebody, or the ground. */
+  private struck(at: THREE.Vector3, k: number, wide = 0.55) {
+    const { g } = this;
+    for (const v of this.victims()) {
+      A.copy(v.pos).setY(v.pos.y + 0.9);
+      if (A.distanceTo(at) < v.radius + wide) {
+        const slipped = v === g.player && g.player.iframe > 0;
+        v.hurt(this.atk * k, at);
+        if (this.def.snare && v === g.player && !slipped && g.player.alive) this.bind(this.def.snare);
+        g.vfx.burst(at, this.boltColor, { n: 14, speed: 6 });
+        return true;
+      }
+    }
+    return at.y < g.world.ground(at.x, at.z, at.y + 1);
+  }
+
+  /** Silk, or ice: whoever it finds cannot walk for a moment, but can still throw themselves clear. */
+  private bind(sec: number) {
+    const { g } = this;
+    g.player.caught = sec;
+    g.vfx.burst(A.copy(g.player.pos).setY(g.player.pos.y + 0.9), this.boltColor, { n: 30, implode: true, spread: 1.7, size: 0.3, life: 0.5 });
+    const ice = this.def.storm === 'frost';
+    if (ice) g.audio.play('freeze');
+    if (g.enemies.taught) return;
+    g.enemies.taught = true;
+    bus.emit('toast', `${ice ? 'Ice' : 'Silk'} holds your feet. Dodge to tear free`, 'warn');
+  }
+
+  /** What goes on while a longer blow lasts. Gives the way it moves meanwhile. */
+  private during(k: number, dt: number): [number, number] {
+    const { g, start, spot } = this;
+    if (this.move === 'leap') {
+      this.lift = (this.def.move === 'leap' ? 9.6 : 6.6 * Math.sqrt(this.scale)) * k * (1 - k);
+      return [(spot.x - start.x) / LASTS.leap, (spot.z - start.z) / LASTS.leap];
+    }
+    if (this.move === 'dive') {
+      const v = (Math.hypot(spot.x - start.x, spot.z - start.z) + 5) / LASTS.dive;
+      if (!this.hitOnce)
+        for (const q of this.victims())
+          if (this.center(A).distanceTo(B.copy(q.pos).setY(q.pos.y + 1)) < this.radius + q.radius + 0.55) {
+            this.hitOnce = true;
+            q.hurt(this.atk, this.pos);
+          }
+      if (this.def.body === 'phoenix') {
+        // Fire along the whole of its way.
+        this.pulse -= dt;
+        if (this.pulse <= 0) {
+          this.pulse = 0.05;
+          g.vfx.burst(this.center(A), this.count++ % 2 ? '#ffb43a' : '#ff5a1a', { n: 7, speed: 2.4, up: 1, size: 0.55, life: 0.7, spread: this.scale * 0.8, grav: -0.5 });
+        }
+      }
+      return [Math.sin(this.yaw) * v, Math.cos(this.yaw) * v];
+    }
+    if (this.move === 'whirl') {
+      this.pulse -= dt;
+      if (this.pulse <= 0) {
+        this.pulse = 0.2;
+        this.count++;
+        A.copy(this.pos).setY(this.pos.y + (0.7 + (this.count % 3) * 0.45) * this.scale);
+        g.vfx.arc(A, this.yaw + this.count * 2.2, rnd.range(-0.3, 0.3), this.count % 2 ? '#ffb04a' : '#ff5a3a', this.whirlR, 1, 0.3);
+        if (this.count % 2) {
+          g.audio.play('swing');
+          for (const v of this.victims()) if (Math.hypot(v.pos.x - this.pos.x, v.pos.z - this.pos.z) < this.whirlR + v.radius && Math.abs(v.pos.y - this.pos.y) < 3.4) v.hurt(this.atk * 0.5, this.pos);
+        }
+      }
+      const t = this.goal;
+      if (!t) return [0, 0];
+      const [dx, dz] = [t.pos.x - this.pos.x, t.pos.z - this.pos.z];
+      const d = Math.hypot(dx, dz) || 1;
+      const v = d > 1.6 ? 5.4 : 0;
+      return [(dx / d) * v, (dz / d) * v];
+    }
+    if (this.move === 'storm') {
+      this.pulse -= dt;
+      const t = this.goal;
+      if (this.pulse <= 0 && this.count < (this.def.faces && !this.def.demon ? 11 : 8) && t) {
+        this.pulse = this.def.faces && !this.def.demon ? 0.15 : 0.2;
+        // The first where its enemy stands, the rest round about, and every third one on the heels again.
+        const near = this.count % 3 === 0;
+        const [a, r] = [rnd.range(0, TAU), near ? 0 : rnd.range(2.4, 6.5)];
+        this.rain(t.pos.x + Math.sin(a) * r, t.pos.z + Math.cos(a) * r, t.pos.y);
+        this.count++;
+      }
+    }
+    if (this.move === 'hook') this.reel(k, dt);
+    return [0, 0];
+  }
+  /** Fire, lightning or ice comes down out of the sky on a marked spot. */
+  private rain(x: number, z: number, y: number) {
+    const { g } = this;
+    const { vfx } = g;
+    const at = new THREE.Vector3(x, g.world.ground(x, z, y + 1), z);
+    const kind = this.def.storm ?? 'fire';
+    const [r, wait] = kind === 'thunder' ? [2.5, 0.9] : [2.3, 0.95];
+    vfx.circle(at, r, wait, kind === 'thunder' ? '#6fb8ff' : kind === 'frost' ? '#2f7dff' : '#ff7a2a');
+    if (kind !== 'thunder') {
+      const [high, fall] = kind === 'frost' ? [22, 0.34] : [20, 0.42];
+      const [dx, dz] = kind === 'frost' ? [1.2, 0.8] : [5, 3];
+      const color = kind === 'frost' ? '#a8e4ff' : '#ff7a2a';
+      g.later(wait - fall, () => vfx.shot('orb', { pos: new THREE.Vector3(x + dx, at.y + high, z + dz), dir: new THREE.Vector3(-dx, -high, -dz).normalize(), speed: Math.hypot(dx, high, dz) / fall, life: fall, color, size: 2.2, step: () => false }));
+    }
+    g.later(wait, () => {
+      if (kind === 'thunder') this.strike(x, z, y);
+      else {
+        const ice = kind === 'frost';
+        vfx.ring(A.copy(at).setY(at.y + 0.2), ice ? '#d6f3ff' : '#ff9a4a', r * 1.3, 0.45);
+        if (ice) vfx.stroke.crater(at, r * 0.95, '#a8e4ff', 2.2);
+        else vfx.blast(at, '#ff6a1a', r * 0.95, 0.5);
+        vfx.burst(at, ice ? '#e4f7ff' : '#ff8a3a', { n: 24, speed: ice ? 6 : 8, up: 4, size: ice ? 0.3 : 0.42, life: 0.7 });
+        g.audio.play(ice ? 'shatter' : 'blast');
+      }
+      if (at.distanceTo(g.player.pos) < 14) g.shake = Math.max(g.shake, 0.18);
+      if (this.dead) return;
+      for (const v of this.victims()) if (Math.hypot(v.pos.x - x, v.pos.z - z) < r + v.radius && Math.abs(v.pos.y - at.y) < 3) v.hurt(this.atk * 0.85, at);
+    });
+  }
+  /** One bolt out of the clouds, forked on its way down. */
+  private strike(x: number, z: number, y = this.pos.y) {
+    const { g } = this;
+    const { vfx } = g;
+    const at = new THREE.Vector3(x, g.world.ground(x, z, y + 1), z);
+    const top = new THREE.Vector3(x + rnd.range(-5, 5), at.y + 34, z + rnd.range(-5, 5));
+    vfx.bolt(top, at, '#9fd6ff', 1.05, 0.36);
+    vfx.bolt(top.clone().lerp(at, rnd.range(0.35, 0.6)), at.clone().add(B.set(rnd.range(-4, 4), rnd.range(1, 5), rnd.range(-4, 4))), '#7fbcff', 0.4, 0.26);
+    vfx.ring(A.copy(at).setY(at.y + 0.2), '#cfeaff', 3.2, 0.4);
+    vfx.stroke.crater(at, 1.9, '#8fcaff', 1.8);
+    vfx.burst(at, '#dff2ff', { n: 22, speed: 9, up: 4, size: 0.28, life: 0.5 });
+    g.audio.play('thunder');
+  }
+  /** Where its mouth is just now. */
+  private mouth() {
+    const b = this.model.rig.bones.jaw ?? this.model.rig.bones.head ?? this.model.rig.group;
+    b.updateWorldMatrix(true, false);
+    return this.hand.setFromMatrixPosition(b.matrixWorld);
+  }
+  /** Where its right hand is just now. */
+  private fist() {
+    const b = this.model.rig.bones.handR ?? this.model.rig.group;
+    b.updateWorldMatrix(true, false);
+    return this.hand.setFromMatrixPosition(b.matrixWorld);
+  }
+  /** The chain flies out, and comes back with whatever it found. */
+  private reel(k: number, dt: number) {
+    const { g, hand, tip } = this;
+    const OUT = 0.34;
+    const p = g.player;
+    if (k < OUT || (!this.prey && k < OUT + 0.06)) {
+      const d = Math.min(1, k / OUT) * THROW;
+      const far = Math.hypot(this.spot.x - this.pos.x, this.spot.z - this.pos.z) || 1;
+      tip.set(hand.x + Math.sin(this.yaw) * d, hand.y + (this.spot.y + 1 - hand.y) * Math.min(1, d / far), hand.z + Math.cos(this.yaw) * d);
+      if (!this.prey && !this.hitOnce)
+        for (const v of this.victims())
+          if (Math.hypot(v.pos.x - tip.x, v.pos.z - tip.z) < 1 + v.radius && Math.abs(v.pos.y + 1 - tip.y) < 1.9) {
+            this.hitOnce = true;
+            const slipped = v === p && p.iframe > 0;
+            v.hurt(this.atk * 0.55, this.pos);
+            if (!slipped && v.alive && v !== g.sect.heart) this.prey = v;
+            g.audio.play('chain');
+            break;
+          }
+      return;
+    }
+    const v = this.prey;
+    if (v && (!v.alive || (v === p && p.iframe > 0.26))) this.prey = null;
+    const left = Math.max(dt, (1 - k) * LASTS.hook);
+    if (this.prey && v) {
+      const near = this.radius + 1.5;
+      B.set(this.pos.x + Math.sin(this.yaw) * near - v.pos.x, this.pos.y - v.pos.y, this.pos.z + Math.cos(this.yaw) * near - v.pos.z).multiplyScalar(1 / Math.max(left, 0.1)).clampLength(0, 34);
+      if (v === p) {
+        p.haul(B, dt);
+        p.caught = 0.12;
+      } else v.pos.addScaledVector(B, dt);
+      tip.copy(v.pos).setY(v.pos.y + 1.1);
+      // What has been fetched is hit at once.
+      this.hasty = true;
+    } else {
+      this.hasty = false;
+      tip.lerp(hand, Math.min(1, dt / left));
+    }
+  }
+  /** Down out of the air, past its prey, and up again. */
+  private swoop(k: number) {
+    const d = Math.hypot(this.spot.x - this.start.x, this.spot.z - this.start.z);
+    const mid = d / (d + 5);
+    const low = this.spot.y + 0.25;
+    return k < mid ? this.start.y + (low - this.start.y) * smooth(0, 1, k / mid) : low + 3 * smooth(0, 1, (k - mid) / (1 - mid));
+  }
+  /** Lands on whoever has not moved, and takes hold. */
+  private come() {
+    const { g } = this;
+    this.lift = this.beat = 0;
+    this.thud(1.6);
+    // Only the dead hold on to what they have caught.
+    const grips = this.def.body === 'corpse', r = this.landR;
+    g.vfx.ring(A.copy(this.pos).setY(this.pos.y + 0.2), grips ? '#a8c8b0' : this.boltColor, r + 0.8, 0.45);
+    const p = g.player;
+    let bd = 1.75;
+    for (const v of this.victims()) {
+      const d = Math.hypot(v.pos.x - this.pos.x, v.pos.z - this.pos.z);
+      if (d > r + v.radius || Math.abs(v.pos.y - this.pos.y) > 2) continue;
+      const slipped = v === p && p.iframe > 0;
+      v.hurt(this.atk, this.pos);
+      if (grips && !slipped && v.alive && v !== g.sect.heart && d < bd) {
+        bd = d;
+        this.prey = v;
+      }
+    }
+    this.hold = 1.05;
+    this.pulse = 0.3;
+  }
+  /** Cold fingers, and the warmth going out of whoever they hold. */
+  private clutch(dt: number) {
+    const { g } = this;
+    const v = this.prey!;
+    const p = g.player;
+    this.hold -= dt;
+    this.pulse -= dt;
+    if (this.hold <= 0 || !v.alive || (v === p && p.iframe > 0.26)) {
+      this.prey = null;
+      return;
+    }
+    const [dx, dz] = [v.pos.x - this.pos.x, v.pos.z - this.pos.z];
+    this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 12, dt);
+    if (v === p) p.caught = 0.12;
+    if (rnd.chance(dt * 26)) g.vfx.mote(v.pos.x + rnd.range(-0.3, 0.3), v.pos.y + rnd.range(0.8, 1.6), v.pos.z + rnd.range(-0.3, 0.3), '#8affc0', 0.24, 0.5, 0.4);
+    if (this.pulse <= 0) {
+      this.pulse = 0.3;
+      const drink = this.atk * 0.24;
+      v.hurt(drink, this.pos);
+      this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.04);
+    }
+  }
+  private thud(k: number) {
+    const { g } = this;
+    this.landed = 1;
+    const d = this.pos.distanceTo(g.player.pos);
+    if (d < 22) g.audio.play('hop');
+    if (d < 40) g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 0.08), '#a8a48c', { n: Math.round(6 * k), speed: 1.8 * k, up: 0.5, size: 0.34, life: 0.5, spread: 0.3, grav: 0.5 });
+    if (k > 1 && d < 12) g.shake = Math.max(g.shake, 0.2);
+  }
+  /** She is no longer where she was struck. */
+  private flit(from: Actor) {
+    const { g } = this;
+    this.rest = Math.max(this.rest, 6);
+    for (let i = 0; i < 9; i++) {
+      const a = rnd.range(0, TAU);
+      const [x, z] = [from.pos.x + Math.sin(a) * 9, from.pos.z + Math.cos(a) * 9];
+      const y = g.world.ground(x, z, this.pos.y + 2);
+      if (Math.abs(y - this.pos.y) > 3 || g.world.hf.depthAt(x, z) > 0.5) continue;
+      g.vfx.burst(this.center(A), '#ff6a92', { n: 34, speed: 3.4, size: 0.4, life: 0.7, spread: 0.6, grav: -0.6 });
+      this.pos.set(x, y, z);
+      this.kv.set(0, 0, 0);
+      g.vfx.burst(this.center(A), '#ff6a92', { n: 34, implode: true, spread: 2, size: 0.36, life: 0.45 });
+      this.yaw = Math.atan2(from.pos.x - x, from.pos.z - z);
+      g.audio.play('blink');
+      return;
+    }
+  }
+  /** A dead hound goes up in flames, and is not particular about whom it takes along. */
+  private blow() {
+    const { g } = this;
+    this.fuse = 0;
+    const at = this.pos.clone().setY(this.pos.y + 0.5);
+    g.vfx.ring(at, '#ff8a3a', BLAST * 1.3, 0.45);
+    g.vfx.burst(at, '#ff7a2a', { n: 34, speed: 9, up: 3, size: 0.45, life: 0.7 });
+    g.vfx.blast(at, '#ff5a14', BLAST * 0.92, 0.55);
+    g.audio.play('blast');
+    if (at.distanceTo(g.player.pos) < 14) g.shake = Math.max(g.shake, 0.25);
+    for (const v of this.victims()) if (at.distanceTo(A.copy(v.pos).setY(v.pos.y + 0.5)) < BLAST + v.radius) v.hurt(this.atk * 0.95, at);
+    for (const e of g.enemies.within(at, BLAST)) if (e !== this) e.hurt(this.maxHp * 0.7, at, false, true);
+  }
+  private graze(r: number) {
     if (this.hitOnce) return;
     for (const v of this.victims())
       if (Math.hypot(v.pos.x - this.pos.x, v.pos.z - this.pos.z) < r + v.radius && Math.abs(v.pos.y - this.pos.y) < 2.2) {
@@ -383,9 +1138,19 @@ export class Enemy {
   }
   calm() {
     if (this.dead || this.invader || this.st === 'idle') return;
-    this.tele?.stop();
     this.go('home');
   }
+}
+
+/** Where a demon fell, and what it was. */
+export interface Grave {
+  kind: string;
+  lv: number;
+  x: number;
+  y: number;
+  z: number;
+  /** When. */
+  t: number;
 }
 
 interface CampSpot {
@@ -394,6 +1159,8 @@ interface CampSpot {
   kind: string;
   lv: number;
   n: number;
+  /** Others who camp with them, by name. */
+  mob: string[];
   live: Enemy[];
   /** Playtime at which this camp fills again. */
   back: number;
@@ -406,8 +1173,10 @@ export class Enemies {
   /** 0..1, eases the camera back near a boss. */
   bossNear = 0;
   boss: Enemy | null = null;
-  private pool = new Map<string, BeastModel[]>();
+  private pool = new Map<string, EnemyModel[]>();
   private scan = 0;
+  /** The player has been told how to get out of silk. */
+  taught = false;
 
   constructor(private g: Game) {
     const rng = new Rng(606);
@@ -415,35 +1184,86 @@ export class Enemies {
     for (const c of CAMPS) {
       const z = ZONES.find((q) => q.id === c.zone);
       let made = 0;
-      for (let i = 0; i < 900 && made < c.camps; i++) {
+      for (let i = 0; i < 1500 && made < c.camps; i++) {
         const a = rng.range(0, TAU);
-        const r = Math.sqrt(rng.next()) * (z ? z.r - 40 : 400);
-        const x = (z ? z.x : 40) + Math.sin(a) * r;
-        const y = (z ? z.z : 330) + Math.cos(a) * r;
+        const r = c.ring ? rng.range(...c.ring) : Math.sqrt(rng.next()) * (z ? z.r - 40 : 400);
+        const x = (z ? z.x : c.ring ? 0 : 40) + Math.sin(a) * r;
+        const y = (z ? z.z : c.ring ? 0 : 330) + Math.cos(a) * r;
         if (Math.abs(x) > HALF - 90 || Math.abs(y) > HALF - 90) continue;
         if (hf.biomeAt(x, y) !== c.zone || hf.slopeAt(x, y).ny < 0.86) continue;
-        if (Math.hypot(x - VILLAGE.x, y - VILLAGE.z) < 92 || Math.hypot(x - SECT.x, y - SECT.z) < 118) continue;
-        if (Math.hypot(x - LAKE.x, y - LAKE.z) < LAKE.r + 30 || hf.at(x, y) < 25) continue;
+        if (Math.hypot(x - VILLAGE.x, y - VILLAGE.z) < 92 || Math.hypot(x - SECT.x, y - SECT.z) < 118 || Math.hypot(x - TOWN.x, y - TOWN.z) < 130) continue;
+        if (hf.at(x, y) < 25 || [0, 1.57, 3.14, 4.71].some((q) => hf.depthAt(x + Math.cos(q) * 9, y + Math.sin(q) * 9) > 0)) continue;
         if (SHRINES.some((s) => Math.hypot(s.x - x, s.z - y) < 34)) continue;
         if (BOSSES.some((s) => Math.hypot(s.x - x, s.z - y) < 48)) continue;
         if (this.camps.some((s) => Math.hypot(s.x - x, s.z - y) < 46)) continue;
+        const spot = this.firm(x, y, c.zone);
+        if (!spot && i < 1300) continue;
+        const [cx, cz] = spot ?? [x, y];
         const lv = c.lv[0] + Math.round((made / Math.max(1, c.camps - 1)) * (c.lv[1] - c.lv[0]));
-        this.camps.push({ x, z: y, kind: c.kind, lv, n: c.n, live: [], back: 0, boss: null });
+        this.camps.push({ x: cx, z: cz, kind: c.kind, lv, n: c.n, mob: c.mob ?? [], live: [], back: 0, boss: null });
         made++;
       }
     }
     // Plains camps get harder with distance from the village.
-    const plain = this.camps.filter((c) => c.kind === 'wolf' && hf.biomeAt(c.x, c.z) === 'plain').sort((a, b) => Math.hypot(a.x - VILLAGE.x, a.z - VILLAGE.z) - Math.hypot(b.x - VILLAGE.x, b.z - VILLAGE.z));
+    const plain = this.camps.filter((c) => c.kind === 'wolf' && hf.biomeAt(c.x, c.z) === 'plain' && Math.hypot(c.x, c.z) < 600).sort((a, b) => Math.hypot(a.x - VILLAGE.x, a.z - VILLAGE.z) - Math.hypot(b.x - VILLAGE.x, b.z - VILLAGE.z));
     plain.forEach((c, i) => (c.lv = Math.floor(i / 3)));
-    for (const b of BOSSES) this.camps.push({ x: b.x, z: b.z, kind: b.kind, lv: b.level, n: 1, live: [], back: 0, boss: b });
+    for (const b of BOSSES) this.camps.push({ x: b.x, z: b.z, kind: b.kind, lv: b.level, n: 1, mob: [], live: [], back: 0, boss: b });
   }
 
+  /** The nearest place to one where a whole camp finds level ground under it, and none of it is water or fire. */
+  private firm(x: number, z: number, zone: string): [number, number] | null {
+    const { hf } = this.g.world;
+    const good = (x: number, z: number) => {
+      const h = hf.at(x, z);
+      for (let k = 0; k < 9; k++) {
+        const [a, r] = [k * 0.7854, k < 8 ? 8 : 0];
+        const [X, Z] = [x + Math.cos(a) * r, z + Math.sin(a) * r];
+        if (Math.abs(hf.at(X, Z) - h) > 4.5 || hf.depthAt(X, Z) > 0 || hf.lavaAt(X, Z) !== null) return false;
+      }
+      return true;
+    };
+    if (good(x, z)) return [x, z];
+    for (let r = 8; r <= 96; r += 8)
+      for (let k = 0; k < 16; k++) {
+        const [X, Z] = [x + Math.cos(k * 0.3927) * r, z + Math.sin(k * 0.3927) * r];
+        if (hf.biomeAt(X, Z) === zone && good(X, Z) && !BOSSES.some((s) => Math.hypot(s.x - X, s.z - Z) < 48) && !SHRINES.some((s) => Math.hypot(s.x - X, s.z - Z) < 34) && !this.camps.some((s) => Math.hypot(s.x - X, s.z - Z) < 34)) return [X, Z];
+      }
+    return null;
+  }
+
+  /** Bodies are used again, but one that was tinted only for its own kind. */
+  private shelf = (kind: string, boss: boolean) => (BEASTS[kind].tint || BEASTS[kind].dye ? kind : BEASTS[kind].body) + (boss ? '*' : '');
+  /** Sees to it that the bodies of these kinds are at hand. */
+  bring(kinds: string[]) {
+    return Promise.all(kinds.map((k) => bringBody(BEASTS[k].body, this.g.state.s.play)));
+  }
+  private body(kind: string, boss: boolean) {
+    const def = BEASTS[kind];
+    const kept = this.pool.get(this.shelf(kind, boss))?.pop();
+    const model = kept ?? enemyModel(def.body, boss);
+    if (!kept && def.tint) (model.rig.mesh.material as THREE.MeshLambertMaterial).color.multiply(new THREE.Color().setRGB(...def.tint));
+    if (!kept) model.rig.paint(def.dye, def.hue ?? (def.dye && def.glow));
+    model.rig.reset();
+    return model;
+  }
   spawn(kind: string, lv: number, x: number, z: number, boss: Boss | null = null) {
     const def = BEASTS[kind];
-    const key = def.body + (boss ? '*' : '');
-    const model = this.pool.get(key)?.pop() ?? new BeastModel(def.body, !!boss);
-    model.rig.reset();
+    const lent = !bodyHere(def.body);
+    const model = this.body(kind, !!boss);
     const e = new Enemy(this.g, kind, def, model, lv, boss);
+    if (lent) {
+      // Nobody saw to it in time: it is not seen before its own body has come.
+      e.lent = true;
+      model.rig.group.visible = false;
+      void this.bring([kind]).then(() => {
+        if (!this.list.includes(e)) return;
+        this.g.scene.remove(e.model.rig.group);
+        e.model.rig.dispose();
+        e.wear(this.body(kind, !!boss));
+        e.lent = false;
+        this.g.scene.add(e.model.rig.group);
+      });
+    }
     e.pos.set(x, this.g.world.ground(x, z, this.g.world.hf.at(x, z) + 1), z);
     e.home.copy(e.pos);
     this.list.push(e);
@@ -452,15 +1272,32 @@ export class Enemies {
   }
   private remove(e: Enemy) {
     this.g.scene.remove(e.model.rig.group);
-    const key = e.def.body + (e.boss ? '*' : '');
-    const p = this.pool.get(key) ?? [];
-    p.push(e.model);
-    this.pool.set(key, p);
+    if (e.lent) e.model.rig.dispose();
+    else {
+      const key = this.shelf(e.kind, !!e.boss);
+      const p = this.pool.get(key) ?? [];
+      p.push(e.model);
+      this.pool.set(key, p);
+    }
     this.list.splice(this.list.indexOf(e), 1);
     for (const c of this.camps) {
       const i = c.live.indexOf(e);
       if (i >= 0) c.live.splice(i, 1);
     }
+  }
+
+  /** A body that has not been needed for a while is given back, with everybody on the shelf who wears it. */
+  private tidy(now: number) {
+    const { g } = this;
+    const out = idleBody(now, (b) => this.list.some((e) => e.def.body === b) || g.wildlife.wears(b));
+    if (!out) return;
+    for (const [k, kept] of this.pool)
+      if (kept.some((m) => m.body === out)) {
+        kept.forEach((m) => m.rig.dispose());
+        this.pool.delete(k);
+      }
+    g.wildlife.forget(out);
+    dropBody(out);
   }
 
   update(dt: number) {
@@ -470,15 +1307,22 @@ export class Enemies {
     this.scan -= dt;
     if (this.scan <= 0) {
       this.scan = 0.5;
-      for (const c of this.camps) {
-        const d = Math.hypot(c.x - p.x, c.z - p.z);
+      this.tidy(now);
+      const due = this.camps.map((c) => ({ c, d: Math.hypot(c.x - p.x, c.z - p.z) })).filter((q) => q.d < 270).sort((a, b) => a.d - b.d);
+      for (const { c, d } of due) {
+        // Their bodies are sent for while they are still beyond the next hill.
+        const kinds = [c.kind, ...c.mob];
+        void this.bring(kinds);
         if (d < 125 && !c.live.length && now >= c.back) {
           if (c.boss && now - (g.state.s.bosses[c.boss.id] ?? -1e9) < 900) continue;
+          if (!kinds.every((k) => bodyHere(BEASTS[k].body))) continue;
           c.back = now + (c.boss ? 60 : 75);
-          for (let i = 0; i < c.n; i++) {
-            const a = (i / c.n) * TAU + c.x;
-            c.live.push(this.spawn(c.kind, c.lv, c.x + Math.sin(a) * (c.boss ? 0 : 4.5), c.z + Math.cos(a) * (c.boss ? 0 : 4.5), c.boss));
-          }
+          const all = [...Array(c.n).fill(c.kind), ...c.mob] as string[];
+          all.forEach((kind, i) => {
+            const a = (i / all.length) * TAU + c.x;
+            const r = c.boss ? 0 : all.length > 5 ? 6 : 4.5;
+            c.live.push(this.spawn(kind, c.lv, c.x + Math.sin(a) * r, c.z + Math.cos(a) * r, c.boss));
+          });
         }
       }
       // A camp leaves as one, so a beast wandering at the edge of sight never goes missing from its pack.
@@ -496,10 +1340,10 @@ export class Enemies {
     for (const e of [...this.list]) {
       const d = e.pos.distanceTo(p);
       e.model.rig.setOutline(d < 38);
-      e.update(dt);
+      e.tick(dt);
       // Thin out a beast that stands between the lens and the player.
-      if (!e.dead) e.model.rig.fade(smooth(e.radius * 2.4 + 0.6, e.radius * 1.2 + 0.3, e.center(A).distanceTo(g.cam.cam.position)) * 0.85);
-      if (e.dead && e.t > 1.75) {
+      if (!e.dead) e.model.rig.fade(Math.max(e.thin, smooth(e.radius * 2.4 + 0.6, e.radius * 1.2 + 0.3, e.center(A).distanceTo(g.cam.cam.position)) * 0.85));
+      if (e.dead && e.t > 1.75 + e.late) {
         for (const c of this.camps) if (c.live.includes(e)) c.back = now + (c.boss ? 900 : 75);
         this.remove(e);
       }
@@ -554,10 +1398,42 @@ export class Enemies {
   /** At most two attackers commit at once; bosses and invaders ignore the queue. */
   token(me: Enemy) {
     if (me.boss) return true;
-    return this.list.filter((e) => e !== me && e.goal === me.goal && (e.st === 'windup' || e.st === 'strike')).length < (me.invader ? 4 : 2);
+    return this.list.filter((e) => e !== me && e.goal === me.goal && (e.st === 'windup' || e.st === 'strike')).length < (me.invader ? 4 : me.kind === 'hound' ? 3 : 2);
   }
   alert(from: Enemy) {
-    for (const e of this.list) if (e !== from && e.st === 'idle' && e.kind === from.kind && e.pos.distanceTo(from.pos) < 13) e.st = 'chase';
+    for (const e of this.list) if (e !== from && e.st === 'idle' && (e.kind === from.kind || (e.def.demon && from.def.demon)) && e.pos.distanceTo(from.pos) < 14) e.st = 'chase';
+  }
+  // The restless dead -------------------------------------------------------------
+  private dead: Grave[] = [];
+  /** Remembers a fallen demon for a while: somebody may want it back. */
+  bury(e: Enemy) {
+    if (!e.def.demon || e.boss || e.kind === 'bride' || e.def.hp > 5) return;
+    this.dead.push({ kind: e.kind, lv: e.lv, x: e.pos.x, y: e.pos.y, z: e.pos.z, t: this.g.time });
+    if (this.dead.length > 12) this.dead.shift();
+  }
+  graves(at: THREE.Vector3) {
+    return this.dead.filter((q) => this.g.time - q.t < 16 && this.g.time - q.t > 1.2 && Math.hypot(q.x - at.x, q.z - at.z) < 18);
+  }
+  wake(graves: Grave[], by: Enemy) {
+    const { g } = this;
+    for (const q of graves) {
+      const i = this.dead.indexOf(q);
+      if (i < 0) continue;
+      this.dead.splice(i, 1);
+      const e = this.spawn(q.kind, q.lv, q.x, q.z);
+      e.risen = true;
+      e.hp = e.maxHp * 0.5;
+      e.home.copy(by.home);
+      e.yaw = by.yaw;
+      e.st = 'chase';
+      if (by.invader) g.invasion.join(e);
+      else for (const c of this.camps) if (c.live.includes(by)) c.live.push(e);
+      A.set(q.x, e.pos.y, q.z);
+      g.vfx.beam(A, '#ff4a78', 1.3, 9, 1.1);
+      g.vfx.ring(A.setY(A.y + 0.2), '#ff6a92', 3, 0.7);
+      g.vfx.burst(A, '#ff8ab0', { n: 24, speed: 3, up: 4, size: 0.34, life: 0.9, spread: 0.6, grav: 1 });
+    }
+    if (graves.length) g.audio.play('raise');
   }
   calmAll() {
     this.list.forEach((e) => e.calm());

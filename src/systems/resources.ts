@@ -3,8 +3,10 @@ import { bus } from '../core/state';
 import { rnd, Rng, TAU } from '../core/math';
 import { ITEMS } from '../data/content';
 import type { Game } from '../game';
-import { HALF, ISLES, LAKE, SECT, VILLAGE, ZONES } from '../world/layout';
-import { isleTop } from '../world/architecture';
+import { HALF, ISLES, LAKE, offSlope, onSlope, PILLAR, poolsWide, SECT, SLOPE, TOWN, VILLAGE, WATERS, zone } from '../world/layout';
+import { courtAt, SUNKEN } from '../world/heightfield';
+import { SUN_TREE } from '../world/places';
+import { isleUnder, PALACE, turfAt } from '../world/isles';
 import { blob, boulder, Builder, crystal, leafMat, propMat } from '../world/materials';
 
 const A = new THREE.Vector3();
@@ -90,7 +92,7 @@ export class Loot {
   }
 }
 
-type NodeKind = 'herb' | 'bamboo' | 'ore' | 'lotus' | 'skyjade' | 'chest';
+type NodeKind = 'herb' | 'bamboo' | 'ore' | 'lotus' | 'skyjade' | 'peach' | 'soullily' | 'chest';
 export interface Node {
   kind: NodeKind;
   x: number;
@@ -100,7 +102,7 @@ export interface Node {
   id: number;
   idx: number;
 }
-const LABEL: Record<NodeKind, string> = { herb: 'Gather herb', bamboo: 'Cut bamboo', ore: 'Mine ore', lotus: 'Pick lotus', skyjade: 'Take sky jade', chest: 'Open chest' };
+const LABEL: Record<NodeKind, string> = { herb: 'Gather herb', bamboo: 'Cut bamboo', ore: 'Mine ore', lotus: 'Pick lotus', skyjade: 'Take sky jade', peach: 'Pick a peach', soullily: 'Pick the white lily', chest: 'Open chest' };
 
 function nodeGeo(k: NodeKind) {
   const b = new Builder();
@@ -147,6 +149,20 @@ function nodeGeo(k: NodeKind) {
     }
     b.ball(0.08, 0, { c: '#ffe07a', kind: 5, p: [0, 0.32, 0] });
     for (let i = 0; i < 3; i++) b.cyl(0.4, 0.4, 0.02, 9, { c: '#3f8a58', c2: '#6fb070', p: [Math.cos(i * 2.1) * 0.6, 0.04, Math.sin(i * 2.1) * 0.6] });
+  } else if (k === 'peach') {
+    // A crooked little tree, no taller than a man, bowed under three fruit that shine.
+    const wood = { c: '#4a332c', c2: '#7a5a4c' };
+    for (const [x, y, z, h, rx, rz] of [[0, 0.35, 0, 0.8, 0.1, 0.18], [-0.06, 0.92, 0.05, 0.62, -0.2, -0.42], [0.16, 0.98, -0.06, 0.6, 0.3, -0.7], [-0.2, 1.2, 0.1, 0.5, 0.5, 0.8]]) b.cyl(0.035, 0.065, h, 6, { ...wood, p: [x, y, z], r: [rx, 0, rz] });
+    for (const [x, y, z, s] of [[-0.42, 1.42, 0.16, 0.34], [0.5, 1.28, -0.16, 0.36], [0.06, 1.6, -0.04, 0.42], [0.02, 1.3, 0.34, 0.26]]) b.add(blob(1, 0.5, x * 9), { c: '#e88aa6', c2: '#fff0f2', kind: 4, p: [x, y, z], s: [s, s * 0.62, s], sway: 0.02 });
+    for (const [x, y, z] of [[-0.34, 1.12, 0.3], [0.42, 0.98, 0.1], [0.1, 1.2, -0.34]]) b.ball(0.12, 1, { c: '#ff8a5a', c2: '#ffe0c0', kind: 5, p: [x, y, z], s: [1, 1.08, 1] }).add(new THREE.ConeGeometry(0.05, 0.16, 4), { c: '#5f9a44', c2: '#b4dc78', p: [x + 0.05, y + 0.15, z], r: [0, 0, -0.9] });
+  } else if (k === 'soullily') {
+    // Paler than anything round it, and lit from inside.
+    for (let i = 0; i < 9; i++) {
+      const q = (i / 9) * TAU;
+      b.add(new THREE.ConeGeometry(0.035, 0.36, 4).translate(0, 0.18, 0), { c: '#9fc8ff', c2: '#ffffff', kind: 5, p: [Math.cos(q) * 0.03, 0.72, Math.sin(q) * 0.03], r: [Math.sin(q) * 1.05, -q, -Math.cos(q) * 1.05], s: [1, 1, 0.5], sway: 0.03 });
+      b.add(new THREE.ConeGeometry(0.008, 0.42, 3).translate(0, 0.21, 0), { c: '#d6e6ff', kind: 5, p: [0, 0.72, 0], r: [Math.sin(q + 0.3) * 0.55, -q, -Math.cos(q + 0.3) * 0.55], sway: 0.03 });
+    }
+    b.cyl(0.014, 0.022, 0.72, 5, { c: '#5a7a72', c2: '#a8c8c4', p: [0, 0.36, 0], sway: 0.02 }).ball(0.05, 0, { c: '#ffffff', kind: 5, p: [0, 0.74, 0] });
   } else if (k === 'skyjade') {
     for (let i = 0; i < 5; i++) b.add(new THREE.OctahedronGeometry(0.3, 0), { c: '#7ff0d8', c2: '#f0fffb', kind: 5, p: [Math.cos(i * 2.4) * 0.25 * (i ? 1 : 0), 0.5 - (i ? 0.2 : 0), Math.sin(i * 2.4) * 0.25 * (i ? 1 : 0)], s: [0.6, i ? 1 : 1.9, 0.6], r: [Math.sin(i) * 0.4, i, Math.cos(i) * 0.4] });
   } else {
@@ -180,22 +196,33 @@ export class Nodes {
     const add = (kind: NodeKind, x: number, y: number, z: number) => this.list.push({ kind, x, y, z, back: 0, id: this.list.length, idx: 0 });
     const scatter = (kind: NodeKind, n: number, ok: (x: number, z: number, b: string) => boolean, slope = 0.85) => {
       let made = 0;
-      for (let i = 0; i < 9000 && made < n; i++) {
+      for (let i = 0; i < 26000 && made < n; i++) {
         const x = rng.range(-HALF + 100, HALF - 100);
         const z = rng.range(-HALF + 100, HALF - 100);
         const y = hf.at(x, z);
-        if (y < LAKE.level + 0.6 || hf.slopeAt(x, z).ny < slope || hf.roadAt(x, z) < 4) continue;
-        if (Math.hypot(x - SECT.x, z - SECT.z) < 74 || Math.hypot(x - VILLAGE.x, z - VILLAGE.z) < 46) continue;
-        if (!ok(x, z, hf.biomeAt(x, z))) continue;
+        if (y < (hf.poolAt(x, z)?.level ?? LAKE.level) + 0.6 || hf.slopeAt(x, z).ny < slope || hf.roadAt(x, z) < 4) continue;
+        if (Math.hypot(x - SECT.x, z - SECT.z) < 74 || Math.hypot(x - VILLAGE.x, z - VILLAGE.z) < 46 || Math.hypot(x - TOWN.x, z - TOWN.z) < TOWN.r) continue;
+        const b = hf.biomeAt(x, z);
+        if (b === 'jade') {
+          const [p, s] = onSlope(x, z);
+          if (Math.abs(p) < SLOPE.half + 12 && Math.abs(s) < poolsWide(p) + 5) continue;
+        }
+        if (!ok(x, z, b)) continue;
         add(kind, x, y, z);
         made++;
       }
     };
     scatter('herb', 34, (x, z) => Math.hypot(x - VILLAGE.x, z - VILLAGE.z) < 240);
-    scatter('herb', 120, (_x, _z, b) => b !== 'ember' && b !== 'frost');
+    const inner = (x: number, z: number) => Math.hypot(x, z) < 1500;
+    const BARE = ['ember', 'frost', 'heaven', 'sand', 'ghost', 'blade', 'abyss', 'roof', 'aurora', 'sea'];
+    scatter('herb', 230, (x, z, b) => inner(x, z) && !BARE.includes(b));
+    scatter('herb', 260, (x, z, b) => !inner(x, z) && !BARE.includes(b));
     scatter('bamboo', 46, (_x, _z, b) => b === 'bamboo');
     scatter('ore', 14, (x, z) => Math.hypot(x - SECT.x, z - SECT.z) < 210, 0.7);
-    scatter('ore', 80, (_x, _z, b) => b !== 'plain' && b !== 'bamboo', 0.7);
+    scatter('ore', 80, (_x, _z, b) => ['maple', 'karst', 'frost', 'ember'].includes(b), 0.7);
+    scatter('ore', 90, (_x, _z, b) => ['heaven', 'sand', 'blade', 'marsh', 'jade'].includes(b), 0.7);
+    scatter('ore', 110, (_x, _z, b) => ['abyss', 'roof', 'aurora', 'azure', 'gorge'].includes(b), 0.7);
+    scatter('soullily', 15, (_x, _z, b) => b === 'ghost');
     for (let i = 0, made = 0; i < 400 && made < 26; i++) {
       const a = rng.range(0, TAU);
       const r = rng.range(30, LAKE.r - 10);
@@ -205,40 +232,100 @@ export class Nodes {
       add('lotus', x, LAKE.level, z);
       made++;
     }
+    // Smaller waters grow a few of their own.
+    for (const [id, n] of [['heron', 5], ['reed', 5], ['moon', 5], ['spring', 3]] as const) {
+      const q = WATERS.find((w) => w.id === id)!;
+      for (let i = 0, made = 0; i < 300 && made < n; i++) {
+        const a = rng.range(0, TAU);
+        const r = q.r * Math.sqrt(rng.next());
+        const [x, z] = [q.x + Math.cos(a) * r, q.z + Math.sin(a) * r];
+        if (hf.depthAt(x, z) < 0.8 || this.list.some((k) => k.kind === 'lotus' && Math.hypot(k.x - x, k.z - z) < 5)) continue;
+        add('lotus', x, q.level, z);
+        made++;
+      }
+    }
+    // Immortal peaches lean over the pools, and stand among the fields of the hidden valley.
+    for (let i = 0; i < 9; i++) {
+      const p = -78 + i * 19;
+      const [x, z] = offSlope(p, (i % 2 ? 1 : -1) * (poolsWide(p) + 9));
+      add('peach', x, hf.at(x, z), z);
+    }
+    const v = zone('peach');
+    for (let i = 0, made = 0; i < 400 && made < 9; i++) {
+      const a = rng.range(0, TAU);
+      const r = rng.range(20, 100);
+      const [x, z] = [v.x + Math.cos(a) * r, v.z + Math.sin(a) * r];
+      if (hf.depthAt(x, z) > 0 || hf.slopeAt(x, z).ny < 0.9 || hf.roadAt(x, z) < 5 || this.list.some((k) => k.kind === 'peach' && Math.hypot(k.x - x, k.z - z) < 18)) continue;
+      add('peach', x, hf.at(x, z), z);
+      made++;
+    }
     ISLES.forEach((q, i) => {
+      if (q.grand) return;
       for (let k = 0; k < (q.main ? 5 : 3); k++) {
         const a = k * 1.9 + i * 0.7;
         const r = q.r * (0.3 + 0.13 * k);
         const x = q.x + Math.cos(a) * r;
         const z = q.z + Math.sin(a) * r;
-        add(k === 0 ? 'chest' : k === 1 ? 'skyjade' : k === 2 && i % 2 ? 'skyjade' : 'lotus', x, q.top + isleTop(q.r, r, x, z), z);
+        add(k === 0 ? 'chest' : k === 1 ? 'skyjade' : k === 2 && i % 2 ? 'skyjade' : 'lotus', x, turfAt(q, x, z), z);
       }
     });
+    // In the palace of heaven: behind the throne, under the eaves of the side halls, by the tower and out on the hill.
+    for (const [kind, x, y, z] of [
+      ['chest', 0, 49.85, -13.2], ['chest', -78, 43.4, 34], ['chest', 78, 43.4, 34], ['chest', -40, 72.05, -122], ['chest', 40, 72.05, -122], ['chest', 0, 72.05, -124], ['chest', -52, 18.05, 72], ['chest', 52, 18.05, 72],
+      ['skyjade', -140, NaN, -96], ['skyjade', 142, NaN, -92], ['skyjade', -96, NaN, -158], ['skyjade', 98, NaN, -154], ['skyjade', 12, NaN, -182], ['skyjade', -146, NaN, 20], ['skyjade', 150, NaN, 24],
+      ['lotus', -112, NaN, 72], ['lotus', -138, NaN, 78], ['lotus', 116, NaN, 74], ['lotus', 140, NaN, 76], ['lotus', -96, NaN, 128], ['lotus', 98, NaN, 126], ['chest', -84, NaN, -170], ['chest', 118, NaN, -136], ['chest', -118, NaN, 118],
+    ] as [NodeKind, number, number, number][]) {
+      const [wx, wz] = [PALACE.x + x, PALACE.z + z];
+      if (y === y || isleUnder(wx, 900, wz, 999)) add(kind, wx, y === y ? PALACE.top + y : turfAt(PALACE, wx, wz), wz);
+    }
     // Chests wait on pillar tops, mountain shelves and forest clearings.
     let tops = 0;
-    for (let i = 0; i < 30000 && tops < 12; i++) {
-      const z0 = ZONES[2];
-      const x = z0.x + rng.range(-300, 420);
-      const z = z0.z + rng.range(-280, 700);
+    for (let i = 0; i < 60000 && tops < 60; i++) {
+      // The heartland first, then the ranges beyond it.
+      const far = tops < 22 ? 1250 : HALF - 260;
+      const x = rng.range(-far, far);
+      const z = rng.range(-far, far);
       const y = hf.at(x, z);
-      if (y < 105 || hf.slopeAt(x, z).ny < 0.86 || Math.hypot(x - SECT.x, z - SECT.z) < 130) continue;
+      if (y < 105 || hf.slopeAt(x, z).ny < 0.86 || Math.hypot(x - SECT.x, z - SECT.z) < 130 || hf.biomeAt(x, z) === 'jade' || Math.hypot(x - PILLAR.x, z - PILLAR.z) < 80) continue;
       if (this.list.some((n) => n.kind === 'chest' && Math.hypot(n.x - x, n.z - z) < 90)) continue;
       add('chest', x, y, z);
       tops++;
     }
     let low = 0;
-    for (let i = 0; i < 9000 && low < 18; i++) {
-      const x = rng.range(-820, 820);
-      const z = rng.range(-800, 780);
+    for (let i = 0; i < 30000 && low < 96; i++) {
+      const far = low < 38 ? 1320 : HALF - 300;
+      const x = rng.range(-far, far);
+      const z = rng.range(-far, far);
       const y = hf.at(x, z);
-      if (y < 38 || hf.slopeAt(x, z).ny < 0.9 || hf.roadAt(x, z) < 45) continue;
+      if (y < 38 || y > 105 || hf.depthAt(x, z) > 0 || hf.slopeAt(x, z).ny < 0.9 || hf.roadAt(x, z) < 24) continue;
       if (this.list.some((n) => n.kind === 'chest' && Math.hypot(n.x - x, n.z - z) < 130)) continue;
       add('chest', x, y, z);
       low++;
     }
+    // And some lie where only the curious look.
+    const tree = hf.at(SUN_TREE.x, SUN_TREE.z) + 0.5;
+    for (const [x, y, z] of [
+      [SUN_TREE.x + 39, tree + 53.7, SUN_TREE.z - 19.5], [SUN_TREE.x - 23.5, tree + 65.2, SUN_TREE.z - 30.5],
+      [PILLAR.x + 3, PILLAR.h + 120.4, PILLAR.z - 2],
+      [259.4, TOWN.h + 0.15, 1209],
+      [917.5, hf.at(917.5, 703), 703], [-1176, hf.at(-1176, 556), 556], [-538, hf.at(-538, 1122), 1122], [-894, hf.at(-894, -958), -958], [823, hf.at(823, -893), -893],
+    ]) add('chest', x, y, z);
+    // The Dragon King's own, in his hall, on the porches of his stores, and behind the house.
+    for (const [cx, cz, up] of [[-13.4, -29, 3.42], [13.4, -29, 3.42], [-29.3, 16, 1.12], [29.3, 4, 1.12], [0, -49.5, 0.02]]) {
+      const [x, z] = courtAt(cx, cz);
+      add('chest', x, SUNKEN.h + up, z);
+    }
+    // In the halls of the Hanging Cloister, and where its wind sets one down.
+    for (const [stop, across, front] of [[1, 3.1, -3.7], [3, -5.6, -4], [4, -3.1, -3.7]]) add('chest', ...g.world.cloister.at(stop, across, front));
+    const [tx, tz] = g.world.cloister.summit;
+    add('chest', tx + 4.4, hf.at(tx + 4.4, tz + 3.2), tz + 3.2);
+    // On the deck round the oldest tree, and behind the heart of the frozen wave.
+    add('chest', ...g.world.wilds.onDeck(0.62, 7.3));
+    const { heart } = g.world.wilds;
+    add('chest', heart.x - 12, heart.y, heart.z + 15);
     for (const k of Object.keys(LABEL) as NodeKind[]) {
       const ns = this.list.filter((n) => n.kind === k);
-      const m = new THREE.InstancedMesh(nodeGeo(k), k === 'herb' ? leafMat : propMat, ns.length);
+      const m = new THREE.InstancedMesh(nodeGeo(k), k === 'herb' || k === 'peach' ? leafMat : propMat, ns.length);
       m.castShadow = k === 'chest' || k === 'bamboo';
       ns.forEach((n, i) => (n.idx = i));
       this.meshes.set(k, m);
@@ -341,7 +428,7 @@ export class Nodes {
       g.vfx.burst(A, '#ffe08a', { n: 40, speed: 7, up: 5, size: 0.32, life: 0.9 });
       g.vfx.beam(A.set(n.x, n.y, n.z), '#ffe08a', 0.9, 9, 1);
     } else {
-      n.back = s.s.play + (n.kind === 'skyjade' ? 900 : 200);
+      n.back = s.s.play + (n.kind === 'skyjade' || n.kind === 'peach' ? 900 : n.kind === 'soullily' ? 500 : 200);
       s.add(n.kind, n.kind === 'herb' ? rnd.int(1, 2) : n.kind === 'ore' || n.kind === 'bamboo' ? rnd.int(2, 3) : 1);
       g.audio.play('gather');
       g.vfx.burst(A, ITEMS[n.kind].color, { n: 14, speed: 3.5, up: 2, size: 0.24 });

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { creatureMat, outlineMat, type FxUniforms } from '../world/materials';
+import { creatureMat, fiendMat, outlineMat, type FxUniforms, type Ripple, type Skin } from '../world/materials';
 
 export type BoneDef = [name: string, parent: string | null, x: number, y: number, z: number];
 
@@ -9,6 +9,13 @@ export class Rig {
   bones: Record<string, THREE.Bone> = {};
   mesh: THREE.SkinnedMesh;
   fx: FxUniforms;
+  /** How brightly a demon's embers burn: 1 as painted. */
+  ember: { value: number };
+  /** Another colour for the same body, and for what glows on it. */
+  dye?: { value: THREE.Vector4 };
+  hue?: { value: THREE.Vector4 };
+  /** Rippling skirts, for painted people. */
+  ripple?: Ripple;
   private outline?: { mesh: THREE.SkinnedMesh; uFade: { value: number } };
   private names: string[];
   private cur: Float32Array;
@@ -18,8 +25,12 @@ export class Rig {
   liftT = 0;
   slideT = 0;
   private slide = 0;
+  /** A sheet that cannot thin out with the body, such as a painted face: it leaves halfway. */
+  veil?: THREE.Object3D;
+  /** Told when the body is made ready for somebody new. */
+  onReset?: () => void;
 
-  constructor(geo: THREE.BufferGeometry, defs: BoneDef[], opts: { outline?: number; size?: number; map?: THREE.Texture; tint?: string } = {}) {
+  constructor(geo: THREE.BufferGeometry, defs: BoneDef[], opts: { outline?: number; size?: number; map?: THREE.Texture; tint?: string; glow?: boolean; ink?: THREE.BufferGeometry; skin?: Skin; relief?: THREE.Texture; stuff?: THREE.Texture } = {}) {
     const list: THREE.Bone[] = [];
     for (const [name, parent, x, y, z] of defs) {
       const b = new THREE.Bone();
@@ -36,8 +47,14 @@ export class Rig {
     this.cur = new Float32Array(defs.length * 3);
     this.tgt = new Float32Array(defs.length * 3);
     this.group.updateMatrixWorld(true);
-    const { mat, fx } = creatureMat(opts.map, opts.tint);
+    const robe = this.names.filter((n) => /^sk\d/.test(n)).map((n) => this.names.indexOf(n));
+    if (opts.map && robe.length) this.ripple = { uWave: { value: new THREE.Vector3() }, uHem: { value: new THREE.Vector2(Math.min(...robe) - 0.5, Math.max(...robe) + 0.5) } };
+    const { map, relief, stuff } = opts;
+    const { mat, fx, uEmber, uDye, uHue } = map && relief && stuff ? fiendMat(map, relief, stuff, opts.tint) : { ...creatureMat(map, opts.tint, opts.glow, this.ripple, opts.skin), uEmber: { value: 1 }, uDye: undefined, uHue: undefined };
+    this.dye = uDye;
+    this.hue = uHue;
     this.fx = fx;
+    this.ember = uEmber;
     const skel = new THREE.Skeleton(list);
     this.mesh = new THREE.SkinnedMesh(geo, mat);
     this.mesh.castShadow = true;
@@ -47,8 +64,8 @@ export class Rig {
     const size = opts.size ?? 1.6;
     this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, size * 0.55, 0), size * 1.4);
     if (opts.outline) {
-      const o = outlineMat(opts.outline);
-      const m = new THREE.SkinnedMesh(geo, o.mat);
+      const o = outlineMat(opts.outline, undefined, this.ripple);
+      const m = new THREE.SkinnedMesh(opts.ink ?? geo, o.mat);
       m.boundingSphere = this.mesh.boundingSphere;
       this.group.add(m);
       m.bind(skel, new THREE.Matrix4());
@@ -56,12 +73,20 @@ export class Rig {
     }
   }
 
+  /** Gives the body another colour. `k` is how strongly, and `hue` the colour of its fires and eyes. */
+  paint(dye?: [string, number], hue?: string) {
+    const c = new THREE.Color();
+    if (dye) (c.set(dye[0]), this.dye?.value.set(c.r, c.g, c.b, dye[1]));
+    if (hue) (c.set(hue), this.hue?.value.set(c.r, c.g, c.b, 0.85));
+  }
   /** Back to the rest pose, for a body that is used again. */
   reset() {
     this.cur.fill(0);
     this.lift = this.slide = 0;
     this.fx.uFlash.value = 0;
+    this.ember.value = 1;
     this.fade(0);
+    this.onReset?.();
   }
   setOutline(on: boolean) {
     if (this.outline) this.outline.mesh.visible = on;
@@ -104,6 +129,7 @@ export class Rig {
   fade(v: number) {
     this.fx.uFade.value = v;
     if (this.outline) this.outline.uFade.value = v;
+    if (this.veil) this.veil.visible = v < 0.4;
   }
   dispose() {
     (this.mesh.material as THREE.Material).dispose();

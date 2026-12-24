@@ -1,168 +1,244 @@
-export type Btn = 'attack' | 'jump' | 'dodge' | 'fly' | 'use' | 'sit' | 's0' | 's1' | 's2' | 's3' | 'menu';
+import type { Act, Keys } from './keys';
 
-const KEYS: Record<string, Btn> = {
-  KeyJ: 'attack', Space: 'jump', ShiftLeft: 'dodge', KeyF: 'fly', KeyE: 'use', KeyC: 'sit',
-  Digit1: 's0', Digit2: 's1', Digit3: 's2', Digit4: 's3', Tab: 'menu', KeyM: 'menu',
-};
+/** Radians the view turns for each step of the mouse, before the player's own setting. */
+const TURN = 0.0023;
+/** Presses that come a moment too early still count, for this many seconds. */
+const EARLY: Partial<Record<Act, number>> = { attack: 0.16, dodge: 0.16, jump: 0.14, s0: 0.2, s1: 0.2, s2: 0.2, s3: 0.2, s4: 0.2, s5: 0.2, s6: 0.2, s7: 0.2, s8: 0.2, s9: 0.2, fly: 0.2 };
 
-/** Touch first: floating stick on the left, drag anywhere else to look. Keyboard and mouse mirror it. */
+/** Keyboard and mouse, or a phone in their place. The game only ever hears about actions. */
 export class Input {
   mx = 0;
   my = 0;
   lookX = 0;
   lookY = 0;
   zoom = 0;
-  held = new Set<Btn>();
+  held = new Set<Act>();
   /** Seconds since the player last steered the camera by hand. */
   lookIdle = 9;
-  enabled = true;
-  private pressed = new Set<Btn>();
-  private keys = new Set<string>();
-  private stick: { id: number; x: number; y: number } | null = null;
-  private look: { id: number; x: number; y: number; moved: number; mouse: boolean } | null = null;
-  private sx = 0;
-  private sy = 0;
-  /** A phone used as the controller: stick, and view movement still to be applied. */
-  private far = { x: 0, y: 0, lx: 0, ly: 0, t: 0 };
-  onStick: (on: boolean, x: number, y: number, dx: number, dy: number) => void = () => {};
+  /** Mouse and phone speeds, and which way is up. Set from the settings. */
+  sens = 1;
+  far = 1;
+  invert = false;
+  /** What the player last used, so that hints show the right buttons. */
+  by: 'keys' | 'phone' = 'keys';
+  /** The mouse belongs to the game: hidden, and turning the view. */
+  locked = false;
+  /** A phone is the controller. The mouse is left alone. */
+  remote = false;
+  /** Menus hear about every key first. True means it was dealt with. */
+  onKey: (code: string, acts: Act[], e: KeyboardEvent) => boolean = () => false;
+  /** The player took the mouse back, with Escape or by going to another window. */
+  onFree = () => {};
+  onBy = () => {};
+  onUse: (a: Act) => void = () => {};
 
-  constructor(surface: HTMLElement) {
-    surface.addEventListener('pointerdown', (e) => {
-      if (!this.enabled) return;
-      surface.setPointerCapture(e.pointerId);
-      const left = e.clientX < innerWidth * 0.42 && e.clientY > innerHeight * 0.28;
-      if (e.pointerType !== 'mouse' && left && !this.stick) {
-        this.stick = { id: e.pointerId, x: e.clientX, y: e.clientY };
-        this.onStick(true, e.clientX, e.clientY, 0, 0);
-      } else if (!this.look) this.look = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0, mouse: e.pointerType === 'mouse' };
+  private on = false;
+  private pressed = new Map<Act, number>();
+  private down = new Set<string>();
+  /** Stands in for the locked mouse where the browser will not lock it. */
+  private drag: { x: number; y: number; far: number; button: number } | null = null;
+  private asking = 0;
+  private freed = 0;
+  private phone = { x: 0, y: 0, lx: 0, ly: 0, t: 0 };
+
+  constructor(private surface: HTMLElement, private keys: Keys) {
+    surface.addEventListener('mousedown', (e) => {
+      this.mark('keys');
+      if (!this.on) return;
       e.preventDefault();
+      if (this.locked) return this.code(`Mouse${e.button}`, true);
+      // The first click takes hold of the view. It is not a blow.
+      this.drag = { x: e.clientX, y: e.clientY, far: 0, button: e.button };
+      void this.grab();
     });
-    surface.addEventListener('pointermove', (e) => {
-      if (this.stick?.id === e.pointerId) {
-        const R = 56;
-        let dx = e.clientX - this.stick.x;
-        let dy = e.clientY - this.stick.y;
-        const d = Math.hypot(dx, dy);
-        if (d > R) {
-          // The base trails the thumb so long drags never run out of travel.
-          this.stick.x += (dx / d) * (d - R);
-          this.stick.y += (dy / d) * (d - R);
-          dx *= R / d;
-          dy *= R / d;
-        }
-        const k = Math.min(1, d / R);
-        const dead = k < 0.14 ? 0 : 1;
-        this.sx = (dx / R) * dead;
-        this.sy = (-dy / R) * dead;
-        this.onStick(true, this.stick.x, this.stick.y, dx, dy);
-      } else if (this.look?.id === e.pointerId) {
-        const dx = e.clientX - this.look.x;
-        const dy = e.clientY - this.look.y;
-        this.look.x = e.clientX;
-        this.look.y = e.clientY;
-        this.look.moved += Math.abs(dx) + Math.abs(dy);
-        const k = 5.2 / Math.max(520, Math.min(innerWidth, 1200));
-        this.lookX += dx * k;
-        this.lookY += dy * k;
-        this.lookIdle = 0;
+    addEventListener('mouseup', (e) => {
+      // Side buttons would leave the page.
+      if (e.button > 2) e.preventDefault();
+      this.code(`Mouse${e.button}`, false);
+      const d = this.drag;
+      this.drag = null;
+      if (d && this.on && !this.locked && this.refused && d.far < 5) for (const a of this.keys.acts(`Mouse${d.button}`)) this.tap(a);
+    });
+    addEventListener('mousemove', (e) => {
+      if (this.locked) {
+        // Now and then Windows reports one enormous jump.
+        if (Math.abs(e.movementX) > 500 || Math.abs(e.movementY) > 500) return;
+        this.turn(e.movementX * TURN, e.movementY * TURN);
+      } else if (this.drag) {
+        const dx = e.clientX - this.drag.x;
+        const dy = e.clientY - this.drag.y;
+        this.drag.x = e.clientX;
+        this.drag.y = e.clientY;
+        this.drag.far += Math.abs(dx) + Math.abs(dy);
+        this.turn(dx * TURN * 1.8, dy * TURN * 1.8);
       }
     });
-    const end = (e: PointerEvent) => {
-      if (this.stick?.id === e.pointerId) {
-        this.stick = null;
-        this.sx = this.sy = 0;
-        this.onStick(false, 0, 0, 0, 0);
-      } else if (this.look?.id === e.pointerId) {
-        if (this.look.mouse && this.look.moved < 5) this.tap('attack');
-        this.look = null;
+    surface.addEventListener('wheel', (e) => this.on && (this.zoom += Math.sign(e.deltaY)), { passive: true });
+    for (const t of ['contextmenu', 'auxclick', 'dragstart']) addEventListener(t, (e) => e.preventDefault());
+    document.addEventListener('pointerlockchange', () => {
+      const was = this.locked;
+      this.locked = document.pointerLockElement === surface;
+      if (this.locked) {
+        this.drag = null;
+        this.refused = false;
+        // A menu opened while the browser was still thinking about it.
+        if (!this.on || this.remote) document.exitPointerLock();
+      } else if (was) {
+        this.freed = performance.now();
+        this.let();
+        if (this.on && !this.remote) this.onFree();
       }
-    };
-    surface.addEventListener('pointerup', end);
-    surface.addEventListener('pointercancel', end);
-    surface.addEventListener('contextmenu', (e) => e.preventDefault());
-    surface.addEventListener('wheel', (e) => (this.zoom += Math.sign(e.deltaY)), { passive: true });
+    });
     addEventListener('keydown', (e) => {
-      if ((e.target as HTMLElement).tagName === 'INPUT') return;
-      if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
-      if (e.repeat) return;
-      this.keys.add(e.code);
-      const b = KEYS[e.code];
-      if (b) this.press(b, true);
+      const t = e.target as HTMLElement;
+      if (t instanceof HTMLInputElement && t.type === 'text' && e.code !== 'Escape') return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      this.mark('keys');
+      const acts = this.keys.acts(e.code);
+      // Escape frees the mouse by itself, and some browsers report the key as well.
+      if (e.code === 'Escape' && performance.now() - this.freed < 200) return;
+      if (!e.repeat && this.onKey(e.code, acts, e)) return e.preventDefault();
+      if (!this.on) return;
+      if (acts.length || e.code === 'Tab' || e.code === 'Space') e.preventDefault();
+      if (!e.repeat) this.code(e.code, true);
     });
-    addEventListener('keyup', (e) => {
-      this.keys.delete(e.code);
-      const b = KEYS[e.code];
-      if (b) this.press(b, false);
-    });
+    addEventListener('keyup', (e) => this.code(e.code, false));
     addEventListener('blur', () => this.reset());
   }
+  /** The browser would not hand the mouse over: dragging turns the view instead. */
+  private refused = false;
 
-  press(b: Btn, down: boolean) {
-    if (down) {
-      this.held.add(b);
-      this.pressed.add(b);
-    } else this.held.delete(b);
+  get enabled() {
+    return this.on;
   }
-  tap(b: Btn) {
-    this.pressed.add(b);
+  /** Off while a menu or a conversation has the keys. The mouse goes with it. */
+  set enabled(v: boolean) {
+    if (this.on === v) return;
+    this.on = v;
+    if (v) void this.grab();
+    else {
+      this.let();
+      if (this.locked) document.exitPointerLock();
+    }
+  }
+  /** Asks for the mouse. Right after Escape browsers make us wait a second, so it asks again. */
+  async grab() {
+    const turn = ++this.asking;
+    for (const wait of [0, 350, 500, 700]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      if (turn !== this.asking || !this.on || this.locked || this.remote || !this.surface.requestPointerLock) return;
+      try {
+        // Raw movement: no speeding up by the system.
+        await this.surface.requestPointerLock({ unadjustedMovement: true });
+        return;
+      } catch (e) {
+        if ((e as DOMException).name === 'NotSupportedError')
+          try {
+            await this.surface.requestPointerLock();
+            return;
+          } catch { /* asked again below */ }
+      }
+    }
+    this.refused = !this.locked;
+  }
+  /** The view is loose while the player should be holding it. */
+  get loose() {
+    return this.on && !this.locked && !this.remote;
+  }
+  mark(by: 'keys' | 'phone') {
+    if (this.by === by) return;
+    this.by = by;
+    this.onBy();
+  }
+  private turn(x: number, y: number) {
+    this.lookX += x * this.sens;
+    this.lookY += y * this.sens * (this.invert ? -1 : 1);
+    this.lookIdle = 0;
+  }
+  private code(code: string, on: boolean) {
+    if (on && this.on) {
+      this.down.add(code);
+      for (const a of this.keys.acts(code)) this.press(a, true);
+    } else if (!on && this.down.delete(code)) {
+      // Two keys may do the same thing. Let go only when both are up.
+      for (const a of this.keys.acts(code)) if (![...this.down].some((c) => this.keys.acts(c).includes(a))) this.press(a, false);
+    }
+  }
+
+  press(a: Act, on: boolean) {
+    if (on) {
+      this.held.add(a);
+      this.tap(a);
+    } else this.held.delete(a);
+  }
+  tap(a: Act) {
+    this.pressed.set(a, EARLY[a] ?? 0);
+    this.onUse(a);
   }
   /** One message from the phone controller. */
   pad(x: number, y: number, lx: number, ly: number) {
-    const f = this.far;
+    const f = this.phone;
     f.x = x;
     f.y = y;
-    f.lx += lx;
-    f.ly += ly;
+    f.lx += lx * this.far;
+    f.ly += ly * this.far * (this.invert ? -1 : 1);
     f.t = 0.5;
     if (lx || ly) this.lookIdle = 0;
+    if (x || y || lx || ly) this.mark('phone');
+  }
+  /** A button on the phone. */
+  touch(a: Act, on: boolean) {
+    if (on) this.mark('phone');
+    this.press(a, on);
   }
   /** True once per press. */
-  take(b: Btn) {
-    return this.pressed.delete(b);
+  take(a: Act) {
+    return this.pressed.delete(a);
   }
-  reset() {
-    this.keys.clear();
+  private let() {
+    this.down.clear();
     this.held.clear();
     this.pressed.clear();
-    this.stick = this.look = null;
-    this.sx = this.sy = 0;
-    this.onStick(false, 0, 0, 0, 0);
+    this.drag = null;
+  }
+  reset() {
+    this.let();
+    this.phone.x = this.phone.y = 0;
   }
 
   update(dt: number) {
     this.lookIdle += dt;
-    const k = (c: string) => (this.keys.has(c) ? 1 : 0);
-    const f = this.far;
+    const k = (a: Act) => (this.held.has(a) ? 1 : 0);
+    const f = this.phone;
     // Messages stop when the connection does. Never keep walking on an old one.
-    if ((f.t -= dt) < 0 || !this.enabled) f.x = f.y = f.lx = f.ly = 0;
+    if ((f.t -= dt) < 0 || !this.on) f.x = f.y = f.lx = f.ly = 0;
     // Spread uneven network arrival over a few frames.
     const part = 1 - Math.exp(-dt * 38);
     this.lookX += f.lx * part;
     this.lookY += f.ly * part;
     f.lx -= f.lx * part;
     f.ly -= f.ly * part;
-    let x = this.sx + f.x + k('KeyD') - k('KeyA');
-    let y = this.sy + f.y + k('KeyW') - k('KeyS');
+    let x = f.x + k('east') - k('west');
+    let y = f.y + k('north') - k('south');
     const l = Math.hypot(x, y);
     if (l > 1) {
       x /= l;
       y /= l;
     }
-    this.mx = this.enabled ? x : 0;
-    this.my = this.enabled ? y : 0;
-    const turn = k('ArrowRight') - k('ArrowLeft');
-    if (turn) {
+    this.mx = this.on ? x : 0;
+    this.my = this.on ? y : 0;
+    const turn = k('lookR') - k('lookL');
+    const tilt = k('lookD') - k('lookU');
+    if (turn || tilt) {
       this.lookX += turn * dt * 2.4;
-      this.lookIdle = 0;
-    }
-    const tilt = k('ArrowDown') - k('ArrowUp');
-    if (tilt) {
       this.lookY += tilt * dt * 1.6;
       this.lookIdle = 0;
     }
   }
-  endFrame() {
-    this.pressed.clear();
+  /** `dt` is game time, so an early press does not run out while the game holds still. */
+  endFrame(dt = 1) {
+    for (const [a, t] of this.pressed) if (t <= 0) this.pressed.delete(a);
+      else this.pressed.set(a, t - dt);
     this.lookX = this.lookY = this.zoom = 0;
   }
 }

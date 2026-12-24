@@ -1,9 +1,13 @@
 import * as THREE from 'three';
 import { Audio } from './core/audio';
 import { Input } from './core/input';
+import { Keys } from './core/keys';
 import { clamp, damp } from './core/math';
+import { Opening } from './core/opening';
+import { loadSettings, saveSettings, type Settings } from './core/settings';
 import { bus, State } from './core/state';
 import { Phone } from './pad/host';
+import { Folk } from './systems/folk';
 import { Enemies } from './systems/enemies';
 import { Invasion, Meditation, Tribulation } from './systems/events';
 import { Partners } from './systems/partners';
@@ -11,23 +15,39 @@ import { CamRig, Player } from './systems/player';
 import { Quests } from './systems/quests';
 import { Loot, Nodes } from './systems/resources';
 import { Sect } from './systems/sect';
+import { Arts } from './systems/arts';
 import { Vfx } from './systems/vfx';
+import { Wildlife } from './systems/wildlife';
+import { Wonders } from './systems/wonders';
+import { nextPicture } from './entities/beasts';
 import { UI } from './ui/ui';
-import { HEART, ISLES, SECT, SHRINES } from './world/layout';
+import { HEART, SECT, SHRINES } from './world/layout';
+import { Lens } from './world/lens';
+import { LandShade } from './world/shade';
+import { loadSkins } from './world/skins';
 import { World } from './world/world';
 
+/** Low, medium, high, ultra. `reach` is how far the sun's sharp shadows go, in metres. */
 const TIERS = [
-  { px: 1, shadow: 1024, grass: 2400, near: 42, far: 420, detail: 0.62, fine: 26 },
-  { px: 1.5, shadow: 1024, grass: 5200, near: 60, far: 580, detail: 0.85, fine: 45 },
-  { px: 2, shadow: 2048, grass: 9000, near: 80, far: 720, detail: 1, fine: 75 },
+  { px: 1, shadow: 1024, reach: 80, grass: 0, near: 42, far: 230, detail: 0.62, fine: 26, glass: { msaa: 2, ao: 0, rays: false } },
+  { px: 1, shadow: 1536, reach: 130, grass: 1, near: 60, far: 320, detail: 0.85, fine: 45, glass: { msaa: 4, ao: 8, rays: true } },
+  { px: 1.5, shadow: 2048, reach: 190, grass: 2, near: 80, far: 430, detail: 1, fine: 75, glass: { msaa: 4, ao: 12, rays: true } },
+  { px: 2, shadow: 3072, reach: 260, grass: 3, near: 110, far: 560, detail: 1.35, fine: 110, glass: { msaa: 4, ao: 20, rays: true } },
 ];
-export const TOUCH = matchMedia('(pointer: coarse)').matches;
+/** The name of the graphics card, without the driver's small print. */
+const card = (gl: WebGLRenderingContext | WebGL2RenderingContext) => {
+  const x = gl.getExtension('WEBGL_debug_renderer_info');
+  const s = x ? String(gl.getParameter(x.UNMASKED_RENDERER_WEBGL)) : '';
+  return (/^ANGLE \([^,]+, (?:ANGLE Metal Renderer: )?(.+?)(?: \(0x| Direct3D| OpenGL|, |\)$)/.exec(s)?.[1] ?? '').replace(/^NVIDIA (GeForce)/, '$1');
+};
 
 export class Game {
   state = new State();
   audio = new Audio();
   world = new World();
   scene = new THREE.Scene();
+  opts: Settings;
+  keys: Keys;
   input: Input;
   vfx!: Vfx;
   player!: Player;
@@ -40,7 +60,11 @@ export class Game {
   meditation!: Meditation;
   tribulation!: Tribulation;
   invasion!: Invasion;
+  arts!: Arts;
   quests!: Quests;
+  wonders!: Wonders;
+  folk!: Folk;
+  wildlife!: Wildlife;
   ui!: UI;
   phone!: Phone;
   started = false;
@@ -51,7 +75,10 @@ export class Game {
   healCd = 0;
   quality = 1;
   fps = 60;
+  gpu = '';
   renderer: THREE.WebGLRenderer;
+  lens: Lens;
+  private shade!: LandShade;
   private timers: { t: number; f: () => void }[] = [];
   private last = 0;
   private scale = 1;
@@ -60,16 +87,23 @@ export class Game {
   private autosave = 10;
   private shrineT = 0;
   private titleA = 0;
+  readonly opening = new Opening();
+  /** Everything has been built, near and far. */
+  private stands = false;
   private showFace = false;
-  private useKey = false;
 
   constructor(private canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    // The lens smooths edges and fits the light to the screen, so the canvas itself needs neither.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+    this.lens = new Lens(this.renderer);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.scene.fog = new THREE.Fog(0, 1, 2);
-    this.input = new Input(canvas);
+    this.gpu = card(this.renderer.getContext());
+    this.state.load();
+    this.opts = loadSettings(this.state.oldOpts);
+    this.keys = new Keys(this.opts.keys);
+    this.input = new Input(canvas, this.keys);
   }
 
   get sky() {
@@ -77,12 +111,14 @@ export class Game {
   }
 
   async load(progress: (p: number, label: string) => void) {
-    this.state.load();
-    await this.world.load(progress);
+    // The land and the pictures of its surfaces are fetched side by side.
+    await Promise.all([this.world.load(progress), loadSkins(this.renderer, this.opts.quality === 0 ? 512 : 1024)]);
     this.scene.add(this.world.group);
+    this.world.flora.picture(this.renderer);
+    this.shade = new LandShade();
     this.vfx = new Vfx(this.world);
     this.scene.add(this.vfx.group);
-    this.cam = new CamRig(this, new THREE.PerspectiveCamera(60, 1, 0.3, 6000));
+    this.cam = new CamRig(this, new THREE.PerspectiveCamera(60, 1, 0.3, 9500));
     this.build();
     this.applyOpts();
     this.resize();
@@ -93,8 +129,16 @@ export class Game {
     progress(0.97, 'Waking the beasts');
     await new Promise((r) => setTimeout(r, 0));
     this.warm();
+    // The far places have shaders of their own: ready them before anyone gets there.
+    void this.world.ready.then(() => {
+      this.stands = this.opening.free = true;
+      this.renderer.setRenderTarget(this.lens.main);
+      void this.renderer.compileAsync(this.scene, this.cam.cam);
+      this.renderer.setRenderTarget(null);
+    });
   }
   private build() {
+    this.arts = new Arts(this);
     this.enemies = new Enemies(this);
     this.player = new Player(this);
     this.loot = new Loot(this);
@@ -105,19 +149,17 @@ export class Game {
     this.partners = new Partners(this);
     this.meditation = new Meditation(this);
     this.quests = new Quests(this);
+    this.wonders = new Wonders(this);
+    this.folk = new Folk(this);
+    this.wildlife = new Wildlife(this);
     this.ui = new UI(this);
     this.phone = new Phone(this);
     this.state.s.shrines.forEach((i) => this.world.lightShrine(i));
     if (this.player.pos.y < 14) this.player.teleport(SHRINES[0].x + 2.6, SHRINES[0].z + 2.6);
     bus.on('kill', () => this.partners.kill());
-    addEventListener('keydown', (e) => {
-      if ((e.target as HTMLElement).tagName === 'INPUT') return;
-      if (e.code === 'KeyH' && this.started) this.heal();
-      if (e.code === 'Escape') {
-        if (this.ui.talking) this.ui.closeTalk();
-        else this.ui.panels.close();
-      }
-    });
+    this.input.onKey = (code, acts) => this.ui.key(code, acts);
+    // Escape or another window took the mouse: the world waits.
+    this.input.onFree = () => this.ui.rest();
     const save = () => {
       if (!this.started) return;
       this.keep();
@@ -143,10 +185,28 @@ export class Game {
   private warm() {
     this.world.update(0, this.cam.cam, 0, this.player.pos);
     const at = this.player.pos.clone();
-    const made = ['wolf', 'boar', 'imp'].map((k) => this.enemies.spawn(k, 0, at.x, at.z));
+    const made = ['wolf', 'boar', 'bride'].map((k) => this.enemies.spawn(k, 0, at.x, at.z));
     this.vfx.ring(at, '#fff', 1, 0.1);
     this.vfx.circle(at, 1, 0.1);
+    this.vfx.fan(at, 0, 1, 0.1);
+    this.vfx.blast(at, '#fff', 1, 0.1);
+    this.vfx.lane(at, 0, 1, 1, 0.1);
+    const { stroke } = this.vfx;
+    void stroke.bring();
+    stroke.scar(at, 0, 1, 0.1, '#fff', 0.1, 0.1);
+    stroke.crater(at, 0.1, '#fff', 0.1, 0);
+    stroke.sigil(at, 0.1, '#fff', 0.1);
+    stroke.gather('#fff', 0.1, 0.1, (p) => p.copy(at));
+    stroke.gash(at, at, 0.1, '#fff', 0.1);
+    stroke.bolt(at, this.cam.cam.position, '#fff', 0.01, 0.1);
+    stroke.rain(at, 0.1, 1, '#fff', 0.01, () => {});
+    const cool = this.arts.fx.warm(this.player.human, at);
+    this.shade.settle(this.renderer, this.sky.light);
+    // Shaders are made for the place they draw into.
+    this.renderer.setRenderTarget(this.lens.main);
     this.renderer.compile(this.scene, this.cam.cam);
+    this.renderer.setRenderTarget(null);
+    cool();
     for (const e of made) {
       e.dead = true;
       e.t = 9;
@@ -154,12 +214,24 @@ export class Game {
     }
   }
 
-  applyOpts() {
-    const o = this.state.s.opts;
+  saveOpts() {
+    saveSettings(this.opts);
+  }
+  /** The settings that cost nothing to change, so they follow a slider as it moves. */
+  tune() {
+    const o = this.opts;
     this.audio.vMusic = o.music;
     this.audio.vSound = o.sound;
     this.audio.volumes();
-    this.quality = o.quality >= 0 ? o.quality : Math.min(this.autoTier, TOUCH ? 1 : 2);
+    this.input.sens = o.sens;
+    this.input.far = o.phone;
+    this.input.invert = o.invert;
+  }
+  applyOpts() {
+    const o = this.opts;
+    this.tune();
+    document.documentElement.style.setProperty('--size', String(o.size));
+    this.quality = o.quality >= 0 ? o.quality : this.autoTier;
     const t = TIERS[this.quality];
     this.world.flora.setGrass(t.grass);
     this.world.flora.nearR = t.near;
@@ -167,7 +239,9 @@ export class Game {
     this.world.terrain.detail = t.detail;
     this.world.fineR = t.fine;
     this.world.flora.invalidate();
+    this.lens.set(t.glass);
     const sh = this.sky.sun.shadow;
+    sh.camera.far = t.reach;
     if (sh.mapSize.x !== t.shadow) {
       sh.mapSize.set(t.shadow, t.shadow);
       sh.map?.dispose();
@@ -180,17 +254,32 @@ export class Game {
     if (!this.cam) return;
     const w = innerWidth;
     const h = innerHeight;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, TIERS[this.quality].px) * this.scale);
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, TIERS[this.quality].px));
     this.renderer.setSize(w, h, false);
+    const c = this.renderer.domElement;
+    this.lens.size(c.width * this.scale, c.height * this.scale);
     this.cam.cam.aspect = w / h;
     this.cam.cam.updateProjectionMatrix();
+    this.ui.resize();
+  }
+  /** Full screen, with Escape kept for the game: held down, it still leaves. */
+  async fullscreen(on: boolean) {
+    const kb = (navigator as unknown as { keyboard?: { lock?: (k: string[]) => Promise<void>; unlock?: () => void } }).keyboard;
+    try {
+      if (on && !document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      else if (!on && document.fullscreenElement) await document.exitFullscreen();
+      if (on) await kb?.lock?.(['Escape']);
+      else kb?.unlock?.();
+    } catch {
+      bus.emit('toast', 'Click that one on the computer itself', 'warn');
+    }
   }
   /** Trade resolution, then detail, for a steady frame rate. */
   private pace(ms: number, dt: number) {
     this.frameMs = damp(this.frameMs, Math.min(ms, 120), 1.4, dt);
     this.fps = 1000 / this.frameMs;
     this.judge -= dt;
-    if (this.judge > 0 || this.state.s.opts.quality >= 0) return;
+    if (this.judge > 0 || this.opts.quality >= 0) return;
     this.judge = 2;
     if (this.frameMs > 24) {
       if (this.scale > 0.7) this.scale = Math.max(0.65, this.scale - 0.12);
@@ -215,44 +304,77 @@ export class Game {
   // Title -----------------------------------------------------------------------
   run() {
     requestAnimationFrame((t) => this.frame(t));
-    this.ui.title((fresh, female) => {
+    this.title();
+  }
+  /** Back to the title, with the journey saved. */
+  leave() {
+    this.keep();
+    this.state.save();
+    this.state.hadSave = true;
+    this.player.sit(false);
+    this.started = false;
+    this.world.idle = true;
+    this.input.enabled = false;
+    this.ui.hud.classList.add('off');
+    this.opening.rewind();
+    this.world.dream();
+    this.title();
+  }
+  private title() {
+    this.ui.title((fresh, female, look) => {
       if (fresh) {
         if (this.state.hadSave) {
           // Reload into a clean world, then walk straight in.
           this.state.wipe();
-          sessionStorage.setItem('ninefold-begin', female ? 'f' : 'm');
+          sessionStorage.setItem('ninefold-begin', female ? 'f' : `m${look}`);
           location.reload();
           return;
         }
-        this.state.s.female = female;
-        this.player.setLook(female);
+        this.become(female, look);
       }
-      this.start(fresh);
+      if (this.stands) return this.start(fresh);
+      // Somebody quick: the houses are still being raised. Nobody sets foot in a place without a floor.
+      const veil = this.ui.veil();
+      void this.world.ready.then(() => {
+        this.start(fresh);
+        veil();
+      });
     });
+  }
+  /** A new path has been chosen already, before the page was loaded again. */
+  get chosen() {
+    return !!sessionStorage.getItem('ninefold-begin');
   }
   /** Skips the title after "New path" cleared an old save. */
   resumeNew(): boolean {
     const v = sessionStorage.getItem('ninefold-begin');
     if (!v) return false;
     sessionStorage.removeItem('ninefold-begin');
-    this.state.s.female = v === 'f';
-    this.player.setLook(v === 'f');
+    this.become(v === 'f', Number(v[1]) || 0);
     requestAnimationFrame((t) => this.frame(t));
     addEventListener('pointerdown', () => this.audio.start(), { once: true });
     this.start(true);
     return true;
   }
-  preview(female: boolean | null) {
+  private become(female: boolean, look: number) {
+    this.state.s.female = female;
+    this.state.s.look = look;
+    this.player.setLook(female, look);
+  }
+  preview(female: boolean | null, look = 0) {
     this.showFace = female !== null;
-    if (female !== null) this.player.setLook(female);
+    if (female !== null) this.player.setLook(female, look);
   }
   start(fresh: boolean) {
     this.started = true;
+    this.sky.time = this.state.s.day;
+    this.sect.settle();
     this.world.idle = false;
     this.showFace = false;
     this.ui.hud.classList.remove('off');
-    this.cam.yaw = fresh ? 0.9 : this.player.yaw;
-    if (fresh) this.player.yaw = 0.9;
+    this.input.enabled = true;
+    this.cam.yaw = fresh ? 0.41 : this.player.yaw;
+    if (fresh) this.player.yaw = 0.41;
     this.cam.snap();
     if (fresh) {
       this.state.s.hp = this.state.maxHp;
@@ -277,6 +399,15 @@ export class Game {
   }
   take(id: string) {
     if (id === 'healPill') return this.heal();
+    if (id === 'peach') {
+      const st = this.state;
+      if (!this.player.alive || !st.pay({ peach: 1 })) return;
+      st.s.hp = st.maxHp;
+      this.player.spirit = st.maxSpirit;
+      if (!st.atPeak) st.gainQi(st.need * 0.12);
+      this.audio.play('bond');
+      this.vfx.burst(this.player.pos.clone().setY(this.player.pos.y + 1), '#ffb09a', { n: 40, speed: 2.6, up: 2.6, grav: -0.8, size: 0.3, life: 1.2 });
+    }
     if (id === 'qiPill') {
       if (this.state.atPeak) return bus.emit('toast', 'Your qi is already full. Break through first', 'warn');
       if (!this.state.pay({ qiPill: 1 })) return;
@@ -286,6 +417,7 @@ export class Game {
   }
   private stuck() {
     if (this.tribulation.active) return 'Not during a tribulation';
+    if (this.wonders.storm) return 'Not while the storm has you';
     if (this.enemies.threat(this.player.pos, 14)) return 'Enemies are too close';
     return null;
   }
@@ -298,7 +430,7 @@ export class Game {
     }
     const s = SHRINES.find((q) => q.id === id)!;
     this.player.sit(false);
-    this.player.teleport(s.x + 2.6, s.z + 2.6, id === 'isle' ? ISLES[0].top + 6 : 0);
+    this.player.teleport(s.x + 2.6, s.z + 2.6, s.sky ? s.sky + 6 : 0);
     this.audio.play('fly');
     return true;
   }
@@ -323,8 +455,12 @@ export class Game {
     if (n) return { icon: n.kind === 'chest' ? 'bag' : 'hand', label: this.nodes.label(n), act: () => this.nodes.gather(n) };
     const q = this.partners.near(p);
     if (q && this.invasion.state !== 'fight') return { icon: 'bond', label: `Speak with ${q.def.name}`, act: () => this.partners.talk(q) };
+    const soul = this.folk.near(p);
+    if (soul) return { icon: 'people', label: `Speak with ${soul.def.name}`, act: () => this.folk.talk(soul) };
+    const pet = this.wildlife.near(p);
+    if (pet) return { icon: 'leaf', label: this.wildlife.offer(pet), act: () => this.wildlife.feed(pet) };
     if (heart && this.invasion.state === 'calm') return { icon: 'hall', label: 'Tend the sect', act: () => this.ui.panels.open('sect') };
-    return null;
+    return this.wonders.use();
   }
 
   private shrines(dt: number) {
@@ -334,7 +470,7 @@ export class Game {
     const p = this.player.pos;
     for (const q of SHRINES) {
       if (this.state.s.shrines.includes(q.id) || Math.hypot(q.x - p.x, q.z - p.z) > 10) continue;
-      if (q.id === 'isle' && p.y < ISLES[0].top - 6) continue;
+      if (q.sky && p.y < q.sky - 6) continue;
       this.state.s.shrines.push(q.id);
       this.world.lightShrine(q.id);
       this.audio.play('chest');
@@ -351,14 +487,23 @@ export class Game {
     // Changing the resolution wipes the screen, so it has to come before drawing or the frame would show blank.
     this.pace(ms, Math.min(0.1, ms / 1000));
     this.step(Math.min(0.05, ms / 1000));
-    this.renderer.render(this.scene, this.cam.cam);
+    this.draw();
+  }
+  /** One picture of the world as it stands. */
+  draw() {
+    // A beast's skin goes to the graphics card one picture at a time, before the beast is in sight.
+    const picture = nextPicture();
+    if (picture) this.renderer.initTexture(picture);
+    this.shade.update(this.renderer, this.sky.light);
+    this.lens.warps = this.vfx.warps;
+    this.lens.draw(this.scene, this.cam.cam);
   }
   /** One simulation step. Public so the playtest can fast-forward. */
   step(raw: number) {
     this.input.update(raw);
     this.phone.update(raw);
     if (!this.started) return this.idle(raw);
-    const paused = this.ui.panels.isOpen || this.phone.lost;
+    const paused = this.ui.panels.isOpen || this.ui.carded;
     let dt = paused ? 0 : raw;
     if (this.hitstop > 0) {
       this.hitstop -= raw;
@@ -371,20 +516,25 @@ export class Game {
       dt *= 0.8;
     }
     this.shake = Math.max(0, this.shake - raw * 1.9);
-    if (this.input.take('menu')) this.ui.panels.toggle();
     if (dt > 0) {
       this.time += dt;
       this.state.s.play += dt;
       this.healCd = Math.max(0, this.healCd - dt);
-      if (this.input.take('use')) this.useKey = true;
-      if (this.useKey) {
-        this.useKey = false;
-        if (this.player.mode === 'sit') this.meditation.tap();
-        else if (this.player.alive && !this.ui.talking && this.player.mode !== 'fly') this.context()?.act();
-      }
+      const i = this.input;
+      if (this.player.mode === 'sit') {
+        // Any of the big keys will do for a breath. All are read, so that none is left over.
+        const [a, b, c] = [i.take('use'), i.take('attack'), i.take('jump')];
+        if (a || b || c) this.meditation.tap();
+      } else if (i.take('use') && !this.ui.talking) this.ui.press('use');
+      if (i.take('heal')) this.heal();
+      if (i.take('rise')) this.ui.press('call');
+      if (i.take('home')) this.ui.press('alarm');
       this.player.update(dt);
       this.enemies.update(edt);
+      this.arts.update(dt);
       this.partners.update(dt);
+      this.folk.update(dt, this.player.pos);
+      this.wildlife.update(dt, this.player.pos);
       this.sect.update(dt);
       this.nodes.update(dt);
       this.loot.update(dt);
@@ -392,6 +542,7 @@ export class Game {
       this.tribulation.update(edt);
       this.invasion.update(edt);
       this.quests.update(dt);
+      this.wonders.update(dt);
       this.shrines(dt);
       for (const t of [...this.timers]) {
         t.t -= edt;
@@ -410,17 +561,18 @@ export class Game {
     this.cam.update(raw);
     const p = this.player.pos;
     this.world.update(raw, this.cam.cam, this.cam.yaw, p);
-    this.vfx.resize(this.renderer.domElement.height, this.cam.cam.fov);
+    this.vfx.resize(this.lens.main.height, this.cam.cam.fov);
     this.vfx.update(paused ? raw : edt);
     this.audio.mood = this.invasion.state !== 'calm' ? 'doom' : this.tribulation.active || this.enemies.threat(p, 24) ? 'battle' : this.player.mode === 'sit' ? 'sit' : 'calm';
-    this.audio.update(raw, this.player.speed, p.y);
+    this.audio.update(raw, this.player.speed, p.y, this.world.sunk);
     this.ui.update(raw);
-    this.input.endFrame();
+    this.input.endFrame(dt);
   }
   /** Behind the title: a slow drift around the terrace, or the chosen face up close. */
   private idle(dt: number) {
     const cam = this.cam.cam;
     const p = this.player;
+    const { opening } = this;
     this.titleA += dt * 0.035;
     const portrait = cam.aspect < 1;
     if (this.showFace) {
@@ -435,17 +587,18 @@ export class Game {
       cam.lookAt(p.pos.x, p.pos.y + (portrait ? 0.62 : 1), p.pos.z);
       if (!portrait) cam.rotateY(-0.2);
       this.cam.yaw = a + Math.PI;
+      this.sky.time = this.state.s.day;
+      this.ui.dip(0);
       this.world.update(dt, cam, a + Math.PI, p.pos);
     } else {
-      const a = this.titleA + 0.9;
-      const r = 215;
-      const x = SECT.x + Math.sin(a) * r;
-      const z = SECT.z + Math.cos(a) * r;
-      const y = Math.max(SECT.h + 46, this.world.hf.at(x, z) + 14);
-      cam.position.set(x, damp(cam.position.y, y, 0.8, dt), z);
-      cam.fov = portrait ? 66 : 48;
-      cam.lookAt(SECT.x, SECT.h + (portrait ? 26 : 30), SECT.z);
-      this.world.update(dt, cam, a + Math.PI, new THREE.Vector3(SECT.x, SECT.h, SECT.z));
+      const yaw = opening.step(dt, cam);
+      const { next } = opening;
+      if (next) this.world.flora.grow(next[0], next[2], 4, 520);
+      this.sky.time = opening.hour;
+      this.ui.dip(opening.dip);
+      this.folk.update(dt, opening.target, false);
+      this.wildlife.update(dt, opening.target, false);
+      this.world.update(dt, cam, yaw, opening.focus);
     }
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();

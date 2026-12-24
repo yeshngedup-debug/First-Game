@@ -1,30 +1,37 @@
 import { renderSVG } from 'uqr';
+import { ARTS, type Act } from '../core/keys';
 import { bus } from '../core/state';
-import type { Btn } from '../core/input';
 import type { Game } from '../game';
 import { el } from '../ui/ui';
 
 /** What the phone shows. Sent whenever it changes. */
 export interface PadState {
   m: 'play' | 'sit' | 'menu' | 'wait' | 'away';
-  /** Per button: state classes, cooldown 0..1, small number. */
-  b: Record<string, [string, number, string]>;
+  /** Where a menu is nothing but choices, the phone shows them itself: words, small print, state. */
+  list: [string, string, string][] | null;
+  /** The pages of the scroll, and which is open. */
+  tabs: [string, boolean][] | null;
+  /** Per button: state classes, cooldown 0..1, small number, and its caption if that can change. */
+  b: Record<string, [string, number, string, string?]>;
   use: [string, string] | null;
   call: [string, string] | null;
   alarm: string | null;
 }
+type PadBtn = 'attack' | 'dodge' | 'jump' | 'fly' | 'sit' | 'heal' | (typeof ARTS)[number];
 /** What the phone sends. */
 export type PadMsg =
   | { t: 'm'; x: number; y: number; lx: number; ly: number }
-  | { t: 'b'; b: Btn | 'heal'; d: 0 | 1 }
+  | { t: 'b'; b: PadBtn; d: 0 | 1 }
   | { t: 'do'; a: 'use' | 'call' | 'alarm' | 'menu' | 'breath' | 'rise' | 'click' | 'back' }
+  | { t: 'pick'; i: number; v: string }
+  | { t: 'tab'; i: number }
   | { t: 'c'; x: number; y: number }
   | { t: 's'; y: number }
   | { t: 'text'; v: string }
   | { t: 'seen'; on: boolean };
 
 const KEY = 'ninefold-phone';
-const BTNS = new Set<string>(['attack', 'jump', 'dodge', 'fly', 'sit', 's0', 's1', 's2', 's3']);
+const BTNS = new Set<string>(['attack', 'dodge', 'jump', 'fly', 'sit', 'heal', ...ARTS] satisfies (PadBtn & Act)[]);
 const num = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-max, Math.min(max, v)) : 0);
 
 /** The game's end of the phone controller: pairing card, button input and a cursor for menus. */
@@ -52,6 +59,7 @@ export class Phone {
     // The page was reloaded with a phone in use: pick it up again.
     if (this.code) {
       this.state = 'lost';
+      g.input.remote = true;
       this.show();
       this.connect();
     }
@@ -63,10 +71,14 @@ export class Phone {
   get lost() {
     return this.state === 'lost';
   }
+  get label() {
+    return this.on ? 'Stop using the phone' : 'Use a phone as the controller';
+  }
 
   open() {
     if (this.state === 'on') return;
     if (this.state === 'off') this.state = 'wait';
+    this.g.input.enabled = false;
     this.connect();
     this.show();
   }
@@ -77,10 +89,21 @@ export class Phone {
     this.ws?.close();
     this.ws = null;
     this.release();
+    this.g.input.remote = false;
+    this.g.input.mark('keys');
+    this.g.ui.remote();
     this.show();
+    this.wake();
   }
   buzz(ms: number) {
     if (this.on) this.send({ t: 'buzz', ms });
+  }
+  /** Gives the controls back once no card or menu needs them. */
+  private wake() {
+    const { g } = this;
+    if (!g.started || g.ui.layer()) return;
+    g.input.enabled = true;
+    if (!g.input.remote && !g.input.locked) void g.input.grab();
   }
 
   // Connection ------------------------------------------------------------------
@@ -120,30 +143,35 @@ export class Phone {
   }
   private found() {
     if (this.state === 'off') return;
+    const { g } = this;
     const fresh = this.state !== 'on';
     this.state = 'on';
     sessionStorage.setItem(KEY, this.code);
-    this.g.ui.hud.classList.add('remote');
+    g.input.remote = true;
+    if (g.input.locked) document.exitPointerLock();
+    g.input.mark('phone');
+    g.ui.remote();
     this.layer = null;
     this.show();
+    this.wake();
     this.push(true);
     if (!fresh) return;
-    if (this.g.audio.quiet && this.g.started) bus.emit('toast', 'Click once on the computer to turn the sound on', 'info');
+    if (g.audio.quiet && g.started) bus.emit('toast', 'Click once on the computer to turn the sound on', 'info');
     else bus.emit('toast', 'Phone connected', 'good');
   }
   private gone() {
     if (this.state !== 'on') return;
     this.state = 'lost';
     this.release();
+    this.g.input.enabled = false;
     this.show();
   }
   private release() {
-    for (const b of BTNS) this.g.input.press(b as Btn, false);
+    this.g.input.reset();
     this.g.input.pad(0, 0, 0, 0);
     this.cursor.classList.add('off');
     this.setAim(null);
     this.last = '';
-    if (this.state === 'off') this.g.ui.hud.classList.remove('remote');
   }
 
   // Pairing card ------------------------------------------------------------------
@@ -156,13 +184,13 @@ export class Phone {
     const c = el('div', 'modal pair');
     const url = this.urls.length ? `${this.urls[this.url % this.urls.length]}${new URL('./pad.html', location.href).pathname}#${this.code}` : '';
     if (failed) {
-      c.innerHTML = '<div class="card"><h2>The phone link is not running</h2><p>It is part of the game’s own server. Start the game on this computer with <b>npm run dev</b>, open the address it prints, and try again.</p><button class="big end">Close</button></div>';
+      c.innerHTML = '<div class="card silk"><h2>The phone link is not running</h2><p>It is part of the game’s own server. Start the game on this computer with <b>npm run dev</b>, open the address it prints, and try again.</p><button class="act end first">Close</button></div>';
     } else {
-      c.innerHTML = `<div class="card"><h2>${lost ? 'Waiting for your phone' : 'Scan with your phone'}</h2>
+      c.innerHTML = `<div class="card silk"><h2>${lost ? 'Waiting for your phone' : 'Scan with your phone'}</h2>
         <p>${lost ? 'The game is paused. Wake the phone, or scan again.' : 'Point the phone camera at the code. The phone must be on the same Wi-Fi as this computer.'}</p>
         ${url ? `<div class="qr">${renderSVG(url, { border: 3 })}</div><small class="addr"></small>` : ''}
-        ${this.urls.length > 1 ? '<button class="act other">Page not opening? Try another address</button>' : ''}
-        <button class="big ghost end">${lost ? 'Play without the phone' : 'Cancel'}</button></div>`;
+        ${this.urls.length > 1 ? '<button class="act quiet other">Page not opening? Try another address</button>' : ''}
+        <button class="act end first">${lost ? 'Play without the phone' : 'Cancel'}</button></div>`;
       if (url) c.querySelector('.addr')!.textContent = url.replace(/^https?:\/\//, '');
       c.querySelector('.other')?.addEventListener('click', () => {
         this.url++;
@@ -173,9 +201,6 @@ export class Phone {
     this.card = c;
     this.g.ui.root.append(c);
   }
-  get label() {
-    return this.on ? 'Phone connected' : 'Use your phone as the controller';
-  }
 
   // Input -------------------------------------------------------------------------
   private act(m: PadMsg) {
@@ -184,17 +209,25 @@ export class Phone {
     if (m.t === 'm') {
       if (mode === 'play') g.input.pad(num(m.x, 1), num(m.y, 1), num(m.lx, 2), num(m.ly, 2));
     } else if (m.t === 'b') {
-      if (m.b === 'heal') {
-        if (m.d && mode === 'play') g.heal();
-      } else if (BTNS.has(m.b) && (!m.d || mode === 'play')) g.input.press(m.b, !!m.d);
-    } else if (m.t === 'c') this.move(num(m.x, 1) * innerHeight, num(m.y, 1) * innerHeight);
+      if (BTNS.has(m.b) && (!m.d || mode === 'play')) g.input.touch(m.b, !!m.d);
+    } else if (m.t === 'pick') {
+      const e = this.choices()?.[Math.trunc(num(m.i, 99))];
+      // The list may have changed while the thumb was on its way.
+      if (e && words(e)[0] === m.v) e.click();
+    } else if (m.t === 'tab') g.ui.panels.root.querySelectorAll<HTMLElement>('.hang')[Math.trunc(num(m.i, 99))]?.click();
+    else if (m.t === 'c') this.move(num(m.x, 1) * innerHeight, num(m.y, 1) * innerHeight);
     else if (m.t === 's') this.scroll(num(m.y, 1) * innerHeight);
     else if (m.t === 'text') {
-      if (this.typing?.isConnected) this.typing.value = String(m.v).slice(0, this.typing.maxLength > 0 ? this.typing.maxLength : 40);
+      const i = this.typing;
+      if (i?.isConnected) {
+        i.value = String(m.v).slice(0, i.maxLength > 0 ? i.maxLength : 40);
+        i.dispatchEvent(new Event('input'));
+      }
       this.typing = null;
     } else if (m.t === 'do') {
+      g.input.mark('phone');
       if (m.a === 'click') this.click();
-      else if (m.a === 'back') this.back();
+      else if (m.a === 'back') mode === 'menu' && g.ui.back();
       else if (m.a === 'breath') mode === 'sit' && g.meditation.tap();
       else if (m.a === 'rise') mode === 'sit' && g.player.sit(false);
       else if (mode === 'play' || mode === 'sit') {
@@ -204,20 +237,18 @@ export class Phone {
     }
   }
 
-  // Cursor for menus ----------------------------------------------------------------
-  private top(): HTMLElement | null {
-    const { ui } = this.g;
-    const modals = ui.root.querySelectorAll<HTMLElement>('.modal');
-    if (modals.length) return modals[modals.length - 1];
-    if (ui.talking) return ui.talkEl;
-    if (ui.panels.isOpen) return ui.panels.root;
-    return ui.root.querySelector<HTMLElement>('.title');
-  }
+  // Menus --------------------------------------------------------------------------
   private mode(): PadState['m'] {
     if (document.hidden) return 'away';
-    if (this.top()) return 'menu';
+    if (this.g.ui.layer()) return 'menu';
     if (!this.g.player.alive) return 'wait';
     return this.g.player.mode === 'sit' ? 'sit' : 'play';
+  }
+  /** The buttons of a menu that has nothing else in it. */
+  private choices(): HTMLButtonElement[] | null {
+    const top = this.g.ui.layer();
+    if (!top || top === this.g.ui.panels.root) return null;
+    return [...top.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.offsetParent && getComputedStyle(b).visibility !== 'hidden');
   }
   private setAim(e: HTMLElement | null) {
     if (this.aim === e) return;
@@ -245,7 +276,7 @@ export class Phone {
     const direct = hit(this.x, this.y);
     if (direct) return direct;
     let best: HTMLElement | null = null;
-    let bd = 44;
+    let bd = innerHeight * 0.05;
     for (const e of at.querySelectorAll<HTMLElement>('button:not(:disabled), input')) {
       const r = e.getBoundingClientRect();
       const nx = Math.max(r.left + 3, Math.min(r.right - 3, this.x));
@@ -268,57 +299,61 @@ export class Phone {
         const k = Math.max(0, Math.min(1, (this.x - r.left - 8) / (r.width - 16)));
         e.value = String(Number(e.min) + (Number(e.max) - Number(e.min)) * k);
         e.dispatchEvent(new Event('input'));
+        e.dispatchEvent(new Event('change'));
       } else {
         this.typing = e;
         this.send({ t: 'ask', v: e.value, max: e.maxLength > 0 ? e.maxLength : 40 });
       }
     } else e.click();
   }
-  private back() {
-    const { ui } = this.g;
-    const top = this.top();
-    if (top?.classList.contains('modal')) top.querySelector<HTMLElement>('button')?.click();
-    else if (ui.talking) ui.closeTalk();
-    else if (ui.panels.isOpen) ui.panels.close();
-    else top?.querySelector<HTMLElement>('.back')?.click();
-  }
   private scroll(dy: number) {
-    for (const e of this.layer?.querySelectorAll<HTMLElement>('*') ?? [])
-      if (e.scrollHeight > e.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(e).overflowY)) {
-        e.scrollTop += dy;
-        break;
-      }
+    // The page under the pointer, or the first one that moves at all.
+    const can = (e: Element) => e.scrollHeight > e.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(e).overflowY);
+    let e: Element | null = document.elementFromPoint(this.x, this.y);
+    while (e && !can(e)) e = e.parentElement;
+    e ??= [...(this.layer?.querySelectorAll('*') ?? [])].find(can) ?? null;
+    if (e) e.scrollTop += dy;
     this.place();
   }
 
   // Per frame -------------------------------------------------------------------------
   update(dt: number) {
     if (!this.on) return;
-    const top = this.top();
+    const top = this.g.ui.layer();
     if (top !== this.layer) {
       this.layer = top;
-      this.cursor.classList.toggle('off', !top);
+      this.cursor.classList.toggle('off', top !== this.g.ui.panels.root);
       this.setAim(null);
       if (top) {
         // Start on the choice most people want.
-        const r = top.querySelector<HTMLElement>('.go, .begin, .pick:not(:disabled), .body .act:not(:disabled), .big, .x')?.getBoundingClientRect();
+        const r = top.querySelector<HTMLElement>('.first:not(:disabled), .body .act:not(:disabled), .x')?.getBoundingClientRect();
         this.x = r ? r.left + r.width / 2 : innerWidth / 2;
         this.y = r ? Math.min(innerHeight - 20, r.top + r.height / 2) : innerHeight / 2;
       }
-      for (const b of BTNS) this.g.input.press(b as Btn, false);
+      this.g.input.reset();
     }
     this.wait -= dt;
     if (this.wait > 0) return;
     this.wait = 0.08;
     // Pages redraw themselves, so the highlight has to be found again.
-    if (top) this.place();
+    if (top === this.g.ui.panels.root) this.place();
     this.push();
   }
   private push(force = false) {
     if (!this.on) return;
-    const s = JSON.stringify({ t: 'state', s: { m: this.mode(), ...this.g.ui.padState() } });
+    const { ui } = this.g;
+    const list = this.choices()?.map((b): [string, string, string] => [...words(b), [b.disabled ? 'shut' : '', b.classList.contains('sel') ? 'sel' : '', b.classList.contains('first') ? 'first' : ''].join(' ').trim()]) ?? null;
+    const tabs = ui.panels.isOpen && this.layer === ui.panels.root ? [...ui.panels.root.querySelectorAll('.hang')].map((b): [string, boolean] => [b.querySelector('b')!.textContent!, b.classList.contains('sel')]) : null;
+    const s = JSON.stringify({ t: 'state', s: { m: this.mode(), list, tabs, ...ui.padState() } satisfies PadState });
     if (!force && s === this.last) return;
     this.last = s;
     if (this.ws?.readyState === 1) this.ws.send(s);
   }
+}
+/** A button's words, and the small print beside them, without its key sign. */
+function words(b: HTMLElement): [string, string] {
+  const small = b.querySelector('em')?.textContent ?? '';
+  const c = b.cloneNode(true) as HTMLElement;
+  c.querySelectorAll('em, kbd').forEach((e) => e.remove());
+  return [c.textContent!.trim(), small];
 }

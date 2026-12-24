@@ -142,10 +142,9 @@ for i in range(8):
 for z, t in ((6.38, 0.0), (5.48, math.pi)):
     scroll('gold', 1.9, 0.3, z, 0.13, -1, t, 0.05, 8)
 
-# The name of the sect's sky, read from the right as on old gates.
-for i, ch in enumerate('九霄仙門'):
-    at = Matrix.Translation((1.23 - i * 0.82, -0.32, 5.93)) @ Matrix.Rotation(Q, 4, 'X')
-    glyph(ch, 0.6, [at, Matrix.Rotation(math.pi, 4, 'Z') @ at])
+# The name of the sect's sky, on both faces.
+at = Matrix.Translation((0, -0.32, 5.93)) @ Matrix.Rotation(Q, 4, 'X')
+glyph('NINEFOLD SKY', 0.46, [at, Matrix.Rotation(math.pi, 4, 'Z') @ at], 2, 3.08)
 
 # Dragons climb the tall posts, heads out over the road ------------------------------------
 N = 50

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, damp, lerp, reach as within, smooth } from '../core/math';
+import { clamp, damp, lerp, reach as within, short, smooth } from '../core/math';
 import type { BeastAnim } from './beasts';
 import type { BoneDef, Rig } from './rig';
 
@@ -340,6 +340,8 @@ export class Skitter extends Mover {
   private bank = 0;
   private level = 0;
   private tall: number;
+  /** How far a leg reaches when it is stretched out, taken over all of them. */
+  private span: number;
   private hop = 0;
   private stings: number;
   constructor(rig: Rig, defs: BoneDef[], private sting = false) {
@@ -352,6 +354,8 @@ export class Skitter extends Mover {
       const n = new THREE.Vector3().crossVectors(a, b).normalize();
       return { s, side: s === 'L' ? 1 : -1, i, hip, l1: a.length(), l2: b.length(), f1: frame(a, n, new THREE.Quaternion()).invert(), f2: frame(b, n, new THREE.Quaternion()).invert(), home: hip.clone().add(a).add(b).add(off.root).setY(0), at: new THREE.Vector3(NaN), from: new THREE.Vector3(), to: new THREE.Vector3(), step: 1, up: 0 };
     }));
+    // Short legs in a hurry throw themselves forward a little further than they would reach standing.
+    this.span = max(1.75, this.legs.reduce((q, l) => q + l.l1 + l.l2, 0) / 8);
   }
   /** From the body's own ground into the world. */
   private out(v: THREE.Vector3, into: THREE.Vector3) {
@@ -374,9 +378,9 @@ export class Skitter extends Mover {
     r.clear();
     const go = smooth(0.1, 1.2, this.v);
     const breath = sin(t * 2.1);
-    const lift = this.level + 0.012 * breath * (1 - go) + 0.02 * sin(t * 17) * go * live - wind * 0.09 + hit * 0.05 - hurt * 0.1 + (a.hop ?? 0) - (1 - live) * this.tall * 0.42;
+    const lift = this.level + 0.012 * breath * (1 - go) + 0.02 * sin(t * 17) * go * live - wind * 0.09 + hit * 0.05 - hurt * 0.1 + (a.hop ?? 0) - (1 - live) * this.tall * (this.sting ? 0.42 : 0.56);
     const tilt = -this.pitch * live - wind * (this.sting ? 0.05 : 0.30) + hit * 0.16 - hurt * 0.14 - leap * 0.2;
-    const roll = this.bank * live + hurt * 0.12;
+    const roll = this.bank * live + hurt * 0.12 + (1 - live) * (this.sting ? 0.06 : 0.2);
     r.liftT = lift;
     r.slideT = -wind * 0.22 + hit * 0.38 - hurt * 0.15;
     r.set('root', tilt, sin(t * 0.6) * 0.05 * (1 - go) * live, roll);
@@ -386,7 +390,7 @@ export class Skitter extends Mover {
     if (this.sting) {
       for (let i = 0; i < this.stings; i++) {
         const lag = sin(t * 1.4 - i * 0.6) * 0.04;
-        r.set(`t${i}`, (lag + wind * [-0.22, -0.16, -0.08, 0.05, 0.25][i] + hit * [0.55, 0.42, 0.30, 0.10, -0.55][i] + go * 0.03) * live + (1 - live) * -0.25, sin(t * 0.9 - i * 0.5) * 0.06 * live - this.turn * 0.03, 0);
+        r.set(`t${i}`, (lag + wind * [-0.22, -0.16, -0.08, 0.05, 0.25][i] + hit * [0.55, 0.42, 0.30, 0.10, -0.55][i] + go * 0.03) * live + (1 - live) * [-0.85, -0.5, -0.35, -0.3, -0.2][i], (1 - live) * 0.12 * i + sin(t * 0.9 - i * 0.5) * 0.06 * live - this.turn * 0.03, 0);
       }
     }
     r.set('tail', (0.05 * breath + wind * (this.sting ? 0 : -0.35) + 0.05 * sin(t * 9) * go) * live + (1 - live) * 0.15, -this.turn * 0.06);
@@ -402,10 +406,18 @@ export class Skitter extends Mover {
     }
     // Feet. The odd ones on one side go with the even ones on the other.
     const air = [0, 0];
-    for (const e of this.legs) if (e.step < 1) air[(e.i + (e.side > 0 ? 0 : 1)) % 2]++;
+    // In a hurry one lot may leave the ground a little before the other has landed.
+    for (const e of this.legs) if (e.step < 0.6) air[(e.i + (e.side > 0 ? 0 : 1)) % 2]++;
     const vx = g.position.x - this.was.x, vz = g.position.z - this.was.z;
     const fast = hypot(vx, vz) / max(dt, 1e-3) / s;
-    const quick = clamp(0.24 / max(0.7, fast * 0.3), 0.1, 0.24);
+    // A blow may throw it any way from one moment to the next; its feet take a little longer to make up their minds.
+    const h = max(dt, 1e-3) * s;
+    this.drift.set(this.jumped ? 0 : damp(this.drift.x, vx / h, 12, dt), 0, this.jumped ? 0 : damp(this.drift.z, vz / h, 12, dt));
+    this.pace = this.drift.length();
+    // The faster it goes the longer its steps are, rather than the more of them: how far a foot is set ahead, how far it is left behind, and how long it is in the air.
+    const brisk = smooth(0.3, 5, this.pace);
+    const [front, behind] = [lerp(0.1, this.span * 0.32, brisk), lerp(0.26, this.span * 0.22, brisk)];
+    const quick = clamp((1.2 * (front + behind)) / max(0.1, this.pace), 0.15, 0.26);
     this.was.copy(g.position);
     for (const e of this.legs) {
       const team = (e.i + (e.side > 0 ? 0 : 1)) % 2;
@@ -415,10 +427,11 @@ export class Skitter extends Mover {
         e.step = 1;
       }
       // Aim ahead of where it will be needed.
-      const ahead = min(0.75, fast * quick * 1.5) * s;
-      if (fast > 0.3) P.x += (vx / max(hypot(vx, vz), 1e-6)) * ahead, P.z += (vz / max(hypot(vx, vz), 1e-6)) * ahead;
+      // The hind legs step further forward and the front ones less far, so that each works in the middle of its reach.
+      const ahead = (front - (e.home.z - e.hip.z) * 0.24 * brisk) * smooth(0.2, 1, this.pace) * s;
+      if (this.pace > 0.02) P.addScaledVector(this.drift, ahead / this.pace);
       const off = hypot(P.x - e.at.x, P.z - e.at.z) / s;
-      if (e.step >= 1 && live > 0.9 && (off > (fast > 0.3 ? 0.42 : 0.16)) && (!air[1 - team] || off > 1.15)) {
+      if (e.step >= 1 && live > 0.9 && (off > (fast > 0.3 ? front + behind : 0.16)) && (!air[1 - team] || off > front + behind + 0.16)) {
         e.from.copy(e.at);
         e.step = 0;
         air[team]++;
@@ -426,9 +439,10 @@ export class Skitter extends Mover {
       if (e.step < 1) {
         e.step = min(1, e.step + dt / quick);
         e.to.copy(P);
-        const u = e.step * e.step * (3 - 2 * e.step);
+        // Lifted gently and set down gently: neither the way nor the height begins with a start.
+        const u = e.step * e.step * e.step * (e.step * (e.step * 6 - 15) + 10);
         e.at.lerpVectors(e.from, e.to, u);
-        e.up = arc(e.step) * 0.22;
+        e.up = 16 * e.step * e.step * (1 - e.step) * (1 - e.step) * lerp(0.18, 0.3, brisk);
       } else e.up = 0;
       // Back into the body's own frame, where the leg is bent to reach it.
       const c = cos(g.rotation.y), n = sin(g.rotation.y);
@@ -438,7 +452,7 @@ export class Skitter extends Mover {
       // In the air the legs gather under it; dead, they curl up.
       R.copy(e.home).multiplyScalar(0.62).setY(lift + this.tall - 0.42);
       Q.lerp(R, leap);
-      R.set(e.home.x * 0.36, this.level + 0.10, e.home.z * 0.40 + r.slideT);
+      R.set(e.home.x * 0.5, this.level + 0.10, e.home.z * 0.5 + r.slideT);
       Q.lerp(R, 1 - live);
       // The first pair is thrown up as a threat, then brought down.
       if (!this.sting && e.i === 0) {
@@ -451,6 +465,10 @@ export class Skitter extends Mover {
       P.y += this.tall + lift;
       P.z += r.slideT;
       Q.sub(P);
+      // A foot never comes so close under its hip that the knee would have to turn over.
+      const flat = hypot(Q.x, Q.z), least = Math.sqrt(max(0, (e.l2 - e.l1 * 0.6) ** 2 - Q.y * Q.y));
+      const room = max(flat, -short(-flat, -least, 0.3 * e.l1)) / max(flat, 1e-3);
+      [Q.x, Q.z] = [Q.x * room, Q.z * room];
       const d = max(within(Q.length(), (e.l1 + e.l2) * 0.997, 0.08), abs(e.l1 - e.l2) + 0.03);
       U.copy(Q).normalize();
       // The knee stands up and out, in the upright plane through hip and foot.
@@ -471,5 +489,7 @@ export class Skitter extends Mover {
     r.apply(dt, 1e4);
   }
   private was = new THREE.Vector3();
+  private pace = 0;
+  private drift = new THREE.Vector3();
 }
 const U4 = new THREE.Quaternion();

@@ -14,6 +14,10 @@ const wrap = (a: number) => a - TAU * Math.round(a / TAU);
 /** From an angle to another by the share k, the shortest way round. */
 const near = (a: number, b: number, k: number) => b + wrap(a - b) * (1 - k);
 const arc = (t: number) => (t > 0 && t < 1 ? sin(t * PI) : 0);
+/** Up and down again like an arc, but it leaves gently and arrives gently. */
+const swell = (t: number) => (t > 0 && t < 1 ? 16 * t * t * (1 - t) * (1 - t) : 0);
+/** Where a foot in the air is between its last step and its next: it leaves at the speed it was carried back, and moves back again as it lands. */
+const swung = (u: number, duty: number) => -0.5 + u * u * (3 - 2 * u) - ((1 - duty) / duty) * u * (1 - u) * (1 - 2 * u);
 
 /**
  * A way of holding oneself. Angles in turns of [x, y, z]: an arm swings forward and up as x falls, a left arm out to the side as z
@@ -53,6 +57,8 @@ interface Move {
   run?: boolean;
   /** Its fists stay on the ground meanwhile. */
   low?: boolean;
+  /** So heavy that it is on its way down before the blow lands: from this share of the wind-up on. */
+  early?: number;
 }
 interface Style {
   /** Length of a stride against its legs, how high it steps, how it rolls from side to side, and how it bounces. */
@@ -66,6 +72,8 @@ interface Style {
   swing: number;
   /** Heaviness: how slowly it comes back from a blow. */
   heavy: number;
+  /** At a run it bounds: the length of a stride, and the share of it a foot is on the ground. */
+  bound?: [number, number];
   /** Goes on its knuckles, as great apes do. */
   knuckles?: boolean;
   rest: Pose;
@@ -102,9 +110,9 @@ const LUNGE: Move = {
 const RAISED = (x: number): V3 => [x, 0, 0];
 export const STYLES: Record<string, Style> = {
   imp: {
-    stride: 1.35, step: 0.34, roll: 0.16, bounce: 0.09, crouch: 0.12, swing: 0.5, heavy: 0,
+    stride: 1.35, step: 0.34, roll: 0.16, bounce: 0.09, crouch: 0.12, swing: 0.5, heavy: 0, bound: [3.5, 0.22],
     rest: { hips: [0.08, 0, 0], neck: [-0.12, 0, 0], head: [-0.08, 0, 0], jaw: 0.12, L: [[-0.35, 0, -0.1], -0.75], R: [[-0.35, 0, -0.1], -0.75], fist: 0.1 },
-    run: { hips: [0.3, 0, 0], neck: [-0.2, 0, 0], head: [-0.15, 0, 0], jaw: 0.3, L: [[0.5, 0, 0.2], -0.8], R: [[0.5, 0, 0.2], -0.8] },
+    run: { up: -0.12, hips: [0.3, 0, 0], neck: [-0.2, 0, 0], head: [-0.15, 0, 0], jaw: 0.3, L: [[0.5, 0, 0.2], -0.8], R: [[0.5, 0, 0.2], -0.8] },
     moves: {
       bite: {
         leap: 0.42,
@@ -125,7 +133,7 @@ export const STYLES: Record<string, Style> = {
     run: { up: -0.1, hips: [0.46, 0, 0], spine: [0.22, 0, 0], chest: [0.12, 0, 0], neck: [-0.38, 0, 0], head: [-0.26, 0, 0], jaw: 0.25 },
     moves: {
       // It stands up to its full height and brings both fists down.
-      slam: { wind: { ...SMASH.wind, up: 0.06, hips: [-0.1, 0, 0], jaw: 0.75, wide: 0.6 }, hit: { ...SMASH.hit, up: -0.2, wide: 0.7, jaw: 0.7 } },
+      slam: { early: 0.74, wind: { ...SMASH.wind, up: 0.06, hips: [-0.1, 0, 0], jaw: 0.75, wide: 0.6 }, hit: { ...SMASH.hit, up: -0.2, wide: 0.7, jaw: 0.7 } },
       charge: { low: true, run: true, wind: { up: -0.14, go: -0.12, hips: [0.45, 0, 0], spine: [0.25, 0, 0], chest: [0.15, 0, 0], neck: [-0.25, 0, 0], head: [-0.3, 0, 0], jaw: 0.6, wide: 0.7, fist: 0.8 }, hit: { up: -0.1, go: 0.1, hips: [0.55, 0, 0], spine: [0.22, 0, 0], chest: [0.12, 0, 0], neck: [-0.4, 0, 0], head: [-0.3, 0, 0], jaw: 0.8, wide: 0.4, fist: 0.8 } },
     },
   },
@@ -216,6 +224,7 @@ export class Fiend {
   private legs: Leg[];
   private tall: number;
   private long: number;
+  private prone: number;
   private pairs: number;
   private strands: Strand[] = [];
   private t = Math.random() * 20;
@@ -239,6 +248,10 @@ export class Fiend {
   private lookTo = 0;
   private lookAt = 0;
   private push = 0;
+  /** How much it walks, how much of that is a run, and how long its strides are for a walk. */
+  private held = [0, 0, 0];
+  /** Which way it goes, seen from itself: to the side and ahead. */
+  private way = [0, 1];
   private beat = 0;
   /** From the hips up to each shoulder, and down to the fist, as seen from the side. */
   private fore: { up: [number, number][]; l1: [number, number]; l2: [number, number]; fist: [number, number]; z: number };
@@ -255,6 +268,9 @@ export class Fiend {
     this.tall = place('hips')[1];
     this.legs = (['L', 'R'] as const).map((s) => ({ s, side: s === 'L' ? 1 : -1, hip: off.get('thigh' + s)!.v, ball: [off.get('toe' + s)!.v[1], off.get('toe' + s)!.v[2]], thigh: [off.get('shin' + s)!.v[1], off.get('shin' + s)!.v[2]], shin: [off.get('foot' + s)!.v[1], off.get('foot' + s)!.v[2]], at: place('foot' + s) }));
     this.long = hypot(...this.legs[0].thigh) + hypot(...this.legs[0].shin);
+    // Fallen on its face it lies as far over as its head allows, which rests on the ground and not in it.
+    const [hy, hz] = [place('head')[1] - this.tall, place('head')[2] - place('hips')[2]];
+    this.prone = clamp(Math.acos(clamp((this.tall * 0.17 - this.long * 0.143) / hypot(hy, hz), -1, 1)) - atan2(hz, hy), 0.9, 1.42);
     this.pairs = off.has('uArm2L') ? 3 : 1;
     const yz = (n: string): [number, number] => [off.get(n)?.v[1] ?? 0, off.get(n)?.v[2] ?? 0];
     const clav = off.get('uArmL')!.p === 'chest' ? [0, 0] : yz(off.get('uArmL')!.p!);
@@ -314,8 +330,9 @@ export class Fiend {
     }
     const mv = this.move ?? Object.values(st.moves)[0];
     // Draws back slowly at first, then holds; the blow itself is over in a blink and its weight is slow to gather again.
-    this.wind = damp(this.wind, a.state === 'windup' ? smooth(0, 0.7, a.t) : 0, a.state === 'strike' ? 34 : 10, dt);
-    this.hit = damp(this.hit, a.state === 'strike' ? 1 : 0, a.state === 'strike' ? 26 : lerp(8, 4.5, st.heavy), dt);
+    const early = mv.early && a.state === 'windup' ? smooth(mv.early, 1, a.t) : 0;
+    this.wind = damp(this.wind, a.state === 'windup' ? smooth(0, 0.7, a.t) * (1 - early) : 0, a.state === 'strike' ? (mv.early ? 18 : 34) : lerp(10, 18, early), dt);
+    this.hit = damp(this.hit, a.state === 'strike' ? 1 : early, a.state === 'strike' || early ? (mv.early ? 18 : 26) : lerp(8, 4.5, st.heavy), dt);
     this.hurt = damp(this.hurt, a.state === 'hurt' ? 1 : 0, a.state === 'hurt' ? 26 : 7, dt);
     this.dead = a.state === 'dead' ? min(1, this.dead + dt / 0.75) : 0;
     this.hop = damp(this.hop, a.state === 'strike' ? arc(a.t * 0.85 + 0.12) * (mv.leap ?? 0) : 0, 24, dt);
@@ -328,12 +345,25 @@ export class Fiend {
     // How it goes: a walk that swings over its feet, or a run that leaves the ground.
     const L = this.long;
     const v = hypot(this.vx, this.vz) * live;
-    const go = smooth(0.08, 0.7, v);
-    const run = smooth(L * 2.0, L * 3.6, v);
-    const stride = st.stride * L * lerp(1.05 + 0.42 * min(1, v / (L * 2)), 2.3, run);
+    // Whoever is struck down in the middle of a stride keeps it until the ground takes it away.
+    if (a.state !== 'dead') {
+      // Its first step begins with one foot under it and the other just passing, wherever it stopped the last time.
+      if (this.held[0] < 0.02) this.ph = 0.55;
+      this.held = [damp(this.held[0], smooth(0.08, 0.7, v), 13, dt), damp(this.held[1], smooth(L * 2.0, L * 3.6, v), 7, dt), min(1, v / (L * 2))];
+    }
+    const [tread, run, quick] = this.held;
+    const go = tread * live;
+    const stride = st.stride * L * lerp(1.05 + 0.42 * quick, st.bound?.[0] ?? 2.3, run);
+    const duty = lerp(0.6, st.bound?.[1] ?? 0.38, run);
     this.ph = (this.ph + (dt * v) / stride) % 1;
     const ph = this.ph;
-    const [fx, fz] = v > 0.05 ? [this.vx / v, this.vz / v] : [0, 1];
+    const w = hypot(this.vx, this.vz);
+    // It may turn on somebody all at once; its feet come round to the new way over a step or so.
+    if (a.state !== 'dead') {
+      const [x, z] = w > 0.05 ? [this.vx / w, this.vz / w] : [0, 1];
+      this.way = [damp(this.way[0], x, 11, dt), damp(this.way[1], z, 11, dt)];
+    }
+    const [fx, fz] = this.way;
     const s1 = sin(TAU * ph);
     const breath = sin(t * 1.7);
     // Three ways to stand, melted together: at rest, on the run, and whatever blow is in the air.
@@ -349,16 +379,18 @@ export class Fiend {
     r.clear();
     // Falls to its knees, then over.
     const kneel = smooth(0, 0.42, dead) * (1 - smooth(0.4, 0.95, dead));
+    const sunk = smooth(0, 0.42, dead);
     const down = smooth(0.38, 1, dead) ** 1.6;
     const lift0 = P((p) => p.up) * this.tall;
-    const bob = -abs(cos(TAU * ph)) * st.bounce * this.tall * go * lerp(0.6, 1.4, run) + st.bounce * this.tall * 0.4 * go;
+    // At a run it is lowest in the middle of a step and highest between two.
+    const bob = -(cos(TAU * (ph + (0.25 - duty / 2) * run)) ** 2) * st.bounce * this.tall * go * lerp(0.6, 1.4, run) + st.bounce * this.tall * 0.4 * go;
     let lift = -st.crouch * this.tall * live + lift0 + bob + breath * 0.004 * calm - hurt * 0.05 * this.tall + this.hop * this.tall;
     const slide = (P((p) => p.go) - hurt * 0.12 + this.hop * 0.2) * this.tall;
-    lift = lerp(lift, -this.tall * 0.42, kneel);
+    lift = lerp(lift, -this.tall * 0.42, sunk);
     lift = lerp(lift, -this.tall + (this.fall > 0 ? 0.26 : 0.3) * L * 0.55, down);
     const roll = s1 * st.roll * go;
     const lean = -clamp(this.push * 0.012, -0.2, 0.2);
-    const pitch = lerp(P3('hips', 0) + hurt * -0.12 - lean * 0.6, this.fall * 1.42, down) + kneel * 0.12;
+    const pitch = lerp(P3('hips', 0) + hurt * -0.12 - lean * 0.6, this.fall > 0 ? this.prone : -1.42, down) + kneel * 0.12;
     const yaw = P3('hips', 1) + s1 * 0.1 * go - this.turn * 0.04;
     r.set('hips', pitch, yaw + this.spun * live, roll * 0.5 + P3('hips', 2) + hurt * 0.08 - this.turn * min(v, 5) * 0.008);
     // The shoulders turn against the hips.
@@ -394,14 +426,15 @@ export class Fiend {
 
     // Feet. ----------------------------------------------------------------------------------------------
     const spread = P((p) => p.wide);
-    const ahead = P((p) => p.step) * L * (1 - go * (1 - max(wind, hit)));
+    const ahead = P((p) => p.step) * L * (1 - tread * (1 - max(wind, hit)));
     const air = this.hop * this.tall;
     const drop = this.legs.map((l) => this.under(a, l.at[0], l.at[2]));
     this.level = damp(this.level, min(...drop) * live, 12, dt);
     lift += this.level;
     r.liftT = lift;
     r.slideT = slide;
-    const duty = lerp(0.6, 0.38, run);
+    // A runner comes down on the ball of its foot, a walker on its heel.
+    const dip = lerp(0.28, 0.06, run);
     this.legs.forEach((l, i) => {
       const beat = i * 0.5 + 0.25;
       const p = (((ph - beat) % 1) + 1) % 1;
@@ -411,34 +444,37 @@ export class Fiend {
       if (p < duty) {
         const u = p / duty;
         along = 0.5 - u;
-        heel = 0.55 * smooth(0.62, 1, u) - 0.28 * (1 - smooth(0, 0.16, u));
+        heel = 0.55 * smooth(lerp(0.62, 0.3, run), 1, u) - dip * (1 - smooth(0, lerp(0.16, 0.4, run), u));
       } else {
         const u = (p - duty) / (1 - duty);
-        along = -0.5 + u * u * (3 - 2 * u);
-        high = sin(PI * u ** 0.8);
-        heel = lerp(0.55, -0.28, smooth(0, 0.8, u)) + run * 0.6 * arc(u ** 0.7);
+        along = swung(u, duty);
+        high = swell(u ** 0.85);
+        heel = lerp(0.55, -dip, smooth(0, 0.9, u)) + run * 0.6 * swell(u ** 0.8);
       }
       if (go > 0.6 && p < duty && this.beat === (i ? 1 : -1)) {
         this.beat = i ? -1 : 1;
         this.onStep?.();
       }
-      const reach = stride * duty * go;
+      const reach = stride * duty * tread;
       const far = along * reach;
       // The heel lifts off about the ball of the foot, which stays where it stands.
-      const up = max(0, heel) * go;
+      const up = max(0, heel) * tread;
       const [by, bz] = l.ball;
-      const z = l.at[2] + far * fz + bz - by * sin(up) - bz * cos(up) + ahead * l.side * 0.5 * live + air * -0.35;
+      let z = l.at[2] + far * fz + bz - by * sin(up) - bz * cos(up) + ahead * l.side * 0.5 * live + air * -0.35;
       const x = far * fx + l.side * spread * L * 0.18;
-      const y = l.at[1] + drop[i] * live + high * st.step * L * go * lerp(1, 1.7, run) + by - by * cos(up) + bz * sin(up) + air * (0.75 + 0.2 * l.side);
-      heel = heel * go + (ahead * l.side < 0 ? min(0.5, -ahead * l.side * 0.7) : 0) + air * 0.8;
+      let y = l.at[1] + drop[i] * live + high * st.step * L * tread * lerp(1, st.bound ? 1.15 : 1.7, run) + by - by * cos(up) + bz * sin(up) + air * (0.75 + 0.2 * l.side);
+      heel = heel * tread + (ahead * l.side < 0 ? min(0.5, -ahead * l.side * 0.7) : 0) + air * 0.8;
+      // Its feet stay on the ground when it goes down: behind it when it falls on its face, before it when it falls on its back.
+      z = lerp(z, slide + (this.fall > 0 ? lerp(-0.5, -0.88, down) : lerp(0.2, 0.62, down) + 0.1 * l.side) * L, sunk);
+      y = lerp(y, l.at[1] + 0.035, sunk);
       // Bent in the plane that runs from front to back.
       const [hy, hz] = [l.hip[1], l.hip[2]];
       const H = [this.tall + lift + hy * cos(pitch * live) - hz * sin(pitch * live), slide + hy * sin(pitch * live) + hz * cos(pitch * live)];
       const [l1, l2] = [hypot(...l.thigh), hypot(...l.shin)];
       // A foot folds up under the hip but never into it, or the leg would whip round as it passes.
-      const dy = lerp(y - H[0], short(y - H[0], -0.42 * (l1 + l2), 0.12 * (l1 + l2)), go * smooth(0, 0.3, high) * clamp(1 - this.hop) * live);
+      const dy = lerp(y - H[0], short(y - H[0], -0.42 * (l1 + l2), 0.12 * (l1 + l2)), tread * smooth(0, 0.5, high) * clamp(1 - this.hop) * (1 - sunk));
       const dz = z - H[1];
-      const d = max(within(hypot(dy, dz), (l1 + l2) * 0.9985, 0.04), abs(l1 - l2) + 0.02);
+      const d = max(within(hypot(dy, dz), (l1 + l2) * 0.9985, lerp(0.04, 0.1, run)), abs(l1 - l2) + 0.02);
       const open = Math.acos(clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1));
       const aim = atan2(dz, dy);
       const f1 = aim - open;
@@ -448,9 +484,9 @@ export class Fiend {
       const K2 = wrap(f2 - atan2(l.shin[1], l.shin[0]));
       const out = clamp(x / d, -0.5, 0.5);
       const flat = down * (this.fall > 0 ? 1 : 1);
-      r.set('thigh' + l.s, lerp(near(K1 - pitch, 0.15 - pitch * 0.5, kneel), this.fall > 0 ? 0.1 + 0.12 * l.side : -0.35 - 0.2 * l.side, flat), -yaw * 0.6 * live, out * live + l.side * 0.12 * down);
-      r.set('shin' + l.s, lerp(near(K2 - K1, 1.75, kneel), this.fall > 0 ? 0.25 : 0.6 + 0.3 * l.side, flat));
-      r.set('foot' + l.s, lerp(near(-K2 + heel, 0.7, kneel), 0.6, flat), 0, -out * 0.6 * live);
+      r.set('thigh' + l.s, lerp(wrap(K1 - pitch), this.fall > 0 ? 1.45 - this.prone + 0.1 * l.side : -0.35 - 0.2 * l.side, flat), -yaw * 0.6 * live, out * live + l.side * 0.12 * down);
+      r.set('shin' + l.s, lerp(wrap(K2 - K1), this.fall > 0 ? 0.25 : 0.6 + 0.3 * l.side, flat));
+      r.set('foot' + l.s, lerp(wrap(-K2 + heel), this.fall > 0 ? 0.7 : -K2, max(this.fall > 0 ? sunk : 0, flat)), 0, -out * 0.6 * live);
       r.set('toe' + l.s, -max(0, heel) * 0.8 * live);
     });
     if (this.beat === 0) this.beat = 1;
@@ -475,14 +511,14 @@ export class Fiend {
         if (p < duty) along = 0.5 - p / duty;
         else {
           const u = (p - duty) / (1 - duty);
-          along = -0.5 + u * u * (3 - 2 * u);
-          high = sin(PI * u ** 0.8);
+          along = swung(u, duty);
+          high = swell(u ** 0.85);
         }
-        const far = along * stride * duty * go;
+        const far = along * stride * duty * tread;
         const zt = o.z + this.long * 0.42 + run * 0.12 + far * fz + l.side * 0.07 * (1 - go);
         const yt = high0 + this.under(a, l.at[0] * 1.9, zt) * live + high * st.step * L * go;
         const [dy, dz] = [yt - y0, zt - z0];
-        const d = clamp(hypot(dy, dz), abs(l1 - l2) + 0.03, (l1 + l2) * 0.998);
+        const d = max(within(hypot(dy, dz), (l1 + l2) * 0.998, 0.08), abs(l1 - l2) + 0.03);
         const open = Math.acos(clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1));
         const aim = atan2(dz, dy);
         const f1 = aim + open;

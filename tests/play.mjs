@@ -338,9 +338,11 @@ const JOURNEYS = {
     const hop = await run(() => { const [e] = alone(['corpse'], 24); only(e, 'leap'); let ground = 0, air = 0; for (let i = 0; i < 60; i++) { const x = e.pos.x, z = e.pos.z; game.step(1 / 30); const d = Math.hypot(e.pos.x - x, e.pos.z - z); if (e.st !== 'chase') continue; if (e.lift > 0.02) air += d; else ground = Math.max(ground, d); } return { air: +air.toFixed(1), ground: +ground.toFixed(2) }; });
     ok('the corpse goes only in hops', hop.air > 3 && hop.ground < 0.1, JSON.stringify(hop));
     // The foot that carries them stays where it was put, at a walk and at a run.
-    const steps = await run(() => {
+    const steps = await run(async () => {
       const g = game, V = g.player.pos.constructor, out = {};
       for (const kind of ['imp', 'brute', 'lord', 'ox', 'horse', 'asura']) {
+        // One that nobody wore for a while has been given back by now.
+        await g.enemies.bring([kind]);
         const e = g.enemies.spawn(kind, 0, 15, 290), m = e.model, G = m.rig.group;
         out[kind] = [1.6, 5].map((v) => {
           m.rig.reset(); G.position.set(0, 0, 0); G.rotation.y = 0; const s = G.scale.x, was = {}, path = []; let low = 9;

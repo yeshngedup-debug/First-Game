@@ -6,6 +6,8 @@ import { clamp, damp } from './core/math';
 import { Opening } from './core/opening';
 import { loadSettings, saveSettings, type Settings } from './core/settings';
 import { bus, State } from './core/state';
+import { isCloudrest } from './data/sects';
+import { SKYSEAT } from './data/war';
 import { Realm } from './net/realm';
 import { Phone } from './pad/host';
 import { Folk } from './systems/folk';
@@ -16,13 +18,16 @@ import { CamRig, Player } from './systems/player';
 import { Quests } from './systems/quests';
 import { Loot, Nodes } from './systems/resources';
 import { Sect } from './systems/sect';
+import { Survey } from './systems/survey';
 import { Arts } from './systems/arts';
+import { Schools } from './systems/schools';
 import { Vfx } from './systems/vfx';
 import { Wildlife } from './systems/wildlife';
 import { Wonders } from './systems/wonders';
 import { nextPicture } from './entities/beasts';
 import { UI } from './ui/ui';
-import { HEART, SECT, SHRINES } from './world/layout';
+import { HEART, HOME, SECT, SHRINES } from './world/layout';
+import { patchWorld } from './world/materials';
 import { Lens } from './world/lens';
 import { LandShade } from './world/shade';
 import { openPress, pressSoftly } from './world/press';
@@ -58,11 +63,13 @@ export class Game {
   loot!: Loot;
   nodes!: Nodes;
   sect!: Sect;
+  survey!: Survey;
   partners!: Partners;
   meditation!: Meditation;
   tribulation!: Tribulation;
   invasion!: Invasion;
   arts!: Arts;
+  schools!: Schools;
   quests!: Quests;
   wonders!: Wonders;
   folk!: Folk;
@@ -147,13 +154,16 @@ export class Game {
   }
   private build() {
     this.arts = new Arts(this);
+    this.schools = new Schools(this);
     this.enemies = new Enemies(this);
     this.player = new Player(this);
     this.loot = new Loot(this);
     this.nodes = new Nodes(this);
+    this.world.shaped = (at, on) => this.nodes.settle(at, on);
     this.invasion = new Invasion(this);
     this.tribulation = new Tribulation(this);
     this.sect = new Sect(this);
+    this.survey = new Survey(this);
     this.partners = new Partners(this);
     this.meditation = new Meditation(this);
     this.quests = new Quests(this);
@@ -341,7 +351,7 @@ export class Game {
         if (this.state.hadSave) {
           // Reload into a clean world, then walk straight in.
           this.state.wipe();
-          sessionStorage.setItem('ninefold-begin', female ? 'f' : `m${look}`);
+          sessionStorage.setItem('ninefold-begin', `${female ? 'f' : 'm'}${look}`);
           location.reload();
           return;
         }
@@ -367,20 +377,19 @@ export class Game {
     sessionStorage.removeItem('ninefold-begin');
     sessionStorage.removeItem('ninefold-enter');
     if (!v && !(enter && this.realm.on)) return false;
-    if (v) this.become(v === 'f', Number(v[1]) || 0);
+    if (v) this.become(v[0] === 'f', Number(v[1]) || 0);
     requestAnimationFrame((t) => this.frame(t));
     addEventListener('pointerdown', () => this.audio.start(), { once: true });
     this.start(!!v || !this.state.hadSave);
     return true;
   }
   private become(female: boolean, look: number) {
-    this.state.s.female = female;
-    this.state.s.look = look;
+    this.state.become(female, look);
     this.player.setLook(female, look);
   }
   preview(female: boolean | null, look = 0) {
     this.showFace = female !== null;
-    if (female !== null) this.player.setLook(female, look);
+    if (female !== null) this.player.tryOn(female, look);
   }
   start(fresh: boolean) {
     this.started = true;
@@ -417,7 +426,10 @@ export class Game {
     const st = this.state;
     if (this.healCd > 0 || !this.player.alive || !st.count('healPill') || st.hurtRatio() >= 1) return;
     st.pay({ healPill: 1 });
-    st.s.hp = Math.min(st.maxHp, st.s.hp + st.maxHp * 0.45);
+    // Between players a fight is not decided by who has brought more pills.
+    const { hot } = this.realm.blood;
+    if (hot) bus.emit('toast', 'In a fight between cultivators a pill mends little', 'warn');
+    st.s.hp = Math.min(st.maxHp, st.s.hp + st.maxHp * (hot ? 0.15 : 0.45));
     this.healCd = 5;
     this.audio.play('breath');
     const p = this.player.pos;
@@ -427,6 +439,7 @@ export class Game {
     if (id === 'healPill') return this.heal();
     if (id === 'peach') {
       const st = this.state;
+      if (this.realm.blood.hot) return bus.emit('toast', 'Nobody eats peaches in the middle of a fight', 'warn');
       if (!this.player.alive || !st.pay({ peach: 1 })) return;
       st.s.hp = st.maxHp;
       this.player.spirit = st.maxSpirit;
@@ -444,6 +457,8 @@ export class Game {
   private stuck() {
     if (this.tribulation.active) return 'Not during a tribulation';
     if (this.wonders.storm) return 'Not while the storm has you';
+    if (this.realm.blood.mine) return 'Heaven holds you here. You have to walk, or fly';
+    if (this.realm.blood.hot) return 'Not in the middle of a fight';
     if (this.enemies.threat(this.player.pos, 14)) return 'Enemies are too close';
     return null;
   }
@@ -476,11 +491,16 @@ export class Game {
   }
   /** Return to the heart crystal when the sect is threatened. */
   rushHome() {
-    if (this.tribulation.active || this.sect.inside(this.player.pos)) return;
+    // A war comes first: to the heart that is fought over, or to the camp before it.
+    const post = this.realm.wars.post();
+    if (this.tribulation.active || (!post && this.sect.inside(this.player.pos))) return;
     const why = this.stuck();
     if (why) return bus.emit('toast', why, 'warn');
     this.player.sit(false);
-    this.player.teleport(SECT.x + HEART[0] + 2, SECT.z + HEART[1] + 9);
+    if (post) {
+      this.player.teleport(post.x, post.z, post.y);
+      this.realm.wars.face();
+    } else this.player.teleport(HOME.x + HEART[0] + 2, HOME.z + HEART[1] + 9);
     this.audio.play('fly');
   }
 
@@ -492,9 +512,19 @@ export class Game {
     // A hand to somebody who has fallen comes before everything, even in the middle of a fight.
     const fallen = fellows.fallen(p);
     if (fallen) return { icon: 'hand', label: `Help ${fallen.name} up`, act: () => this.ui.society.lift(fallen) };
-    if (this.realm.duel || this.enemies.threat(p, 12)) return null;
-    const heart = Math.hypot(p.x - SECT.x - HEART[0], p.z - SECT.z - HEART[1]) < 9 && Math.abs(p.y - SECT.h) < 5;
-    if (heart && !s.sect.founded) return { icon: 'hall', label: this.realm.on ? 'Found or join a sect' : 'Found your sect', act: () => this.ui.panels.open('found') };
+    if (this.realm.duel || this.realm.blood.hot || this.enemies.threat(p, 12)) return null;
+    const heart = Math.hypot(p.x - HOME.x - HEART[0], p.z - HOME.z - HEART[1]) < 9 && Math.abs(p.y - HOME.h) < 5;
+    if (this.survey.on) {
+      const { site } = this.survey;
+      return site.why || !site.at ? null : { icon: 'hall', label: s.sect.founded ? 'Settle the sect here' : 'Found a sect here', act: () => this.ui.panels.open('found') };
+    }
+    if (this.realm.on && Math.hypot(p.x - SKYSEAT.x, p.y - SKYSEAT.h, p.z - SKYSEAT.z) < 9) {
+      const holder = this.realm.lands.find((q) => q.palace);
+      if (!holder && s.sect.founded) return { icon: 'hall', label: 'Claim the Sky Palace for your sect', act: () => this.realm.send({ t: 'siege', k: 'claim' }) };
+      if (holder?.id === this.realm.me.sect?.id) return { icon: 'hall', label: 'Tend the sect', act: () => this.ui.panels.open('sect') };
+    }
+    // The old foundations on Cloudrest Terrace, as long as nobody has built on them.
+    if (heart && !this.sect.at && !this.realm.lands.some((q) => q.at && isCloudrest(q.at))) return { icon: 'hall', label: s.sect.founded ? 'Settle the sect here' : this.realm.on ? 'Found or join a sect' : 'Found your sect', act: () => this.ui.panels.open('found') };
     const n = this.nodes.near(p);
     if (n) return { icon: n.kind === 'chest' ? 'bag' : 'hand', label: this.nodes.label(n), act: () => this.nodes.gather(n) };
     const q = this.partners.near(p);
@@ -504,8 +534,8 @@ export class Game {
     const pet = this.wildlife.near(p);
     if (pet) return { icon: 'leaf', label: this.wildlife.offer(pet), act: () => this.wildlife.feed(pet) };
     const other = fellows.near(p);
-    if (other) return { icon: 'people', label: `Speak with ${other.name}`, act: () => this.ui.society.meet(other) };
-    if (heart && this.invasion.state === 'calm') return { icon: 'hall', label: 'Tend the sect', act: () => this.ui.panels.open('sect') };
+    if (other && !this.realm.blood.hunts(other)) return { icon: 'people', label: `Speak with ${other.name}`, act: () => this.ui.society.meet(other) };
+    if (heart && this.sect.at && this.invasion.state === 'calm') return { icon: 'hall', label: 'Tend the sect', act: () => this.ui.panels.open('sect') };
     return this.wonders.use();
   }
 
@@ -528,7 +558,7 @@ export class Game {
   // Loop ---------------------------------------------------------------------------
   private frame(now: number) {
     requestAnimationFrame((t) => this.frame(t));
-    const ms = this.last ? now - this.last : 16;
+    const ms = this.last ? Math.max(0, now - this.last) : 16;
     this.last = now;
     // Changing the resolution wipes the screen, so it has to come before drawing or the frame would show blank.
     this.pace(ms, Math.min(0.1, ms / 1000));
@@ -541,6 +571,8 @@ export class Game {
     const picture = nextPicture();
     if (picture) this.renderer.initTexture(picture);
     this.shade.update(this.renderer, this.sky.light);
+    // Land that a sect has levelled, or left, since the last picture.
+    for (const p of this.world.fresh.splice(0)) patchWorld(this.renderer, p);
     this.lens.warps = this.vfx.warps;
     this.lens.draw(this.scene, this.cam.cam);
   }
@@ -561,7 +593,7 @@ export class Game {
     if (this.slow > 0) {
       this.slow -= raw;
       // Where others fight the same beasts, time can hardly stand still for one alone.
-      edt = dt * (this.realm.on && (this.realm.herd.shared || this.realm.duel) ? 0.6 : 0.22);
+      edt = dt * (this.realm.on && (this.realm.herd.shared || this.realm.duel || this.realm.blood.hot) ? 0.6 : 0.22);
       dt *= 0.8;
     }
     this.shake = Math.max(0, this.shake - raw * 1.9);
@@ -582,10 +614,12 @@ export class Game {
       this.player.update(dt);
       this.enemies.update(edt);
       this.arts.update(dt);
+      this.schools.update(dt);
       this.partners.update(dt);
       this.folk.update(dt, this.player.pos);
       this.wildlife.update(dt, this.player.pos);
       this.sect.update(dt);
+      this.survey.update(dt);
       this.nodes.update(dt);
       this.loot.update(dt);
       this.meditation.update(dt);
@@ -614,7 +648,7 @@ export class Game {
     this.world.update(raw, this.cam.cam, this.cam.yaw, p);
     this.vfx.resize(this.lens.main.height, this.cam.cam.fov);
     this.vfx.update(paused ? raw : edt);
-    this.audio.mood = this.invasion.state !== 'calm' ? 'doom' : this.tribulation.active || this.enemies.threat(p, 24) ? 'battle' : this.player.mode === 'sit' ? 'sit' : 'calm';
+    this.audio.mood = this.invasion.state !== 'calm' ? 'doom' : this.tribulation.active || this.realm.blood.hot || this.enemies.threat(p, 24) ? 'battle' : this.player.mode === 'sit' ? 'sit' : 'calm';
     this.audio.update(raw, this.player.speed, p.y, this.world.sunk);
     this.ui.update(raw);
     this.input.endFrame(dt);

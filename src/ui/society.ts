@@ -1,4 +1,7 @@
 import { bus } from '../core/state';
+import { GUILT } from '../data/blood';
+import type { Land } from '../data/sects';
+import { STAKE } from '../data/war';
 import type { Act } from '../core/keys';
 import { clamp, fmt } from '../core/math';
 import { ITEMS, PENDANT, REALMS, STAGES, WORTH } from '../data/content';
@@ -43,6 +46,8 @@ export class Society {
   private team = el('ul', 'mates off');
   private asks = el('div', 'offers');
   private signs = el('div', 'signs');
+  /** Over whoever Heaven hunts, wherever they are. */
+  private hunted: HTMLElement[] = [];
   private torn = el('div', 'torn off', 'The line to the realm is broken. It is being mended');
   private met: Fellow | null = null;
   private due = 0;
@@ -166,6 +171,10 @@ export class Society {
       this.open();
       return true;
     }
+    if (acts.includes('blood')) {
+      realm.blood.bare();
+      return true;
+    }
     const o = realm.offers[0];
     if (!o || !(acts.includes('yes') || acts.includes('no'))) return false;
     this.g.audio.play('ui');
@@ -223,12 +232,15 @@ export class Society {
     else if (theirs > mine && !me.master) list.push({ label: 'Ask them to be your master', act: () => this.ask('master', c.id) });
     list.push({ label: 'Give a gift', act: () => this.gifts(f) });
     list.push({ label: 'A word in private', act: () => this.done(() => this.open('to', { id: c.id, name: c.name })) });
+    const safe = realm.blood.bar(f);
+    list.push({ label: realm.blood.marks.has(c.id) ? 'Your end has come' : 'Draw your blade on them', tone: 'blood', hint: safe || (realm.blood.marks.has(c.id) ? 'Heaven wants them dead' : 'To the death. Heaven counts it'), off: !!safe, act: () => this.done(() => realm.blood.turnOn(f)) });
     list.push({ label: 'Bow to them', act: () => this.done(() => this.sign('bow')) });
     const deaf = realm.deaf.has(c.id);
     list.push({ label: deaf ? 'Listen to them again' : 'Hear nothing more from them', tone: 'dim', act: () => this.done(() => realm.send({ t: 'shut', id: c.id, on: !deaf })) });
     list.push({ label: 'Farewell', tone: 'dim', act: () => this.ui.closeTalk() });
     const ties = [
       me.dao?.id === c.id ? 'Your Dao partner' : '', me.master?.id === c.id ? 'Your master' : '', realm.pupils.includes(c.name) ? 'Your disciple' : '', c.wins ? `${c.wins} ${c.wins > 1 ? 'duels' : 'duel'} won` : '',
+      c.hunted ? 'Heaven hunts them' : c.sin ? `Blood guilt ${c.sin} of ${GUILT}` : c.kills ? `Has slain ${c.kills}` : '',
       c.dao && c.dao.id !== me.id ? `Dao partner of ${c.dao.name}` : '', c.master && c.master.id !== me.id ? `Disciple of ${c.master.name}` : '',
     ].filter(Boolean);
     this.met = f;
@@ -270,6 +282,7 @@ export class Society {
       this.met = null;
     }
     this.offers();
+    this.hunt();
     this.due -= dt;
     if (this.due > 0) return;
     this.due = 0.2;
@@ -285,6 +298,26 @@ export class Society {
     l.forEach((o, i) => {
       const bar = this.asks.children[i]?.querySelector<HTMLElement>('i');
       if (bar) css(bar, 'transform', `scaleX(${clamp((o.until - performance.now()) / 45_000).toFixed(3)})`);
+    });
+  }
+  /** A red sign over everybody whom Heaven hunts, with the way there and the time that is left. */
+  private hunt() {
+    const { g, ui } = this;
+    const { realm } = g;
+    const l = [...realm.blood.marks.values()].filter((q) => q.id !== realm.id).sort((a, b) => a.far - b.far).slice(0, 3);
+    while (this.hunted.length < l.length) {
+      const e = el('div', 'mark hunted', '<i></i><span></span>');
+      this.hunted.push(e);
+      ui.hud.append(e);
+    }
+    this.hunted.forEach((e, i) => {
+      const q = l[i];
+      show(e, !!q && !ui.talking);
+      if (!q) return;
+      // Face to face the name over the head is enough.
+      flag(e, 'near', q.far < 60);
+      ui.pin(e, q.pos.clone().setY(q.pos.y + 3.4));
+      text(e.lastElementChild as HTMLElement, `${realm.people.get(q.id)?.name ?? ''} ${fmt(Math.round(q.far))} m`);
     });
   }
   /** Those who travel along, and the Dao partner. */
@@ -316,6 +349,7 @@ export class Society {
     const { realm, player } = this.g;
     const { rift } = realm.herd;
     const l: [string, string][] = [];
+    for (const q of realm.blood.marks.values()) if (q.id !== realm.id) l.push(['doom', `Heaven hunts ${realm.people.get(q.id)?.name ?? 'somebody'}, ${fmt(Math.round(q.far))} m. ${clock(realm.blood.left(q))} left`]);
     if (rift.now) l.push(['rift', `Demon rift near ${rift.near}, ${fmt(Math.round(Math.hypot(rift.at.x - player.pos.x, rift.at.z - player.pos.z)))} m. Closes in ${clock(rift.left)}`]);
     if (realm.raining) l.push(['rain', 'Spirit rain. Sit down and draw it in']);
     const n = realm.people.size + 1;
@@ -354,7 +388,7 @@ export class Society {
     if (!l.length) return `<p class="empty">Nobody else is in the world just now.</p><p class="hint">${this.how()}</p>`;
     return `<div class="grid">${l.map((c) => {
       const far = this.far(c.id);
-      const say = [strength(c.level), c.away ? 'resting' : Number.isFinite(far) ? `${fmt(Math.round(far))} m away` : ''].filter(Boolean).join(', ');
+      const say = [strength(c.level), c.away ? 'resting' : Number.isFinite(far) ? `${fmt(Math.round(far))} m away` : '', c.hunted ? '<mark>hunted by Heaven</mark>' : c.sin ? `<mark>blood guilt ${c.sin} of ${GUILT}</mark>` : ''].filter(Boolean).join(', ');
       return this.row(c.name, c.level, say, [
         !realm.mate(c.id) ? button('Team up', 'ask', 'team', c.id) : far < 20 ? '' : button('Go to them', 'visit', '', c.id),
         !c.sect && realm.me.sect && sect.standing >= 2 ? button('Invite to sect', 'ask', 'sect', c.id) : '',
@@ -388,19 +422,48 @@ export class Society {
       const c = [...realm.people.values()].find((q) => q.name === n);
       return this.row(n, c?.level ?? 0, c ? `${strength(c.level)}, in the world` : 'Not here just now', this.sure(`pupil:${n}`, 'Send away'));
     }).join('') : '<p class="empty">When a disciple of yours reaches a new realm, you are rewarded for it.</p>';
+    const { blood } = realm;
+    h += `<h4>Blood<u>${me.hunted ? 'Heaven hunts you' : `guilt ${me.sin} of ${GUILT}`}</u></h4>
+      <p class="hint">${me.kills ? `You have slain ${me.kills} ${me.kills > 1 ? 'players' : 'player'}. ` : ''}Whoever you kill loses a tenth of what they carry to you. Every murder weighs on you, and twice if they stand a realm below. At ${GUILT} the Heavenly Dao shows everybody where you are for ten minutes, and whoever slays you takes all you carry, and your realm if it is higher than theirs. One murder is forgiven after twenty minutes in the world, or for closing a demon rift. To strike back is no murder.</p>
+      <div class="row">${button(blood.intent ? 'Sheathe your blade' : 'Bare your blade against players', 'bare')}</div>`;
     const deaf = [...realm.deaf].map((id) => of(id)).filter((c) => !!c);
     if (deaf.length) h += `<h4>Those you do not hear</h4>${deaf.map((c) => this.row(c.name, c.level, strength(c.level), button('Listen again', 'hear', '', c.id))).join('')}`;
     return `${h}</div></div>`;
   }
   /** All sects, with a letter to each for whoever has none. */
+  /** Who is how strong, who lives in the Sky Palace, and on whom one could make war. */
+  wars() {
+    const { realm, sect, world } = this.g;
+    const { wars } = realm;
+    const me = realm.sect;
+    if (!me) return '';
+    const elder = sect.standing >= 2;
+    const all = [...realm.lands].sort((a, b) => b.might - a.might);
+    const holder = all.find((q) => q.palace);
+    const w = wars.mine;
+    const first = all[0]?.id === me.id;
+    const palace = holder ? (holder.id === me.id ? 'Your sect lives in the Sky Palace. Whoever wants it has to win it from you in war. If nobody of yours enters the world for three days, it stands open again.' : `${esc(holder.name)} lives in the Sky Palace. Win a war for it and it is yours.`)
+      : first ? 'The Sky Palace stands empty, and yours is the strongest sect. Go up to the heart crystal before its great hall and claim it.' : `The Sky Palace stands empty. It opens to the strongest sect: ${esc(all[0]?.name ?? '')}.`;
+    const row = (q: Land, i: number) => {
+      const mine = q.id === me.id, busy = wars.of(q.id);
+      const place = q.palace ? 'Sky Palace' : q.at ? world.region(q.at.x, q.at.z) : 'no ground yet';
+      const say = `Might ${fmt(q.might)}. ${place}, ${q.n} ${q.n === 1 ? 'member' : 'members'}${q.glory ? `, ${q.glory} ${q.glory === 1 ? 'war' : 'wars'} won with glory` : ''}`;
+      const deal = mine || w || !elder ? '' : busy ? 'At war' : !q.up ? 'Nobody there' : [q.at ? this.sure(`war:${q.id}`, 'Declare war') : '', q.palace ? this.sure(`throne:${q.id}`, 'Fight for the palace') : ''].join('');
+      return `<div class="item ${mine ? 'mine' : ''}"><span class="pic">${icon(q.palace ? 'crown' : 'hall')}</span><div><b>${i + 1}. ${esc(q.name)}</b><p>${say}</p></div><span class="deal">${mine ? 'Yours' : deal}</span></div>`;
+    };
+    return `<h4>The Sky Palace<u>${holder ? esc(holder.name) : 'empty'}</u></h4><p>${palace}</p>
+      ${w ? `<h4>Your war<u>${w.s === 'muster' ? 'it begins soon' : 'they are fighting'}</u></h4><p>${esc(wars.name(w.a))} against ${esc(wars.name(w.b))}${w.palace ? ', for the Sky Palace' : ''}. Return to the game and press ${this.ui.say('{home}')} to go there.</p>` : ''}
+      <h4>All sects by might</h4><div class="grid">${all.map(row).join('')}</div>
+      <p class="hint">${elder ? '' : 'The Sect Master and the elders declare wars. '}A declaration takes ${STAKE} spirit stones, which go to the winner. After two minutes the attackers have ten to break the heart crystal, and everybody who falls moves its strength. A broken heart costs the losers a quarter of their chest and one hall. In a war nobody loses what they carry, and nobody becomes guilty.</p>`;
+  }
   sects() {
     const { realm } = this.g;
     this.want('sects');
     const l = realm.sects;
     if (!l) return '<p class="empty">Asking the realm…</p>';
-    if (!l.length) return '<p class="empty">There is no sect yet. Climb to Cloudrest Terrace, north-west of Jade Hollow, and found the first.</p>';
+    if (!l.length) return '<p class="empty">There is no sect yet. Yours could be the first.</p>';
     const deal = (id: number, asked: boolean) => (realm.me.sect ? (realm.me.sect.id === id ? 'Yours' : '') : asked ? button('Letter sent', 'join', '', id, 'off') : button('Ask to join', 'join', '', id, 'hot'));
-    return `<div class="grid">${l.map((q) => `<div class="item"><span class="pic">${icon('hall')}</span><div><b>${esc(q.name)}<u>${fmt(q.renown)} renown</u></b><p>${esc(q.notice) || 'No notice hangs at the gate.'}</p><small>Sect Master ${esc(q.master)}, ${q.n} ${q.n === 1 ? 'member' : 'members'}, ${q.halls} ${q.halls === 1 ? 'hall' : 'halls'}</small></div><span class="deal">${deal(q.id, q.asked)}</span></div>`).join('')}</div>`;
+    return `<div class="grid">${l.map((q) => `<div class="item"><span class="pic">${icon('hall')}</span><div><b>${esc(q.name)}<u>${q.palace ? 'Sky Palace, ' : ''}might ${fmt(q.might)}</u></b><p>${esc(q.notice) || 'No notice hangs at the gate.'}</p><small>Sect Master ${esc(q.master)}, ${q.n} ${q.n === 1 ? 'member' : 'members'}, ${q.halls} ${q.halls === 1 ? 'hall' : 'halls'}</small></div><span class="deal">${deal(q.id, q.asked)}</span></div>`).join('')}</div>`;
   }
   private top() {
     const { realm } = this.g;
@@ -409,7 +472,7 @@ export class Society {
     if (!t) return '<p class="empty">Asking the realm…</p>';
     const row = (name: string, say: string, n: number, me = false) => `<li class="${me ? 'me' : ''}"><i>${n + 1}</i><b>${esc(name)}</b><span>${esc(say)}</span></li>`;
     const list = (h: string, l: string) => `<div><h4>${h}</h4>${l ? `<ol class="ladder">${l}</ol>` : '<p class="empty">Nobody yet</p>'}</div>`;
-    return `<div class="three">${list('The long path', t.path.map((q, i) => row(q.name, strength(q.level), i, q.id === realm.id)).join(''))}${list('Duels', t.duel.map((q, i) => row(q.name, `${q.wins} won`, i, q.id === realm.id)).join(''))}${list('Sects', t.sects.map((q, i) => row(q.name, `${fmt(q.renown)} renown`, i, q.name === realm.me.sect?.name)).join(''))}</div>`;
+    return `<div class="three">${list('The long path', t.path.map((q, i) => row(q.name, strength(q.level), i, q.id === realm.id)).join(''))}${list('Duels', t.duel.map((q, i) => row(q.name, `${q.wins} won`, i, q.id === realm.id)).join(''))}${list('Sects', t.sects.map((q, i) => row(q.name, `${q.palace ? 'Sky Palace, ' : ''}might ${fmt(q.might)}`, i, q.name === realm.me.sect?.name)).join(''))}</div>`;
   }
 
   // The sect, as those who belong to it see it --------------------------------------------------
@@ -494,6 +557,9 @@ export class Society {
       case 'hear':
         realm.send({ t: 'shut', id: n, on: a === 'mute' });
         return true;
+      case 'bare':
+        realm.blood.bare();
+        return true;
       case 'visit':
         if (this.visit(n)) ui.panels.close();
         return true;
@@ -513,6 +579,7 @@ export class Society {
         if (what === 'pupil') realm.send({ t: 'part', k: 'pupil', name: id });
         else if (what === 'heir') realm.send({ t: 'sect', k: 'rank', id: Number(id), rank: 'master' });
         else if (what === 'out') realm.send({ t: 'sect', k: 'out', id: Number(id) });
+        else if (what === 'war' || what === 'throne') realm.wars.declare(Number(id), what === 'throne');
         else if (what === 'sect') realm.send({ t: 'sect', k: 'leave' });
         else if (what === 'life') realm.send({ t: 'gone', sure: realm.me.name });
         else realm.send({ t: 'part', k: what });
@@ -533,7 +600,7 @@ export class Society {
         bus.emit('toast', 'The notice hangs at the gate', 'good');
         return true;
       case 'donate':
-        if (state.pay({ [v]: n })) {
+        if (!realm.held() && state.pay({ [v]: n })) {
           realm.send({ t: 'sect', k: 'give', item: v, n });
           g.audio.play('pickup');
         }
@@ -542,6 +609,7 @@ export class Society {
         this.wares = v === this.wares ? '' : v;
         return true;
       case 'setout': {
+        if (realm.held()) return true;
         const [k, price] = [Math.floor(Number(field('n'))), Math.floor(Number(field('price')))];
         if (!(k > 0) || !(price > 0)) bus.emit('toast', 'Say how many, and for how many spirit stones', 'warn');
         else if (!state.pay({ [this.wares]: k })) bus.emit('toast', `You have only ${Math.floor(state.count(this.wares))}`, 'warn');

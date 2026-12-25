@@ -6,7 +6,9 @@ import '@fontsource/alegreya-sans/latin-500.css';
 import '@fontsource/alegreya-sans/latin-700.css';
 import '../ui/base.css';
 import './pad.css';
-import { SKILLS } from '../data/content';
+import { artsOf } from '../data/arts';
+import { SCHOOLS } from '../data/weapons';
+import type { Arm } from '../entities/parts';
 import { icon } from '../ui/icons';
 import { bagua, brush } from '../ui/ink';
 import type { PadMsg, PadState } from './host';
@@ -207,7 +209,12 @@ const PADS: [Pad, string, string, number, number, number][] = [
 ];
 /** Ten arts do not fit under one thumb: four buttons show them page by page. */
 const SLOTS = ['s0', 's1', 's2', 's3'];
-const SHORT: Record<string, string> = { crescent: 'Crescent', rain: 'Rain', lotus: 'Lotus', array: 'Array', palm: 'Palm', thunder: 'Thunder', sever: 'Sever', dharma: 'Dharma', domain: 'Domain', heaven: 'Heaven' };
+const SHORT: Record<string, string> = { crescent: 'Crescent', rain: 'Rain', lotus: 'Lotus', array: 'Array', palm: 'Palm', thunder: 'Thunder', sever: 'Sever', dharma: 'Dharma', domain: 'Domain', heaven: 'Heaven',
+  moonsplit: 'Cleaver', whirl: 'Whirl', shroud: 'Shroud', nightfall: 'Leap', ghosts: 'Ghosts', eclipse: 'Eclipse', fang: 'Fang', rising: 'Rising', hundred: 'Hundred', banner: 'Banner', charge: 'Charge', azure: 'Dragon',
+  clap: 'Clap', steps: 'Steps', bell: 'Bell', stomp: 'Stomp', fists: 'Fists', descent: 'Tiger', swallows: 'Swallows', plumstep: 'Plum Step', petals: 'Petals', cuts: 'Cuts', cross: 'Cross', shadows: 'Shadows',
+  feathers: 'Feathers', ring: 'Embers', tornado: 'Tornado', skyfire: 'Sky fire', nirvana: 'Nirvana', phoenix: 'Phoenix', moonrings: 'Moon', chains: 'Chains', melody: 'Melody', echo: 'Echo', moonfall: 'Moonfall', river: 'River',
+  pierce: 'Star', retreat: 'Retreat', snare: 'Snare', starrain: 'Star rain', hunter: 'Falcon', suns: 'Suns' };
+let arm: Arm = 'sword';
 let page = 0;
 const artOf = (b: string) => (SLOTS.includes(b) ? page * 4 + SLOTS.indexOf(b) : -1);
 const pads = new Map<string, HTMLElement>();
@@ -282,7 +289,7 @@ function leaf() {
   });
   for (const b of SLOTS) {
     const e = pads.get(b)!;
-    const k = SKILLS[artOf(b)];
+    const k = artsOf(arm)[artOf(b)];
     e.classList.toggle('off', !k);
     if (!k || e.dataset.art === k.id) continue;
     e.dataset.art = k.id;
@@ -297,7 +304,7 @@ function dress() {
   for (const [b, e] of pads) {
     const art = artOf(b);
     const s = state[art < 0 ? b : `s${art}`];
-    if (!s || (art >= 0 && !SKILLS[art])) continue;
+    if (!s || (art >= 0 && !artsOf(arm)[art])) continue;
     const [cls, cd, n, word] = s;
     for (const c of ['off', 'dry', 'lit', 'climb', 'shut']) e.classList.toggle(c, cls.split(' ').includes(c));
     e.style.setProperty('--k', String(cd));
@@ -421,7 +428,11 @@ function show(s: PadState) {
   set(s.m);
   state = s.b;
   // As many pages as there are arts open, and the one to come.
-  const open = SKILLS.filter((_, i) => s.b[`s${i}`] && !s.b[`s${i}`][0].includes('shut')).length;
+  if (s.arm && s.arm !== arm) {
+    arm = s.arm;
+    pads.get('attack')!.querySelector('.disc')!.innerHTML = icon(SCHOOLS[arm].icon);
+  }
+  const open = artsOf(arm).filter((_, i) => s.b[`s${i}`] && !s.b[`s${i}`][0].includes('shut')).length;
   const want = Math.max(1, Math.ceil(open / 4));
   if (want !== pages) pages = want;
   leaf();

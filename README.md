@@ -1,6 +1,6 @@
 # Ninefold Sky
 
-A 3D open-world cultivation game for the computer, built with three.js and TypeScript. All players share one world: hunt spirit beasts together, raise a sect, find a master or a Dao partner, ride your sword over a painted mountain land six kilometres across, and use your phone as the gamepad if you like.
+A 3D open-world cultivation game for the computer, built with three.js and TypeScript. All players share one world: choose one of eight characters and any of eight kinds of weapon, hunt spirit beasts together, build a sect wherever you like and go to war with it, find a master or a Dao partner, fly over a painted mountain land six kilometres across, and use your phone as the gamepad if you like.
 
 ## Play
 
@@ -9,7 +9,7 @@ A 3D open-world cultivation game for the computer, built with three.js and TypeS
 
 Open the "Local" address it prints in Chrome or Edge. The game is made for a computer with a graphics card; Settings has four levels of detail, and "Auto" looks for the one your machine can hold.
 
-At the gate, choose "Begin the path", a name and a password, and whether you walk as a brother or a sister. The name is yours alone. With the password you can come back from any computer. If this browser holds a journey from before the shared world, you can bring it along.
+At the gate, choose "Begin the path", a name and a password, whether you walk as a brother or a sister, and one of four characters for each. The name is yours alone. With the password you can come back from any computer. If this browser holds a journey from before the shared world, you can bring it along.
 
 ## One world for everybody
 
@@ -45,7 +45,9 @@ What each player's computer reports about strength and damage is only checked ro
 | Team | Up to five. You see each other on the map, share the spoils and draw in more qi when you sit together. |
 | Dao partners | One man and one woman. It takes two Mirror Lotus and 30 spirit stones. Side by side they draw in twice the qi. |
 | Master and disciple | Somebody at least a realm above can teach up to three. When a disciple catches up, both are rewarded. |
-| Sects | Found one on Cloudrest Terrace, or ask to join. Up to 40 members in four ranks, a shared chest and shared halls. Demons attack every quarter of an hour while somebody is at home. |
+| Sects | Found one, or ask to join. Up to 40 members in four ranks, a shared chest and shared halls, on ground that you choose yourselves. Demons attack every quarter of an hour while somebody is at home. |
+| Sect wars | One sect challenges another. Whoever breaks the other's heart stone wins. The strongest sect can take the Sky Palace. |
+| Killing | Bare your blade with Z and you can strike other players. Heaven keeps count. |
 | Duels | Friendly, in a ring of light. Wins count on the Renown page. |
 | Stalls | Sell to each other at the Cloudharbour market, even while you are away. |
 | Demon rifts | About every 18 minutes one opens somewhere for everybody. Three waves, then its master. Whoever helps to close it is thanked by the realm. |
@@ -53,6 +55,30 @@ What each player's computer reports about strength and damage is only checked ro
 | Falling | Somebody near can help you up with E. |
 
 Beasts, masters of camps, rifts and sect wars are the same for all. Quests, herbs, chests, companions and wild herds are each player's own.
+
+### Where a sect stands
+
+Open the Sect page and choose "Look for a place". You then walk or fly with the outline of the grounds before you: green where they fit, red where the land is too steep, too wet, too near a town or too near another sect (260 metres).
+
+- The first place of a sect is free. A new sect in the wild pays 120 spirit stones, 16 bamboo and 6 ore, on Cloudrest Terrace 60 stones, and more where the ground has to be levelled.
+- Moving costs the same, and a quarter more for every level of the Sect Hall. Halls, chest and members come along.
+
+### Sect wars and the Sky Palace
+
+- **Declaring:** an elder or the master challenges another sect on the People page. It costs 100 stones from the sect's chest. Somebody of the other sect has to be in the world.
+- **Fighting:** both sides get two minutes to gather, then fight for ten. G takes you there. Break the heart stone in the middle of the enemy's grounds to win; every fallen defender weakens it as well. If it still stands at the end, the defenders win.
+- **Winning:** the winner takes a quarter of the loser's chest, and renown. After that the loser is left in peace for half an hour. Nobody loses goods or gains guilt for a death in a war.
+- **The Sky Palace** floats above the middle of the world. While it is empty, only the strongest sect may claim it, at the heart stone in its court. After that it changes hands only by war. Whoever holds it draws in much more qi there and keeps its own grounds below. If nobody of the sect comes for three days, it is empty again.
+
+### Killing, and the hunt of Heaven
+
+- **Z** bares your blade against other players, and Z again sheathes it. Your team, your sect, your Dao partner, your master and your disciples are never hit. Nobody can be attacked in the two towns, or for three minutes after being killed.
+- **The slain** lose a tenth of the goods they carry to the killer, and they may take revenge without guilt.
+- **Guilt:** every murder counts one, and two if the victim was at least four levels weaker. One is forgiven for every 20 minutes of play, and one for helping to close a demon rift.
+- **At three** Heaven begins a hunt of ten minutes. Everybody in the world sees where you are, all the time, and no town protects you. Another murder adds two minutes, up to fifteen.
+- **If the hunters kill you in time,** they share everything you carry by the damage each did. The one who did the most among those of a lower realm than yours takes your realm, and you are left with theirs.
+- **If you live through it,** your guilt is gone.
+- Leaving in the middle of a fight does not help: whoever is not back within 40 seconds counts as slain.
 
 After a long journey through the whole world the game takes about 1.7 GB of graphics memory (High detail, 1080p).
 
@@ -75,12 +101,14 @@ Every key can be changed in Settings.
 | | Keys |
 |---|---|
 | Move, look | W A S D, mouse or arrows |
-| Strike (hold for a chain of five different cuts), dodge | left and right mouse button (or J, Shift) |
+| Strike (hold for a chain of blows; every weapon has its own), dodge | left and right mouse button (or J, Shift) |
 | Guard; raised just before a blow lands, it turns the blow | V, or the front side button of the mouse |
 | Watch one enemy; flick the mouse sideways for the next | middle mouse button, or X |
 | Jump, again in the air, then hold to glide | Space |
-| Sword arts | 1 to 9, and 0 |
-| Ride your sword, once you have learnt to; from the sixth realm on, Void Step | F |
+| Arts: six of your weapon, four that all share | 1 to 9, and 0 |
+| Fly, once you have learnt to; from the sixth realm on, Void Step | F |
+| Bare or sheathe your blade against other players | Z |
+| Go to your sect when it is attacked, or to a war | G |
 | Talk, gather, open, breathe in time | E |
 | Meditate; in water, dive | C |
 | In water: rise, leap out | Space |
@@ -89,6 +117,38 @@ Every key can be changed in Settings.
 | The scroll: path, bag, sect, bonds, people, map | Tab, or K, B, T, O, P, M |
 | Talk to the others | Enter |
 | Accept or decline what somebody asks | Y, N |
+
+## Characters
+
+Each has a gift that nobody else has, and hits 12% harder with the weapon they grew up with. Settings changes the character at any time outside a fight, among those of the same gender.
+
+| | Weapon | Gift |
+|---|---|---|
+| Cloud, the Wandering Sword | Sword | The first blow after a dodge is always critical |
+| Night, the Wild Sabre | Sabre | Below 40% health, attack is 30% higher |
+| Storm, the Dragon Spear | Spear | Runs 12% faster and dodges again 30% sooner |
+| Tiger, the Iron Fist | Gauntlets | Health 12% higher, and every blow hurts 10% less |
+| Plum, the Twin Swallows | Twin swords | Critical strikes come 10% more often |
+| Ember, the Phoenix Dancer | War fans | Every enemy that falls gives back 5% of her health |
+| Moon, the Frost Flute | Flute | Spirit returns 35% faster |
+| Falcon, the Star Archer | Bow | Attack 18% higher against anybody more than 9 metres away |
+
+## Weapons
+
+Anybody can carry any weapon. Each kind has its own blows, its own six arts and its own way to fly.
+
+| | How it fights | How it flies |
+|---|---|---|
+| Sword | Quick cuts and a long lunge | Standing on the blade |
+| Sabre | Few blows, wide and heavy | Surfing low and wide on the broad of it |
+| Spear | Thrusts from far off | Balancing on the shaft on one foot |
+| Gauntlets | The fastest, at arm's length | With folded arms on a thundercloud |
+| Twin swords | Two cuts to every blow | Skating, one blade under each foot |
+| War fans | Sweeps of fire at everybody in front | On two wings of fire |
+| Flute | Waves of sound that slow whoever hears them | Sitting in a crescent moon, playing |
+| Bow | Arrows of starlight | Kneeling on an arrow as long as a boat |
+
+There are three designs of every kind, 24 weapons in all. Bag (B) → Weapons shows them, what each costs to forge, and lets you change what you carry. The second design needs level 8 and a Sword Forge in your sect, the third level 20 and the forge at its third level. Tempering in the forge counts for all of them.
 
 ## Fighting
 
@@ -112,12 +172,12 @@ Twenty-two kinds of land lie between Jade Hollow, where a life begins, and the w
 
 ## Realms
 
-Ten realms of four stages each. Every few stages bring another sword art, ten in all, and each new realm changes what the body can do.
+Ten realms of four stages each. Every few stages bring another art, ten in all, and each new realm changes what the body can do. The first six arts belong to the weapon in your hand; the table names those of the sword.
 
 | Realm | What it brings |
 |---|---|
 | 1. Qi Condensation | A second jump, and gliding |
-| 2. Foundation Establishment | Riding your sword |
+| 2. Foundation Establishment | Flying on your weapon |
 | 3. Golden Core | Guardian Sword Array; flight costs nothing |
 | 4. Nascent Soul | Heaven-Toppling Palm |
 | 5. Soul Formation | Nine Heavens Thunder; twice the speed in flight |
@@ -174,6 +234,8 @@ War bands roam the outermost plains and suit the later realms. Attacks on your s
 | | |
 |---|---|
 | `src/data/content.ts` | Realms, beasts, bosses, buildings, pills, partners, the wonders and their lore. Start here to tune the game. |
+| `src/data/heroes.ts`, `weapons.ts`, `arts.ts` | The eight characters, the 24 weapons, and the blows and arts of each kind. |
+| `src/data/blood.ts`, `sects.ts`, `war.ts` | The rules of killing, of where a sect may stand, and of war. The server reads the same files. |
 | `src/data/folk.ts` | The people of the towns: what they do, sell and say. |
 | `src/world/layout.ts` | Where everything stands: lands, waters, isles, roads, winds. |
 | `src/world/heightfield.ts` | Raises the land from that plan, in worker threads. |
@@ -181,10 +243,10 @@ War bands roam the outermost plains and suit the later realms. Attacks on your s
 | `src/world/models.ts` | Loads sculpted models and says how each material takes the light. |
 | `src/world/press.ts`, `blocks.ts` | Compress every picture while it loads, on the graphics card itself, to a quarter of the memory (BC7 for colour, BC5 for normals). The files stay small WebP pictures, so no extra build step is needed. Far places stand first and get their pictures a moment later. A card that cannot read such pictures gets the plain ones. |
 | `src/world/life.ts` | Boats, birds, banners and mills, moved by three.js animation clips. |
-| `src/entities` | People and beasts: skeletons, how they move (`stride.ts` for people, `prowl.ts` for four legs, `fiend.ts` for two, `critters.ts` for wings, coils and eight legs), what makes one movement flow into the next (`flow.ts`), the strokes of the sword (`blows.ts`), cloth and hair (`drape.ts`), how they flinch when struck (`jolt.ts`), faces (`figure.ts`). |
-| `src/systems` | Player, enemies, wild animals, townspeople, sect, partners, wonders, tribulation, quests, effects (`vfx.ts`; `strokefx.ts` and `trail.ts` for the sword, `sparks.ts` for struck steel). |
-| `server/realm.mjs` | The rules of the shared world: who is there, talk, teams, sects, bonds, trade, rifts, and whose computer moves which beasts. `realm-link.mjs` carries it over the network, `host.mjs` serves the finished game with it. |
-| `src/net` | The player's side of it: `realm.ts` (the line), `fellow.ts` (the others as you see them), `herd.ts` (shared beasts and rifts), `duel.ts`, `pose.ts`. |
+| `src/entities` | People and beasts: skeletons, how they move (`stride.ts` for people, `prowl.ts` for four legs, `fiend.ts` for two, `critters.ts` for wings, coils and eight legs), what makes one movement flow into the next (`flow.ts`), the strokes of the sword (`blows.ts`) and of the other weapons (`heavy.ts`, `light.ts`), how each kind is held (`styles.ts`) and flown (`mounts.ts`), cloth and hair (`drape.ts`), how they flinch when struck (`jolt.ts`), faces (`figure.ts`). |
+| `src/systems` | Player, enemies, wild animals, townspeople, sect, partners, wonders, tribulation, quests, effects (`vfx.ts`; `strokefx.ts` and `trail.ts` for the sword, `sparks.ts` for struck steel), the arts of the other weapons (`schools.ts`, with `shapes.ts`, `flakes.ts` and `spirits.ts`), and choosing ground for a sect (`survey.ts`). |
+| `server/realm.mjs` | The rules of the shared world: who is there, talk, teams, sects, bonds, trade, rifts, and whose computer moves which beasts. `blood.mjs` keeps the rules of killing and `war.mjs` those of sect wars. `realm-link.mjs` carries it over the network, `host.mjs` serves the finished game with it. |
+| `src/net` | The player's side of it: `realm.ts` (the line), `fellow.ts` (the others as you see them), `herd.ts` (shared beasts and rifts), `duel.ts`, `blood.ts` and `foe.ts` (killing and the hunt), `war.ts`, `pose.ts`. |
 | `src/ui` | The display, the scroll and the map; `society.ts` for everything about other players. |
 | `src/core/keys.ts` | Everything the player can do, and its key. |
 | `src/pad`, `pad.html`, `server/phone-link.mjs` | The phone controller and its link to the game. |
@@ -201,7 +263,7 @@ Set `DRAFT=1` for a quick look. A model that is missing or damaged is left out o
 
 | | |
 |---|---|
-| People | `hero.py`, `folk.py`, `townsfolk.py`; what they carry: `sword.py`, `arms.py`; the hand of the Heaven-Toppling Palm: `hand.py`; their tailor's kit: `robe.py` |
+| People | `hero.py`, `heroes.py`, `folk.py`, `townsfolk.py`; what they carry: `sword.py`, `armory.py` (the weapons of the players, and what they fly on), `arms.py` (those of the companions), with the tools in `forge.py`; the hand of the Heaven-Toppling Palm: `hand.py`; their tailor's kit: `robe.py` |
 | Demons | `demons.py` (beasts, generals, gaolers, the king), `ghosts.py` (corpse and bride); their tools: `flesh.py`, `anatomy.py` |
 | Animals | `beasts.py` (boar, fox, crane, ape, tortoise), `monsters.py` (tigers, serpent, spider, scorpion, warden), `wildlife.py` (deer, hare, panda, buffalo), `myths.py` (dragon, phoenix, qilin, black tortoise), `wolf.py`. The white tiger is in `monsters.py` |
 | Towns and sect | `street.py`, `canal.py`, `harbour.py`, `house.py`, `sect.py`, `sectgate.py`, `wayside.py`, `waystone.py`, `teaset.py` |
@@ -213,7 +275,7 @@ Set `DRAFT=1` for a quick look. A model that is missing or damaged is left out o
 
 The skeleton of the people is set out twice, in `art/robe.py` and `src/entities/skeleton.ts`, and the two must stay in step.
 
-Five scripts run with Node instead: `roads.mjs`, `ranges.mjs` (the mountains), `chart.mjs` (the map), `faces.mjs` (portraits) and `ink.mjs` (paper, silk and brush marks of the menus). After moving a place in `layout.ts`, run them in this order:
+Five scripts run with Node instead: `roads.mjs`, `ranges.mjs` (the mountains), `chart.mjs` (the map), `faces.mjs` (portraits, and the pictures of the weapons) and `ink.mjs` (paper, silk and brush marks of the menus). After moving a place in `layout.ts`, run them in this order:
 
     node art/roads.mjs
     node art/ranges.mjs
@@ -225,7 +287,7 @@ Five scripts run with Node instead: `roads.mjs`, `ranges.mjs` (the mountains), `
     npm run build
     npm run playtest
 
-`tests/play.mjs` plays the built game in the installed Chrome: a new life, both towns, the sect, a duel with every kind of guard, the demons, the animals, the four guardians, the far places, every road on foot. The whole run takes about ten minutes. Add names to run only some, for example `node tests/play.mjs wilds roads`. Two journeys run side by side; set `SIDE=1` on a machine with less than 16 GB of memory. Screenshots go to `artifacts`.
+`tests/play.mjs` plays the built game in the installed Chrome: a new life, all eight characters, every blow and art of every weapon, both towns, the sect and choosing its ground, a duel with every kind of guard, the demons, the animals, the four guardians, the far places, every road on foot. The whole run takes about a quarter of an hour. Add names to run only some, for example `node tests/play.mjs wilds roads`. Two journeys run side by side; set `SIDE=1` on a machine with less than 16 GB of memory. Screenshots go to `artifacts`.
 
 `tests/controls.mjs` checks keyboard, mouse and settings. `tests/phone.mjs` plays with a real local server and an emulated phone as the controller. `tests/realm-server.mjs` checks the rules of the shared world without a browser, and `tests/realm.mjs` sends two players into it, each in a browser of their own. The tests open the game with `?debug&solo`, which leaves the shared world out.
 

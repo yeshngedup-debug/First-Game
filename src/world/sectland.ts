@@ -1,15 +1,15 @@
 import * as THREE from 'three';
 import { hash2, TAU } from '../core/math';
 import { SWORDS } from '../entities/humanoid';
-import { Site, type Lamp, type Platform, type Solid } from './architecture';
-import { GATE, HEART, PLOTS, SECT, WALKS } from './layout';
+import { gate, SECT_PAL, Site, TEAL, type Lamp, type Platform, type Solid } from './architecture';
+import { GATE, HEART, HOME, PLOTS, WALKS, type Ground } from './layout';
 import { clothMat, drape } from './cloth';
-import { Builder, crystal, propMat } from './materials';
-import type { Kit } from './models';
+import { Builder, crystal, propMat, qiMat } from './materials';
+import type { Kit, Model } from './models';
 import { Cells, seat } from './places';
-import { basket, crate, crystals, dummy, handcart, jar, weaponRack } from './props';
+import { basket, crate, crystals, dummy, handcart, jar, lion, weaponRack } from './props';
 import type { Vent } from './puffs';
-import type { TreeKind } from './flora';
+import type { Own, TreeKind } from './flora';
 import type { Scrub } from './thicket';
 import type { Landmark, World } from './world';
 
@@ -41,8 +41,12 @@ const COURT: ['sect' | 'court', string, number, number, number, number, number?]
 ];
 /** The banners, in pairs with their arms turned outwards: x, z, turn, and the hall's level they come with. */
 const FLAGS: [number, number, number, number][] = [[7.4, -18.6, 0, 1], [-7.4, -18.6, Math.PI, 1], [19.6, 14.2, 0.88, 2], [13.6, 21.2, 4.02, 2], [36.5, 28.3, 0.88, 3], [30.9, 35.2, 4.02, 3]];
+/** Everything a ground can carry, the middle first. */
+const PIECES = ['court', 'gate', ...Object.keys(PLOTS)];
+/** How far a piece is raised in a sect that stands like this. The gate stands even over ruins. */
+const level = (id: string, founded: boolean, levels: Record<string, number>) => (id === 'gate' ? 1 : !founded ? 0 : id === 'court' ? Math.max(1, levels.hall ?? 1) : (levels[id] ?? 0));
 /** The cloth: how far from the pole it begins, its width and drop, and the height of the arm. */
-const CLOTH = { in: 0.24, w: 1.34, h: 5.2, y: 7.98 };
+export const CLOTH = { in: 0.24, w: 1.34, h: 5.2, y: 7.98 };
 
 /** What grows in each bed of the spirit garden, inner row and outer: kind, which of its shapes, size, metres from one to the next. */
 const BEDS: [r0: number, h: number, rows: [Scrub, number, number, number][]][] = [
@@ -61,8 +65,51 @@ const TREES: [TreeKind | 'rock', number, number, number][] = [
   ['blossom', -5.4, 52.4, 0.95], ['blossom', -37.8, 39.4, 1], ['pine', -33.6, 53.6, 1], ['pine', 25.6, 55, 1], ['rock', -8.4, 50, 0.45], ['rock', -35.2, 42, 0.5],
 ];
 /** Ground outside the gate that the wild wood must leave open: x, z, reach. */
-export const sectView: [number, number, number][] = [10, 22, 34].map((d) => [SECT.x + GATE[0] + Math.sin(GATE[2]) * d, SECT.z + GATE[1] + Math.cos(GATE[2]) * d, 12]);
-export const sectTrees = (at: (x: number, z: number) => number) => TREES.map(([kind, x, z, s]) => ({ kind, x: SECT.x + x, z: SECT.z + z, y: at(SECT.x + x, SECT.z + z) - 0.12, s }));
+export const sectView = (g: Ground): [number, number, number][] => [10, 22, 34].map((d) => [g.x + GATE[0] + Math.sin(GATE[2]) * d, g.z + GATE[1] + Math.cos(GATE[2]) * d, 12]);
+export const sectTrees = (g: Ground, at: (x: number, z: number) => number) => TREES.map(([kind, x, z, s]): Own => ({ kind, x: g.x + x, z: g.z + z, y: at(g.x + x, g.z + z) - 0.12, s }));
+
+/** The crystal every sect gathers round. */
+export function heartGeo() {
+  const hb = new Builder();
+  const jade = { c: '#0c8f88', c2: '#7dffe4', kind: 7 };
+  hb.add(crystal(1), { ...jade, s: [0.62, 1.75, 0.62] });
+  // Lesser points lean out from the root of the great one.
+  for (let i = 0; i < 5; i++) {
+    const a = i * 1.257 + 0.3;
+    const k = 0.55 + (i % 3) * 0.14;
+    hb.add(crystal(i + 2), { ...jade, s: [0.27, k, 0.27], p: [Math.cos(a) * 0.5, -0.72 + k * 0.3, Math.sin(a) * 0.5], r: [Math.sin(a) * 0.5, i, -Math.cos(a) * 0.5] });
+  }
+  for (let i = 0; i < 6; i++) hb.add(crystal(i + 9), { ...jade, s: [0.09, 0.24, 0.09], p: [Math.cos((i * TAU) / 6) * 1.5, -0.3 + (i % 2) * 0.7, Math.sin((i * TAU) / 6) * 1.5], r: [0.2, i, 0.15] });
+  return hb.build();
+}
+/** One shape and one shell serve every sect. */
+let gem: THREE.BufferGeometry | undefined;
+const dome = new THREE.SphereGeometry(9, 28, 14, 0, TAU, 0, Math.PI / 2);
+/** A heart crystal that hangs in the air and turns, with the shell of light that shows how much it can still bear. */
+export class HeartStone {
+  group = new THREE.Group();
+  lamp: Lamp;
+  private stone: THREE.Mesh;
+  private shell: THREE.Mesh;
+  constructor(x: number, y: number, z: number) {
+    this.stone = new THREE.Mesh((gem ??= heartGeo()), propMat);
+    this.shell = new THREE.Mesh(dome, qiMat('#7ff0d8', { opacity: 0, edge: 3 }));
+    this.shell.visible = false;
+    this.shell.position.y = -3;
+    this.group.add(this.stone, this.shell);
+    this.group.position.set(x, y + 3.5, z);
+    this.lamp = { x, y: y + 4.2, z, r: 19, c: TEAL };
+  }
+  /** Shows the shell with this much of its strength left, or puts it away. */
+  guard(share: number | null) {
+    this.shell.visible = share !== null;
+    if (share !== null) (this.shell.material as THREE.ShaderMaterial).uniforms.uO.value = 0.25 + 0.75 * share;
+  }
+  turn(t: number) {
+    this.stone.rotation.y = t * 0.5;
+    this.stone.position.y = Math.sin(t * 1.3) * 0.18;
+  }
+}
 
 const Q = new THREE.Quaternion();
 const E = new THREE.Euler();
@@ -175,29 +222,21 @@ function paintFlag(c: HTMLCanvasElement, name: string) {
   });
 }
 
-/** Everything that stands on the player's own terrace. What is there follows the state of the sect. */
-export class Sectland {
-  readonly built = new Map<string, Built>();
-  walls = new Cells<Solid>(3);
-  floors = new Cells<Platform>(0.5);
-  private court: Kit | null = null;
-  private now: { founded: boolean; levels: Record<string, number>; broken: string } | null = null;
+/** The colours of a sect: silk with its crest and its name. */
+export class Colours {
   private flag = document.createElement('canvas');
   private silk = new THREE.CanvasTexture(this.flag);
-  private cloth: THREE.Material;
-  private drape: THREE.BufferGeometry;
-  private name = '';
-
-  constructor(private w: World, private kit: Kit | null) {
+  readonly cloth: THREE.Material;
+  readonly drape: THREE.BufferGeometry;
+  name = '';
+  constructor(name: string) {
     [this.flag.width, this.flag.height] = [288, 1118];
     this.silk.colorSpace = THREE.SRGBColorSpace;
     this.silk.anisotropy = 8;
     this.cloth = clothMat(this.silk, CLOTH);
     this.drape = drape(CLOTH, 0.75);
-    this.style('Cloudrest Sect');
+    this.style(name);
   }
-
-  /** The name the banners carry. */
   style(name: string) {
     if (name === this.name) return;
     this.name = name;
@@ -207,6 +246,85 @@ export class Sectland {
     };
     draw();
     void document.fonts.load('64px Marcellus').then(draw, () => {});
+  }
+  dispose() {
+    this.silk.dispose();
+    this.cloth.dispose();
+    this.drape.dispose();
+  }
+}
+
+const SINK = -0.365;
+/** How near its ground somebody has to be for the halls of a sect to stand, and how far off they are taken down again. */
+const [RAISE, RAZE] = [1500, 1900];
+/** Everything that stands on the ground of one sect. What is there follows the state of the sect. */
+export class Sectland {
+  readonly built = new Map<string, Built>();
+  walls = new Cells<Solid>(3);
+  floors = new Cells<Platform>(0.5);
+  private now: { founded: boolean; levels: Record<string, number>; broken: string } | null = null;
+  private colours = new Colours('Cloudrest Sect');
+  /** What this sect should have standing, whether or not anybody is near enough to see it. */
+  private want: { founded: boolean; levels: Record<string, number>; broken: Record<string, unknown> } | null = null;
+  heart: HeartStone;
+
+  constructor(private w: World, readonly at: Ground, private kit: Kit | null, private portal: Model | null, private court: Kit | null = null) {
+    this.heart = new HeartStone(at.x + HEART[0], at.h, at.z + HEART[1]);
+    this.heart.group.visible = false;
+    w.group.add(this.heart.group);
+  }
+
+  /** What the sect calls itself. */
+  get title() {
+    return this.colours.name;
+  }
+  /** Whether anything stands here at all. */
+  get up() {
+    return this.built.size > 0;
+  }
+  /** What the sect has raised. It is put up in one go if somebody is near, otherwise hall by hall once somebody comes. */
+  show(founded: boolean, levels: Record<string, number>, broken: Record<string, unknown>) {
+    this.want = { founded, levels: { ...levels }, broken: { ...broken } };
+    this.heart.group.visible = founded;
+    if (this.up) this.set(founded, levels, broken);
+  }
+  /** Raises or takes down the halls as somebody comes and goes. */
+  tend(eye: THREE.Vector3) {
+    if (!this.want) return;
+    const d = Math.hypot(eye.x - this.at.x, eye.z - this.at.z);
+    if (this.up ? d > RAZE : d > RAISE) {
+      if (this.up) this.raze();
+      return;
+    }
+    const { founded, levels, broken } = this.want;
+    // A hall a frame, the middle first.
+    if (this.missing(founded, levels)) this.set(founded, levels, broken, false, 1);
+  }
+  private missing(founded: boolean, levels: Record<string, number>) {
+    return PIECES.some((id) => this.built.get(id)?.lv !== level(id, founded, levels));
+  }
+  /** Takes everything down, but keeps in mind what stood here. */
+  private raze() {
+    for (const id of [...this.built.keys()]) this.clear(id);
+    this.now = null;
+    this.walls = new Cells<Solid>(3);
+    this.floors = new Cells<Platform>(0.5);
+    this.w.puffs.set(this.id, []);
+  }
+  /** The sect has gone from here for good. */
+  leave() {
+    this.raze();
+    this.want = null;
+    this.heart.group.removeFromParent();
+    this.colours.dispose();
+  }
+  private get id() {
+    return `sect ${this.at.x} ${this.at.z}`;
+  }
+
+  /** The name the banners carry. */
+  style(name: string) {
+    this.colours.style(name);
   }
 
   /** Lamps, cranes and the great cauldron come with the palace's own kit, later than the halls. */
@@ -221,20 +339,23 @@ export class Sectland {
   }
 
   /** Stands what the sect has raised, and gives the plots that changed. With `show` a new hall rises out of the ground before one's eyes. */
-  set(founded: boolean, levels: Record<string, number>, broken: Record<string, unknown> = {}, show = false) {
+  set(founded: boolean, levels: Record<string, number>, broken: Record<string, unknown> = {}, show = false, most = 99) {
+    this.want = { founded, levels: { ...levels }, broken: { ...broken } };
+    this.heart.group.visible = founded;
     const changed: string[] = [];
     let other = false;
-    for (const id of ['court', ...Object.keys(PLOTS)]) {
-      const lv = founded ? (id === 'court' ? Math.max(1, levels.hall ?? 1) : (levels[id] ?? 0)) : 0;
+    for (const id of PIECES) {
+      const lv = level(id, founded, levels);
       if (this.built.get(id)?.lv === lv) continue;
+      if (!most--) break;
       this.clear(id);
       const b = this.raise(id, lv);
       this.built.set(id, b);
       other = true;
-      if (id === 'court') continue;
+      if (id === 'court' || id === 'gate') continue;
       changed.push(id);
       if (show && lv) {
-        const high = Math.max(...b.marks.map((m) => m.ball!.center.y + m.ball!.radius)) - SECT.h;
+        const high = Math.max(...b.marks.map((m) => m.ball!.center.y + m.ball!.radius)) - this.at.h;
         this.w.life.play(riseClip(high), b.root, true);
       }
     }
@@ -251,9 +372,9 @@ export class Sectland {
         const at = (x: number, z: number) => this.spot(id, x, z);
         const [a, b] = [at(1.6, 1.2), at(-1.8, -0.6)];
         const c = { size: [0.8, 3.4] as [number, number], life: 7, rise: 13, wide: 0.9, drift: 6 };
-        return [{ ...a, ...c, y: SECT.h + 3.4, n: 22, c: '#2b2828', a: 0.62 }, { ...b, ...c, y: SECT.h + 2.2, n: 14, c: '#3a3432', a: 0.5 }, { ...a, y: SECT.h + 2.6, n: 26, wide: 1.8, rise: 5, life: 2.4, size: [0.09, 0.03], c: '#ff8a3a', a: 0.9, glow: 6, drift: 2 }];
+        return [{ ...a, ...c, y: this.at.h + 3.4, n: 22, c: '#2b2828', a: 0.62 }, { ...b, ...c, y: this.at.h + 2.2, n: 14, c: '#3a3432', a: 0.5 }, { ...a, y: this.at.h + 2.6, n: 26, wide: 1.8, rise: 5, life: 2.4, size: [0.09, 0.03], c: '#ff8a3a', a: 0.9, glow: 6, drift: 2 }];
       }) : [];
-      this.w.puffs.set('sect', [...[...this.built.values()].flatMap((b) => b.vents), ...fires]);
+      this.w.puffs.set(this.id, [...[...this.built.values()].flatMap((b) => b.vents), ...fires]);
     }
     this.now = { founded, levels: { ...levels }, broken: hurt };
     return changed;
@@ -263,7 +384,7 @@ export class Sectland {
   spot(id: string, x: number, z: number) {
     const [px, pz, r] = PLOTS[id] ?? [0, 0, 0];
     const [c, s] = [Math.cos(r), Math.sin(r)];
-    return { x: SECT.x + px + x * c + z * s, z: SECT.z + pz - x * s + z * c };
+    return { x: this.at.x + px + x * c + z * s, z: this.at.z + pz - x * s + z * c };
   }
 
   private clear(id: string) {
@@ -284,7 +405,7 @@ export class Sectland {
     const put = (kit: Kit | null, name: string, x = 0, z = 0, r = 0, o: { far?: number; fine?: number; scale?: number } = {}) => {
       if (!kit) return;
       const p = this.spot(id, x, z);
-      const q = this.w.raise(kit, name, p.x, SECT.h, p.z, turn + r, { far: 700, ...o, into: b.root });
+      const q = this.w.raise(kit, name, p.x, this.at.h, p.z, turn + r, { far: 700, ...o, into: b.root });
       if (!q) return console.warn('The sect has no', name);
       b.marks.push(...q.marks);
       b.solids.push(...q.solids);
@@ -292,7 +413,8 @@ export class Sectland {
       b.lamps.push(...q.lamps);
     };
     const { kit } = this;
-    if (id === 'court') this.grounds(b, lv, put);
+    if (id === 'gate') this.portals(b);
+    else if (id === 'court') this.grounds(b, lv, put);
     else if (!lv) {
       // What an older sect left behind, each lying a little differently.
       const k = Object.keys(PLOTS).indexOf(id);
@@ -313,6 +435,34 @@ export class Sectland {
     return b;
   }
 
+  /** The gate on the road, with a lion to either side. It outlives every sect. */
+  private portals(b: Built) {
+    const s = new Site(this.at.x, this.at.h, this.at.z);
+    s.at(GATE[0], 0, GATE[1], GATE[2], () => {
+      gate(s, 8, SECT_PAL, !!this.portal);
+      for (const q of [-1, 1]) lion(s, q * 8.6, 2.2, 0);
+    });
+    for (const [from, far] of [[s.b, 900], [s.f, 90]] as const) {
+      if (from.empty) continue;
+      const m = s.mesh(from === s.b, from);
+      b.root.add(m);
+      b.own.push(m.geometry);
+      b.marks.push({ mesh: m, far });
+    }
+    if (this.portal) {
+      const m = new THREE.Mesh(this.portal.geo, this.portal.mat);
+      m.name = 'sectgate';
+      m.position.set(this.at.x + GATE[0], this.at.h + SINK, this.at.z + GATE[1]);
+      m.rotation.y = GATE[2];
+      m.castShadow = m.receiveShadow = true;
+      b.root.add(m);
+      b.marks.push({ mesh: m, far: 700, shapes: this.portal.far && [this.portal.geo, this.portal.far] });
+    }
+    b.solids.push(...s.solids);
+    b.plats.push(...s.plats);
+    b.lamps.push(...s.lamps);
+  }
+
   /** The middle of it all: the heart's dais, the towers, lamps, and the sect's colours on their poles. */
   private grounds(b: Built, lv: number, put: (kit: Kit | null, name: string, x: number, z: number, r: number, o?: { far?: number; fine?: number; scale?: number }) => void) {
     for (const [from, name, x, z, r, at, scale] of COURT) if (lv >= at) put(from === 'sect' ? this.kit : this.court, name, x, z, r, { far: name.endsWith('tower') ? 1300 : 480, scale, fine: name.endsWith('tower') ? 110 : undefined });
@@ -320,23 +470,23 @@ export class Sectland {
     for (const [x, z, turn, at] of FLAGS) {
       if (lv < at) continue;
       put(this.kit, 'bannerpost', x, z, turn, { far: 480 });
-      const m = new THREE.Mesh(this.drape, this.cloth);
-      m.position.set(SECT.x + x, SECT.h + CLOTH.y, SECT.z + z);
+      const m = new THREE.Mesh(this.colours.drape, this.colours.cloth);
+      m.position.set(this.at.x + x, this.at.h + CLOTH.y, this.at.z + z);
       m.rotation.y = turn;
       m.castShadow = m.receiveShadow = true;
       b.root.add(m);
       b.marks.push({ mesh: m, far: 420 });
     }
-    if (lv >= 2 && this.court) b.vents.push({ x: SECT.x, y: SECT.h + 2.9, z: SECT.z - 19.4, n: 16, wide: 0.5, rise: 7, life: 8, size: [0.35, 1.7], c: '#d9d3c8', a: 0.24, drift: 4 });
+    if (lv >= 2 && this.court) b.vents.push({ x: this.at.x, y: this.at.h + 2.9, z: this.at.z - 19.4, n: 16, wide: 0.5, rise: 7, life: 8, size: [0.35, 1.7], c: '#d9d3c8', a: 0.24, drift: 4 });
   }
 
   /** What a hall brings with it besides its walls. Measured from the plot's middle, its front towards +z. */
   private dress(b: Built, id: string, lv: number, put: (kit: Kit | null, name: string, x: number, z: number, r: number, o?: { far?: number; fine?: number; scale?: number }) => void) {
     const [px, pz, turn] = PLOTS[id];
-    const up = (x: number, y: number, z: number) => ({ ...this.spot(id, x, z), y: SECT.h + y });
+    const up = (x: number, y: number, z: number) => ({ ...this.spot(id, x, z), y: this.at.h + y });
     /** Small things made in code, close to the ground and drawn only near by. */
     const clutter = (fn: (s: Site) => void, far = 150) => {
-      const s = new Site(SECT.x, SECT.h, SECT.z);
+      const s = new Site(this.at.x, this.at.h, this.at.z);
       s.at(px, 0, pz, turn, () => fn(s));
       for (const [from, reach] of [[s.b, far], [s.f, Math.min(far, 80)]] as const) {
         if (from.empty) continue;
@@ -456,7 +606,7 @@ export class Sectland {
         const a = ((i + 0.5) / n - 0.5) * 2.86;
         const q = r + (hash2(i, r0 * 10 + row) - 0.5) * 0.16;
         const p = this.spot('garden', -Math.sin(a) * q, -Math.cos(a) * q);
-        m.setMatrixAt(i, seat(p.x, SECT.h + h - 0.02, p.z, turn + hash2(i, 3 + row) * TAU, size * (0.85 + hash2(i, 7 + r0) * 0.35)));
+        m.setMatrixAt(i, seat(p.x, this.at.h + h - 0.02, p.z, turn + hash2(i, 3 + row) * TAU, size * (0.85 + hash2(i, 7 + r0) * 0.35)));
       }
       m.receiveShadow = true;
       m.computeBoundingSphere();
@@ -492,10 +642,10 @@ export function posts(job: string, levels: Record<string, number>): Post[] {
     pavilion: [[14, -2.5], [23, -9], [28.4, -17.4], ...WALKS.pavilion],
     gate: [[13, 14.7], [24, 23.7], [35, 32.8]],
   };
-  const plots: Record<string, [number, number, number]> = { ...PLOTS, gate: [45, 41, Math.PI * 0.28], court: [0, 0, 0] };
+  const plots: Record<string, [number, number, number]> = { ...PLOTS, gate: GATE, court: [0, 0, 0] };
   return (POSTS[job] ?? []).filter(([id, lv]) => (levels[id] ?? 0) >= lv).map(([id, , x, z, turn, work]) => {
     const [px, pz, r] = plots[id];
     const [c, s] = [Math.cos(r), Math.sin(r)];
-    return { x: SECT.x + px + x * c + z * s, z: SECT.z + pz - x * s + z * c, turn: turn + r, work, way: (lead[id] ?? []).map(([a, b]): [number, number] => [SECT.x + a, SECT.z + b]) };
+    return { x: HOME.x + px + x * c + z * s, z: HOME.z + pz - x * s + z * c, turn: turn + r, work, way: (lead[id] ?? []).map(([a, b]): [number, number] => [HOME.x + a, HOME.z + b]) };
   });
 }

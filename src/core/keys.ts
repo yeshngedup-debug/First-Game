@@ -1,7 +1,7 @@
 /** Everything the player can do, by name. Keys, mouse buttons and the phone all point at these. */
 export type Act =
   | 'north' | 'south' | 'west' | 'east' | 'lookL' | 'lookR' | 'lookU' | 'lookD'
-  | 'attack' | 'dodge' | 'guard' | 'lock' | 'jump' | 's0' | 's1' | 's2' | 's3' | 's4' | 's5' | 's6' | 's7' | 's8' | 's9' | 'heal'
+  | 'attack' | 'dodge' | 'guard' | 'lock' | 'blood' | 'jump' | 's0' | 's1' | 's2' | 's3' | 's4' | 's5' | 's6' | 's7' | 's8' | 's9' | 'heal'
   | 'use' | 'sit' | 'fly' | 'rise' | 'home'
   | 'menu' | 'dao' | 'bag' | 'sect' | 'bonds' | 'people' | 'map' | 'chat' | 'yes' | 'no';
 export type Pair = [string, string];
@@ -19,7 +19,7 @@ export const ACTIONS: Action[] = [
   { id: 'west', name: 'Left', group: 'Moving', keys: ['KeyA', ''] },
   { id: 'east', name: 'Right', group: 'Moving', keys: ['KeyD', ''] },
   { id: 'jump', name: 'Jump, glide, rise, leap out of water', group: 'Moving', keys: ['Space', ''] },
-  { id: 'fly', name: 'Ride your sword, Void Step', group: 'Moving', keys: ['KeyF', ''] },
+  { id: 'fly', name: 'Fly, Void Step', group: 'Moving', keys: ['KeyF', ''] },
   { id: 'lookL', name: 'Look left', group: 'Moving', keys: ['ArrowLeft', ''] },
   { id: 'lookR', name: 'Look right', group: 'Moving', keys: ['ArrowRight', ''] },
   { id: 'lookU', name: 'Look up', group: 'Moving', keys: ['ArrowUp', ''] },
@@ -28,6 +28,7 @@ export const ACTIONS: Action[] = [
   { id: 'dodge', name: 'Dodge', group: 'Fighting', keys: ['Mouse2', 'ShiftLeft'] },
   { id: 'guard', name: 'Guard, turn a blow', group: 'Fighting', keys: ['KeyV', 'Mouse4'] },
   { id: 'lock', name: 'Watch one enemy', group: 'Fighting', keys: ['Mouse1', 'KeyX'] },
+  { id: 'blood', name: 'Strike players too', group: 'Fighting', keys: ['KeyZ', ''] },
   { id: 's0', name: 'First art', group: 'Fighting', keys: ['Digit1', ''] },
   { id: 's1', name: 'Second art', group: 'Fighting', keys: ['Digit2', ''] },
   { id: 's2', name: 'Third art', group: 'Fighting', keys: ['Digit3', ''] },
@@ -42,7 +43,7 @@ export const ACTIONS: Action[] = [
   { id: 'use', name: 'Talk, gather, open, breathe', group: 'The world', keys: ['KeyE', ''] },
   { id: 'sit', name: 'Meditate, dive, sink', group: 'The world', keys: ['KeyC', ''] },
   { id: 'rise', name: 'Break through', group: 'The world', keys: ['KeyR', ''] },
-  { id: 'home', name: 'Return to a sect in danger', group: 'The world', keys: ['KeyG', ''] },
+  { id: 'home', name: 'Go to your sect in danger, or to a war', group: 'The world', keys: ['KeyG', ''] },
   { id: 'menu', name: 'Open or close the scroll', group: 'Pages', keys: ['Tab', ''] },
   { id: 'dao', name: 'Path', group: 'Pages', keys: ['KeyK', ''] },
   { id: 'bag', name: 'Bag', group: 'Pages', keys: ['KeyB', ''] },

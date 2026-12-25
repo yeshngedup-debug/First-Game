@@ -140,7 +140,7 @@ export class Terrain {
           trod = mix(trod, sod * 0.94, crown);
           // Flagstones close to the settlements and up the great stair. They go missing towards the end of the paving.
           float town = min(min(length(vW.xz - vec2(${VILLAGE.x.toFixed(1)}, ${VILLAGE.z.toFixed(1)})) - 66.0, length(vW.xz - vec2(${SECT.x.toFixed(1)}, ${SECT.z.toFixed(1)})) - 130.0), length(vW.xz - vec2(${TOWN.x.toFixed(1)}, ${TOWN.z.toFixed(1)})) - 100.0);
-          float laid = max(smoothstep(62.0, 0.0, town + (d2 - 0.5) * 90.0) * cart, smoothstep(70.0, 62.0, length(vW.xz - vec2(${SECT.x.toFixed(1)}, ${SECT.z.toFixed(1)}))));
+          float laid = max(smoothstep(62.0, 0.0, town + (d2 - 0.5) * 90.0) * cart, smoothstep(70.0, 62.0, length(fromCourt(vW.xz))));
           gStone = smoothstep(0.35, 0.55, laid + (d1 - 0.5) * 0.7) * onRoad * seen;
           gnd.rgb = mix(gnd.rgb, mix(sod, trod, onRoad), seen);
           onRoad *= seen;
@@ -187,7 +187,7 @@ export class Terrain {
         float pd = paved(vW.xz);
         if (pd > -0.8) {
           // Flagstones: rings round a centre, courses along the paths, grass creeping in at the edge.
-          vec2 pp = vW.xz - PC;
+          vec2 pp = fromCourt(vW.xz);
           bool town = length(vW.xz - PT) < 14.0;
           bool sq = town || length(vW.xz - PV) < 9.6;
           if (sq) pp = vW.xz - (town ? PT : PV);
@@ -329,6 +329,23 @@ export class Terrain {
         yard.chunks.push(box);
       }
     this.yards = this.yards.filter(Boolean);
+  }
+
+  /** The land has changed within `r` metres of a spot: what is drawn there may reach higher or lower now. */
+  heed(hf: Heightfield, x: number, z: number, r: number) {
+    for (const yard of this.yards)
+      for (const b of yard.chunks) {
+        if (b.max.x < x - r || b.min.x > x + r || b.max.z < z - r || b.min.z > z + r) continue;
+        let [lo, hi] = [1e9, -1e9];
+        for (let q = b.min.z; q <= b.max.z; q += CELL) for (let p = b.min.x; p <= b.max.x; p += CELL) {
+          const y = hf.at(p, q);
+          if (y < lo) lo = y;
+          if (y > hi) hi = y;
+        }
+        b.min.y = lo - 10;
+        b.max.y = hi + 4;
+        yard.box.union(b);
+      }
   }
 
   update(cam: THREE.PerspectiveCamera) {

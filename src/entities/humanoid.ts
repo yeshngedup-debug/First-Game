@@ -6,7 +6,10 @@ import { FIGURES, figureFace, WOMEN, type FigureId } from './figure';
 import { Rig, type BoneDef } from './rig';
 import type { Blow } from './blows';
 import type { Gesture } from './gestures';
+import { flightOf, Mount } from './mounts';
+import { ARMS_OF, type Arm } from './parts';
 import { grasp, Stride, type Manner } from './stride';
+import { NOCK, PAIRED } from './styles';
 import { isTool, loadGeo, toolGeo } from './tools';
 
 export interface Look {
@@ -400,6 +403,17 @@ function faceTexture(L: Look) {
 export const SWORDS: { ride: Model | null; hand: Model | null } = { ride: null, hand: null };
 /** The fan (open and shut), the staff and the spear of the companions, sculpted by art/arms.py. Null until loaded. */
 export const ARMS: { kit: Kit | null } = { kit: null };
+/** The eight kinds of weapon of those who walk the path, three of each, sculpted by art/armory.py. Null until loaded. */
+export const ARMORY: { kit: Kit | null } = { kit: null };
+/** A weapon by its name, as 'sabre2': its kind and which of the three it is. */
+export const armOf = (name: string): [Arm, number] | null => {
+  const n = +name.slice(-1), kind = name.slice(0, -1) as Arm;
+  return n >= 1 && n <= 3 && ARMS_OF.includes(kind) ? [kind, n] : null;
+};
+/** Along each weapon: from where to where light follows it when it moves. */
+const REACH: Record<Arm, [number, number]> = { sword: [0.22, 1.08], sabre: [0.45, 1.34], spear: [1, 1.76], fist: [-0.06, 0.1], twin: [0.2, 0.94], fan: [0.16, 0.42], flute: [-0.05, 0.42], bow: [-0.6, 0.6] };
+/** Where the string is tied to a bow, and where a hand draws it from. */
+const [NOCK_X, NOCK_Y] = [0.15, 0.64];
 const swordGlow = (tier: number) => ['#dfeef0', '#9fe8ff', '#ffd877', '#e0a8ff', '#ffb09a', '#fffbe0'][Math.min(5, tier)];
 /** What glows or swings on a sculpted sword: light in the groove, seven stars, the jade and the tassel. */
 function swordTrim(tier: number, ride: boolean) {
@@ -442,6 +456,8 @@ const SLUNG = (() => {
 const [bobAt, bobTo, pull] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
 const [bobQ, bobQ2] = [new THREE.Quaternion(), new THREE.Quaternion()];
 const DOWN = new THREE.Vector3(0, -1, 0);
+const UP = new THREE.Vector3(0, 1, 0);
+const STRING = new THREE.MeshBasicMaterial({ color: '#f4efe2' });
 const shapes = new Map<string, THREE.BufferGeometry>();
 const shape = (id: string, make: () => THREE.BufferGeometry) => shapes.get(id) ?? (shapes.set(id, make()), shapes.get(id)!);
 export const plainSword = (tier: number) => shape(`plain${Math.min(5, tier)}`, () => swordGeo(tier));
@@ -469,6 +485,8 @@ function swordGeo(tier: number) {
   b.box(0.012, 0.1, 0.012, { c: '#a82c34', p: [0, -0.15, 0], sway: 0.01 });
   return b.build();
 }
+/** Something of about the right length, for whoever has not got the sculpted ones. */
+const plainArm = (kind: Arm) => (kind === 'spear' || kind === 'fan' ? otherWeapon(kind) : plainSword(kind === 'fist' ? 1 : 0));
 function otherWeapon(kind: string) {
   if (isTool(kind)) return shape(kind, () => toolGeo(kind));
   const b = new Builder();
@@ -490,7 +508,7 @@ const nearer = (s: { vertexShader: string }) => {
   s.vertexShader = s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n{ vec4 q = mvPosition; q.xyz *= 1.0 - 0.007 / length(q.xyz); gl_Position = projectionMatrix * q; }');
 };
 const FACE_RAMP = 'saturate( dot( geometryNormal, directLight.direction ) )';
-const MANNERS: Record<FigureId, Manner> = { cloud: 'scholar', night: 'calm', blade: 'bold', demon: 'fell', sister: 'lithe', shen: 'grace', lin: 'cool', bai: 'free', yan: 'wild', novice: 'calm', maid: 'grace', farmer: 'easy', smith: 'easy', trader: 'grace', maiden: 'grace', elder: 'scholar', merchant: 'scholar', child: 'easy', corpse: 'calm', bride: 'cool' };
+const MANNERS: Record<FigureId, Manner> = { cloud: 'scholar', night: 'calm', blade: 'bold', tiger: 'free', demon: 'fell', sister: 'lithe', ember: 'grace', moon: 'cool', falcon: 'lithe', shen: 'grace', lin: 'cool', bai: 'free', yan: 'wild', novice: 'calm', maid: 'grace', farmer: 'easy', smith: 'easy', trader: 'grace', maiden: 'grace', elder: 'scholar', merchant: 'scholar', child: 'easy', corpse: 'calm', bride: 'cool' };
 const bodyCache = new Map<string, THREE.BufferGeometry>();
 export type Mode = 'ground' | 'air' | 'glide' | 'fly' | 'sit' | 'bench' | 'dead' | 'swim';
 /** The last four belong to the first sword arts: the crescent, the rain, the array and the palm. The greater ones are in blows.ts. */
@@ -524,10 +542,24 @@ export interface AnimIn {
 export class Humanoid {
   rig: Rig;
   group: THREE.Group;
-  weapon: THREE.Mesh;
-  mount: THREE.Mesh;
+  weapon!: THREE.Mesh;
+  mount!: THREE.Object3D;
   tip = new THREE.Object3D();
+  /** Where the edge begins, and the same two places on what the left hand holds. */
+  base = new THREE.Object3D();
+  tip2 = new THREE.Object3D();
+  base2 = new THREE.Object3D();
   drawn = true;
+  /** Which of the eight kinds of weapon it is, and which of its three shapes; or null for everybody who does not walk the path. */
+  arm: Arm | null = null;
+  design = 0;
+  /** What the left hand holds. */
+  off: THREE.Mesh | null = null;
+  /** The two halves of a bow's string, and the arrow on it. */
+  private string: THREE.Mesh[] = [];
+  private arrow: THREE.Mesh | null = null;
+  private pull = 0;
+  private twang = 0;
   private t = Math.random() * 10;
   private stride: Stride;
   private kind: string;
@@ -577,6 +609,11 @@ export class Humanoid {
     this.stride = new Stride(this.rig, look.figure ? MANNERS[look.figure] : look.female ? 'grace' : 'easy');
 
     this.kind = weapon;
+    const own = armOf(weapon);
+    if (own) {
+      this.setArm(weapon);
+      return;
+    }
     // Disciples carry plain swords, which are lighter to draw in a crowd.
     const fine = weapon === 'sword' && opts.outline !== false && !!SWORDS.hand && !!SWORDS.ride;
     const arm = weapon === 'sword' ? undefined : ARMS.kit?.pieces.get(weapon);
@@ -603,6 +640,95 @@ export class Humanoid {
       this.setSword(0);
     }
     this.draw(false);
+  }
+
+  /** Puts one of the twenty-four weapons into these hands, in place of whatever they held. */
+  setArm(name: string) {
+    const [arm, design] = armOf(name) ?? ['sword', 1];
+    if (this.arm === arm && this.design === design) return;
+    const { bones } = this.rig;
+    for (const o of [this.weapon, this.off, this.mount, ...((this.mount as Mount | undefined)?.wings ?? [])]) o?.removeFromParent();
+    [this.arm, this.design, this.kind] = [arm, design, arm];
+    this.trims = [];
+    this.tassel = null;
+    this.off = this.arrow = this.loose = null;
+    this.string = [];
+    const kit = ARMORY.kit, piece = `${arm}${design}`;
+    const make = () => {
+      const p = kit?.pieces.get(piece);
+      const m = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(p?.geo ?? plainArm(arm), p ? kit!.mat : propMat);
+      if (p?.lit) m.add(new THREE.Mesh(p.lit, propMat));
+      m.castShadow = true;
+      return m;
+    };
+    this.weapon = make();
+    const [from, to] = REACH[arm];
+    this.base.position.set(0, from, 0);
+    this.tip.position.set(0, to, 0);
+    this.weapon.add(this.base, this.tip);
+    if (PAIRED.has(arm)) {
+      this.off = make();
+      this.base2.position.set(0, from, 0);
+      this.tip2.position.set(0, to, 0);
+      this.off.add(this.base2, this.tip2);
+    }
+    if (arm === 'bow') {
+      const line = shape('string', () => new THREE.CylinderGeometry(0.0022, 0.0022, 1, 4, 1, true).translate(0, 0.5, 0));
+      this.string = [0, 1].map(() => new THREE.Mesh(line, STRING));
+      const a = kit?.pieces.get('arrow');
+      this.arrow = new THREE.Mesh(a?.geo ?? shape('shaft', () => new THREE.CylinderGeometry(0.006, 0.006, 0.8, 5).translate(0, 0.4, 0)), a ? kit!.mat : propMat);
+      if (a?.lit) this.arrow.add(new THREE.Mesh(a.lit, propMat));
+      this.arrow.visible = false;
+      this.weapon.add(...this.string, this.arrow);
+      this.bend(0, 0);
+    }
+    const mount = new Mount(arm, kit, piece, () => new THREE.Mesh(plainArm(arm), propMat));
+    for (const w of mount.wings) {
+      w.visible = false;
+      bones.chest.add(w);
+    }
+    mount.visible = false;
+    this.mount = mount;
+    this.group.add(mount);
+    this.stride.wield = arm;
+    // Only a sword goes into the sheath that was made with the body.
+    bones.sheath?.scale.setScalar(arm === 'sword' ? 1 : 1e-3);
+    const on = this.drawn;
+    this.drawn = !on;
+    this.draw(on);
+  }
+  /** Where the string is drawn to, seen from the grip: back along x, and up. */
+  private bend(x: number, y: number) {
+    const at = NOCK_X + x;
+    this.string.forEach((m, i) => {
+      const from = i ? -NOCK_Y : NOCK_Y;
+      m.position.set(NOCK_X, from, 0);
+      bobTo.set(at - NOCK_X, y - from, 0);
+      m.scale.y = bobTo.length();
+      m.quaternion.setFromUnitVectors(UP, bobTo.normalize());
+    });
+    if (!this.arrow) return;
+    this.arrow.position.set(at, y, 0);
+    this.arrow.quaternion.setFromUnitVectors(UP, bobTo.set(-at, 0.02 - y, 0).normalize());
+  }
+  /** The string follows the hand that draws it, and sings when it is let go. */
+  private bowstring(dt: number, a: AnimIn) {
+    const n = a.act && NOCK[a.act.name], t = a.act?.t ?? 0;
+    const on = !!n && this.drawn && t > n[0] && t < n[1];
+    if (!on && this.arrow!.visible) this.twang = 1;
+    this.arrow!.visible = on;
+    this.twang = Math.max(0, this.twang - dt * 5);
+    if (!on) {
+      this.pull = damp(this.pull, 0, 60, dt);
+      return this.bend(this.pull + 0.035 * this.twang * Math.sin(this.t * 90), 0);
+    }
+    this.group.updateWorldMatrix(true, false);
+    const hand = this.rig.bones.handR;
+    hand.updateWorldMatrix(true, false);
+    this.weapon.updateWorldMatrix(true, false);
+    this.weapon.worldToLocal(hand.localToWorld(bobAt.set(0.0275, -0.0852, 0).multiplyScalar(this.size)));
+    this.pull = clamp(bobAt.x - NOCK_X, 0, 0.52) * smooth(n[0], n[0] + 0.05, t);
+    this.bend(this.pull, clamp(bobAt.y, -0.1, 0.1) * smooth(0, 0.3, this.pull));
   }
 
   /** Hangs a pole with two baskets over the right shoulder, or one basket on the left arm. */
@@ -659,9 +785,9 @@ export class Humanoid {
   }
 
   setSword(tier: number) {
-    if (this.kind !== 'sword') return;
+    if (this.kind !== 'sword' || this.arm) return;
     if (this.trims.length) this.trims.forEach((m, i) => (m.geometry = shape(`trim${i}${Math.min(5, tier)}`, () => swordTrim(tier, i === 1))));
-    else this.weapon.geometry = this.mount.geometry = plainSword(tier);
+    else this.weapon.geometry = (this.mount as THREE.Mesh).geometry = plainSword(tier);
   }
 
   /** Weapon in hand, or carried on the back. */
@@ -670,6 +796,7 @@ export class Humanoid {
     this.drawn = on;
     this.loose = null;
     this.weapon.scale.setScalar(this.size);
+    if (this.arm) return this.stow(on, this.arm);
     const [open, shut] = this.kind === 'fan' ? [ARMS.kit?.pieces.get('fan'), ARMS.kit?.pieces.get('fanshut')] : [];
     if (open && shut) this.weapon.geometry = on ? open.geo : shut.geo;
     if (on) {
@@ -698,6 +825,71 @@ export class Humanoid {
         // Clear of a sculpted figure's long hair.
         this.weapon.position.set(long ? 0.1 : 0.2, long ? -0.1 : 0.26, this.sculpted ? -0.225 : -0.17);
         this.weapon.rotation.set(0.06, 0, long ? 0.3 : Math.PI - 0.62);
+      }
+    }
+  }
+
+  /** The same for the eight weapons of the path: each has its place on the body. */
+  private stow(on: boolean, arm: Arm) {
+    const { bones } = this.rig, { weapon, off, size } = this, chest = bones.chest;
+    off?.scale.setScalar(size);
+    if (arm === 'fan') {
+      const kit = ARMORY.kit, open = kit?.pieces.get(`fan${this.design}`), shut = kit?.pieces.get(`fanshut${this.design}`);
+      if (open && shut) for (const m of [weapon, off!]) {
+        m.geometry = on ? open.geo : shut.geo;
+        for (const c of m.children) if (c instanceof THREE.Mesh) c.visible = on;
+      }
+    }
+    if (on) {
+      const hold = (m: THREE.Object3D, left: boolean) => {
+        (left ? bones.handL : bones.handR).add(m);
+        if (this.sculpted) return grasp(m, size, left);
+        m.position.set(0, -0.045, 0);
+        m.rotation.set(Math.PI / 2, 0, 0);
+      };
+      hold(weapon, arm === 'bow');
+      if (off) hold(off, true);
+      return;
+    }
+    const back = this.sculpted ? -0.2 : -0.17;
+    if (arm === 'sword' && bones.sheath) {
+      bones.sheath.add(weapon);
+      weapon.position.set(0, 0, 0);
+      weapon.quaternion.copy(SLUNG);
+    } else if (arm === 'fist' || arm === 'fan') {
+      // At the belt, one on either side.
+      for (const [m, s] of [[weapon, -1], [off!, 1]] as const) {
+        bones.hips.add(m);
+        if (arm === 'fan') {
+          m.position.set(s * 0.1, 0.06, 0.118);
+          m.rotation.set(-0.1, 0, s * -0.4);
+        } else {
+          m.position.set(s * 0.19, -0.03, 0.02);
+          m.rotation.set(0, s > 0 ? Math.PI : 0, s * -0.12 - Math.PI / 2 * s * 0);
+          m.scale.setScalar(size * 0.92);
+        }
+      }
+    } else if (arm === 'flute') {
+      // Through the sash behind, its tassel out at one side.
+      bones.hips.add(weapon);
+      weapon.position.set(0.1, 0.1, -0.15);
+      weapon.rotation.set(0, 0, 1.28);
+    } else {
+      chest.add(weapon);
+      if (arm === 'spear') {
+        weapon.position.set(0.17, -0.42, back - 0.015);
+        weapon.rotation.set(0.04, 0, 0.42);
+      } else if (arm === 'bow') {
+        weapon.position.set(0.02, 0, back - 0.05);
+        weapon.rotation.set(0, Math.PI, 0.5);
+      } else {
+        weapon.position.set(-0.2, 0.27, back);
+        weapon.quaternion.copy(SLUNG);
+        if (off) {
+          chest.add(off);
+          off.position.set(0.2, 0.27, back - 0.03);
+          off.quaternion.set(SLUNG.x, -SLUNG.y, -SLUNG.z, SLUNG.w);
+        }
       }
     }
   }
@@ -733,8 +925,19 @@ export class Humanoid {
     this.gone = a.mode === 'dead' ? this.gone + dt : 0;
     if (this.loose && a.mode !== 'dead') this.draw(this.drawn);
     const t = this.t;
-    this.weapon.visible = this.kind !== 'none' && (a.mode !== 'fly' || this.kind !== 'sword');
-    this.mount.visible = a.mode === 'fly' && this.kind === 'sword';
+    if (this.arm) {
+      // Aloft, most stand on what they fight with; the others keep it in their hands.
+      const fly = a.mode === 'fly', busy = /flute|bow|fist/.test(this.arm);
+      if (fly && busy && !this.drawn) this.draw(true);
+      this.weapon.visible = !fly || busy;
+      if (this.off) this.off.visible = this.weapon.visible;
+      const m = this.mount as Mount;
+      m.visible = fly;
+      for (const w of m.wings) w.visible = fly;
+    } else {
+      this.weapon.visible = this.kind !== 'none' && (a.mode !== 'fly' || this.kind !== 'sword');
+      this.mount.visible = a.mode === 'fly' && this.kind === 'sword';
+    }
     if (this.lids) {
       const l = this.lids;
       const cross = !this.mild && ((this.drawn && this.kind !== 'none') || !!a.act);
@@ -747,7 +950,9 @@ export class Humanoid {
       l.mat.map = a.mode === 'sit' || a.mode === 'dead' || t > l.next ? l.shut : cross ? l.stern : l.open;
     }
     this.stride.animate(dt, a, this.drawn && this.kind !== 'none' && !this.loose);
-    if (this.drawn && this.kind !== 'none' && this.gone > 0.62) this.letGo(dt);
+    if (this.mount.visible && this.arm) (this.mount as Mount).animate(this.stride.time, flightOf(a.speed));
+    if (this.arm === 'bow') this.bowstring(dt, a);
+    if (this.drawn && this.kind !== 'none' && this.arm !== 'fist' && this.gone > 0.62) this.letGo(dt);
     if (this.tassel && this.weapon.visible) this.swing(dt, this.tassel);
     this.pace = a.speed;
     if (this.load) this.lug(dt);

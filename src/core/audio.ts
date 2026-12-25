@@ -25,6 +25,7 @@ export class Audio {
   private next = 0;
   private step = 0;
   private note = 5;
+  private tune = 0;
   mood: Mood = 'calm';
   vMusic = 0.7;
   vSound = 0.9;
@@ -259,6 +260,17 @@ export class Audio {
     const r = 0.92 + Math.random() * 0.16;
     switch (id) {
       case 'swing': return this.hiss(t, 900 * r, 0.17, 0.5, this.sfx, 3800, 1.6);
+      case 'thrust': this.hiss(t, 1500 * r, 0.12, 0.5, this.sfx, 5200, 2.4); return;
+      case 'jab': this.hiss(t, 700 * r, 0.09, 0.5, this.sfx, 1900, 1.4); this.tone(t, 130 * r, 60, 0.09, 0.26, 'triangle'); return;
+      case 'flare': this.hiss(t, 380 * r, 0.34, 0.6, this.sfx, 2300, 0.7); this.hiss(t + 0.05, 3200, 0.22, 0.16, this.sfx, 900, 0.6); return;
+      case 'twang': this.tone(t, 330 * r, 168, 0.16, 0.3, 'triangle', true); this.tone(t, 990 * r, 640, 0.08, 0.1, 'sawtooth'); this.hiss(t + 0.02, 4200, 0.16, 0.34, this.sfx, 1400, 1.6); return;
+      case 'note': {
+        // One note after another out of the same five, so that a chain of blows is a tune.
+        const f = 587 * [1, 1.125, 1.335, 1.5, 1.78, 2][(this.tune = (this.tune + 1) % 6)];
+        this.tone(t, f * 0.97, f, 0.42, 0.17, 'sine', true); this.tone(t, f * 2, f * 2, 0.26, 0.05, 'sine', true); this.hiss(t, f * 2, 0.14, 0.12, this.sfx, f * 3, 6); return;
+      }
+      case 'melody': [587, 784, 880, 1174, 1046, 880, 784].forEach((f, i) => { this.tone(t + i * 0.2, f * 0.985, f, 0.62, 0.13, 'sine', true); this.tone(t + i * 0.2, f * 2, f * 2, 0.3, 0.03, 'sine', true); }); return;
+      case 'cry': this.tone(t, 1500 * r, 2300 * r, 0.16, 0.12, 'sawtooth', true); this.tone(t + 0.13, 2400 * r, 1250, 0.6, 0.12, 'sawtooth', true); this.hiss(t, 2600, 0.7, 0.2, this.sfx, 1400, 3); return;
       case 'heavy': this.hiss(t, 500 * r, 0.28, 0.7, this.sfx, 2600, 1.2); return;
       case 'hit': this.hiss(t, 2400 * r, 0.08, 0.75, this.sfx, 700); this.tone(t, 210 * r, 70, 0.13, 0.5, 'triangle'); return;
       case 'crit': this.hiss(t, 3600, 0.12, 0.8, this.sfx, 900); this.tone(t, 1900 * r, 1500, 0.25, 0.14, 'square', true); this.tone(t, 160, 50, 0.2, 0.7); return;

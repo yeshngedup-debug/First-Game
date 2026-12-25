@@ -12,11 +12,11 @@ export interface Realm {
 }
 export const REALMS: Realm[] = [
   { name: 'Qi Condensation', color: '#9fe0c4', pill: 'foundationPill', unlock: 'Cloud Step: {jump} twice, then hold it to glide.', bolts: 0 },
-  { name: 'Foundation Establishment', color: '#7fd0f0', pill: 'goldenPill', unlock: 'Sword Flight. Press {fly} and ride.', bolts: 14 },
-  { name: 'Golden Core', color: '#f3c55b', pill: 'nascentPill', unlock: 'Guardian Sword Array, and flight no longer drains spirit.', bolts: 20 },
+  { name: 'Foundation Establishment', color: '#7fd0f0', pill: 'goldenPill', unlock: 'Flight. Press {fly}, and what you fight with will carry you.', bolts: 14 },
+  { name: 'Golden Core', color: '#f3c55b', pill: 'nascentPill', unlock: '{art8}, and flight no longer drains spirit.', bolts: 20 },
   { name: 'Nascent Soul', color: '#d99cf0', pill: 'soulPill', unlock: 'Heaven-Toppling Palm.', bolts: 26 },
-  { name: 'Soul Formation', color: '#a8ec7c', pill: 'voidPill', unlock: 'Nine Heavens Thunder, and your sword flies at twice its old speed.', bolts: 32 },
-  { name: 'Void Refinement', color: '#a99cff', pill: 'unityPill', unlock: 'Void Step. {fly} no longer calls the sword: it carries you through space itself, and your blade cuts space.', bolts: 36 },
+  { name: 'Soul Formation', color: '#a8ec7c', pill: 'voidPill', unlock: '{art16}, and you fly at twice your old speed.', bolts: 32 },
+  { name: 'Void Refinement', color: '#a99cff', pill: 'unityPill', unlock: 'Void Step. {fly} no longer calls your weapon: it carries you through space itself, and your blows cut space.', bolts: 36 },
   { name: 'Body Integration', color: '#5fe0c0', pill: 'vastPill', unlock: 'Dharma Form: a golden body as tall as a gate tower.', bolts: 42 },
   { name: 'Great Ascension', color: '#ffb45c', pill: 'stormPill', unlock: 'Sword Domain. Inside it, time answers to you.', bolts: 49 },
   { name: 'Tribulation Transcendence', color: '#8fc4ff', pill: 'immortalPill', unlock: 'You have become the storm: thunder falls wherever your Void Step ends.', bolts: 64 },
@@ -136,8 +136,6 @@ export type Body = 'wolf' | 'boar' | 'fox' | 'crane' | 'ape' | 'tortoise' | 'imp
  * drags its catch in, a leap that comes down on somebody, a dive out of the air, a whirl of blades, a storm of falling fire, and a call to the fallen.
  */
 export type Move = 'bite' | 'charge' | 'slam' | 'bolt' | 'sweep' | 'hook' | 'leap' | 'dive' | 'whirl' | 'storm' | 'raise';
-/** Looks a brother can take at the start of the path, and later in the settings. */
-export const HEROES = [{ id: 'cloud', name: 'Cloud' }, { id: 'night', name: 'Night' }, { id: 'blade', name: 'Blade' }] as const;
 export interface Beast {
   name: string;
   body: Body;
@@ -344,7 +342,7 @@ export const BUILDINGS: Building[] = [
   { id: 'quarters', name: 'Disciple Quarters', icon: 'people', desc: 'New disciples arrive as your renown grows.', cost: { stone: 50, bamboo: 12 }, effect: (l) => `Room for ${l * 6} disciples` },
   { id: 'garden', name: 'Spirit Garden', icon: 'leaf', desc: 'Grows herbs, even while you are away.', cost: { stone: 45, herb: 8 }, effect: (l) => `${l * 2} herbs a minute` },
   { id: 'vein', name: 'Spirit Vein Shrine', icon: 'gem', desc: 'Draws spirit stones out of the mountain.', cost: { stone: 70, ore: 8 }, effect: (l) => `${l * 6} stones a minute` },
-  { id: 'forge', name: 'Sword Forge', icon: 'anvil', desc: 'Reforge your sword to raise its power.', cost: { stone: 80, ore: 12 }, effect: (l) => `Sword up to rank ${l * 4}` },
+  { id: 'forge', name: 'Sword Forge', icon: 'anvil', desc: 'Tempers your weapon, and forges those that masters carry.', cost: { stone: 80, ore: 12 }, effect: (l) => `Weapon up to rank ${l * 4}${l < 3 ? '' : ', and treasures'}` },
   { id: 'ward', name: 'Warding Array', icon: 'shield', desc: 'Strengthens the sect heart and burns demons that reach it.', cost: { stone: 90, ore: 10, core: 6 }, effect: (l) => `+${l * 50}% heart strength` },
 ];
 export const MAX_BUILDING = 3;

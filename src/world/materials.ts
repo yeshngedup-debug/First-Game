@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { hash2 } from '../core/math';
-import { CELL, N, SOIL_N, type Heightfield } from './heightfield';
-import { HALF, HEART, GATE, PLOTS, SECT, SIZE, TOWN, VILLAGE } from './layout';
+import { CELL, N, SOIL_N, type Heightfield, type Patch } from './heightfield';
+import { HALF, HEART, GATE, PLOTS, SIZE, TOWN, VILLAGE } from './layout';
 import { LANES } from './towns';
 
 type V3 = [number, number, number];
@@ -35,6 +35,8 @@ export const page = (name: Skinned) => SKINS.indexOf(name).toFixed(1);
 /** One uniform set shared by every material, so sky, fog, wind and terrain always agree. */
 /** How many lamps throw their light at once. */
 export const LAMPS = 16;
+/** How many paved courts the ground can show at once. */
+export const COURTS = 3;
 export const U = {
   uTime: { value: 0 },
   uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.4) },
@@ -80,6 +82,8 @@ export const U = {
   uWade: { value: 0 },
   /** 1 under an open sky, 0 in the heart of a storm. */
   uClear: { value: 1 },
+  /** The middle of the paved courts nearest to the player, one to a sect. */
+  uCourts: { value: Array.from({ length: COURTS }, () => new THREE.Vector2(1e5, 1e5)) },
   /** The nearest lamps that burn now: how many, then position and reach, then colour. */
   uLampN: { value: 0 },
   uLampP: { value: Array.from({ length: LAMPS }, () => new THREE.Vector4(0, -999, 0, 1)) },
@@ -102,7 +106,7 @@ const f1 = (n: number) => n.toFixed(2);
 const [PV, PT] = [[VILLAGE.x + 3, VILLAGE.z + 4], [TOWN.x + 36, TOWN.z + 2]];
 /** Metres inside the paving of the sect court, its two paths, the squares of the two towns and their lanes; negative outside. */
 export const GLSL_PAVE = /* glsl */ `
-const vec2 PC = vec2(${f1(SECT.x + HEART[0])}, ${f1(SECT.z + HEART[1])});
+uniform vec2 uCourts[${COURTS}];
 const vec2 PH = vec2(${f1(PLOTS.hall[0] - HEART[0])}, ${f1(PLOTS.hall[1] + 5.5 - HEART[1])});
 const vec2 PG = vec2(${f1(GATE[0] - HEART[0])}, ${f1(GATE[1] - HEART[1])});
 const vec2 PV = vec2(${PV.map(f1)});
@@ -123,8 +127,14 @@ vec3 lane(vec2 w){
   }
   return q;
 }
+/** From the nearest court of a sect to here. */
+vec2 fromCourt(vec2 w){
+  vec2 p = w - uCourts[0];
+  for (int i = 1; i < ${COURTS}; i++) { vec2 q = w - uCourts[i]; if (dot(q, q) < dot(p, p)) p = q; }
+  return p;
+}
 float paved(vec2 w){
-  vec2 p = w - PC;
+  vec2 p = fromCourt(w);
   return max(lane(w).x, max(max(max(COURT - length(p), 8.6 - length(w - PV)), 13.0 - length(w - PT)), max(strip(p, PH), strip(p, PG))));
 }`;
 
@@ -545,13 +555,15 @@ export interface FxUniforms {
   /** Colour of the cloth that takes a dye. */
   uDye: { value: THREE.Color };
 }
-/** Cloth that ripples: how far, at which moment, and how much a robe spread on the ground is rumpled; and the run of bones that carries it. */
+/** Cloth that ripples: how far, at which moment, and how much a robe spread on the ground is rumpled; the run of bones that carries it, and how much of it lies on the ground. */
 export interface Ripple {
   uWave: { value: THREE.Vector3 };
-  uHem: { value: THREE.Vector2 };
+  uHem: { value: THREE.Vector3 };
 }
 const RIPPLE = {
-  head: 'uniform vec3 uWave; uniform vec2 uHem;',
+  head: 'uniform vec3 uWave; uniform vec3 uHem;',
+  // Wide sleeves and long hair gather on the ground they would hang through, one layer still above the other.
+  pool: 'if (transformed.y < 0.05) transformed.y = mix(transformed.y, 0.012 + 0.038 * exp((transformed.y - 0.05) / 0.038), uHem.z);',
   body: `float hemB = dot(skinWeight, step(vec4(uHem.x), skinIndex) * step(skinIndex, vec4(uHem.y))) * smoothstep(1.0, 0.1, position.y);
     float hemK = hemB * uWave.x;
     float hemA = atan(position.x, position.z);
@@ -784,6 +796,7 @@ export function creatureMat(map?: THREE.Texture, tint = '#fff', glow = true, rip
           s.vertexShader = inject(s.vertexShader, 'beginnormal_vertex', `${RIPPLE.body}
             objectNormal = normalize(objectNormal - vec3(cos(hemA), 0.0, -sin(hemA)) * (cos(hem1) * 1.86 - cos(hem2) * 1.9) * hemK / 0.3 * (dot(objectNormal.xz, vec2(sin(hemA), cos(hemA))) < 0.0 ? -1.0 : 1.0));`);
           s.vertexShader = inject(s.vertexShader, 'begin_vertex', 'transformed += hemO;');
+          s.vertexShader = inject(s.vertexShader, 'skinning_vertex', RIPPLE.pool);
         }
         if (!glow) {
           // Linings are seen only from inside the garment.
@@ -847,7 +860,7 @@ export function outlineMat(width: number, color = 0x2e211f, ripple?: Ripple) {
       s.vertexShader = inject(s.vertexShader, 'common', 'uniform float uW; attribute vec2 aFx;');
       s.vertexShader = s.vertexShader.replace('#include <begin_vertex>', // Thinner up close, so portraits keep a fine line.
         'vec3 transformed = position + normal * uW * clamp(distance(cameraPosition, modelMatrix[3].xyz) * 0.13, 0.22, 1.0) * (aFx.y < -0.5 ? -1.0 : 1.0);' + (ripple ? `${RIPPLE.body} transformed += hemO;` : ''));
-      if (ripple) s.vertexShader = inject(s.vertexShader, 'common', RIPPLE.head);
+      if (ripple) s.vertexShader = inject(inject(s.vertexShader, 'common', RIPPLE.head), 'skinning_vertex', RIPPLE.pool);
       s.fragmentShader = inject(s.fragmentShader, 'common', 'uniform float uFade;');
       s.fragmentShader = inject(s.fragmentShader, 'color_fragment', 'if (uFade > 0.05) discard;');
     },
@@ -960,6 +973,24 @@ export function uploadWorld(hf: Heightfield) {
   U.uSoilB.value = lin(hf.soilB, false, SOIL_N, false);
   hf.color = hf.soilA = hf.soilB = new Uint8Array(0);
   U.uDetail.value = U.uVeilT.value = detailTexture();
+}
+
+/** Shows a piece of land that has changed since the world was made. */
+export function patchWorld(renderer: THREE.WebGLRenderer, p: Patch) {
+  const put = (to: THREE.DataTexture | null, data: Float32Array | Uint8Array, half = 1) => {
+    if (!to) return;
+    const from = new THREE.DataTexture(data as Uint8Array<ArrayBuffer>, p.w / half, p.d / half, to.format as THREE.PixelFormat, to.type);
+    from.colorSpace = to.colorSpace;
+    from.needsUpdate = true;
+    renderer.copyTextureToTexture(from, to, null, new THREE.Vector2(p.i / half, p.j / half));
+    from.dispose();
+  };
+  put(U.uHeight.value, p.h);
+  put(U.uPath.value, p.path);
+  put(U.uGround.value, p.color);
+  put(U.uGData.value, p.data);
+  put(U.uSoilA.value, p.soilA, 2);
+  put(U.uSoilB.value, p.soilB, 2);
 }
 
 export interface PartOpts {

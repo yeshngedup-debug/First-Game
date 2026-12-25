@@ -4,7 +4,7 @@ import { rnd, Rng, TAU } from '../core/math';
 import { BOSSES, type Boss } from '../data/content';
 import type { Game } from '../game';
 import type { Enemy, Row } from '../systems/enemies';
-import { SHRINES, SECT, TOWN, VILLAGE } from '../world/layout';
+import { HOME, SHRINES, SECT, TOWN, VILLAGE } from '../world/layout';
 import { short } from './pose';
 import type { RiftNow } from './realm';
 
@@ -118,9 +118,10 @@ export class Herd {
       if (Math.hypot(x - p.x, z - p.z) < (this.packs.has(id) ? b : a)) out.push(id);
     };
     if (!g.started) return out;
-    g.enemies.camps.forEach((c, i) => near(`c${i}`, c.x, c.z));
+    // Beasts keep away from ground that a sect has settled.
+    g.enemies.camps.forEach((c, i) => !g.world.landAt(c.x, c.z, 104) && near(`c${i}`, c.x, c.z));
     const { sect } = g.realm.me;
-    if (sect) near(`s${sect.id}`, SECT.x, SECT.z, 170, 190);
+    if (sect && g.sect.at) near(`s${sect.id}`, HOME.x, HOME.z, 170, 190);
     if (this.rift.now) near(`e${this.rift.now.id}`, this.rift.at.x, this.rift.at.z, 170, 200);
     return out.slice(0, 60);
   }
@@ -314,7 +315,7 @@ export class Rift {
     for (let i = 0; i < 500; i++) {
       const [a, r] = [rng.range(0, TAU), rng.range(230, 900)];
       const [px, pz] = [VILLAGE.x + Math.cos(a) * r, VILLAGE.z + Math.sin(a) * r];
-      if (!free([SECT, TOWN], px, pz, 200) || !free(SHRINES, px, pz, 60) || !free(BOSSES, px, pz, 90) || !free(g.enemies.camps, px, pz, 62) || !g.enemies.flat(px, pz)) continue;
+      if (!free([SECT, TOWN], px, pz, 200) || g.world.landAt(px, pz, 200) || !free(SHRINES, px, pz, 60) || !free(BOSSES, px, pz, 90) || !free(g.enemies.camps, px, pz, 62) || !g.enemies.flat(px, pz)) continue;
       [x, z] = [px, pz];
       break;
     }

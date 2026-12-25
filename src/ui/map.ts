@@ -1,7 +1,8 @@
 import chart from '../assets/ui/chart.webp?url';
 import { BOSSES, GUARDIANS, WONDERS } from '../data/content';
+import { SKYSEAT } from '../data/war';
 import type { Game } from '../game';
-import { HALF, SECT, SHRINES, SIZE } from '../world/layout';
+import { HALF, HOME, SHRINES, SIZE } from '../world/layout';
 
 /** The painted chart of the world, and the round window on it that the compass shows. */
 export class MapArt {
@@ -42,6 +43,14 @@ export class MapArt {
       if (s.found.includes(w.id)) dot(w.x, w.z, 6, '#ffd36a');
       else if (s.deeds.includes(`heard:${w.id}`)) dot(w.x, w.z, 4.6, '#fff4d8');
     }
+    // The sects: a square court with its name's colour, the hero's own the brightest.
+    for (const q of this.lands()) {
+      const [a, b] = at(q.x, q.z);
+      c.beginPath();
+      c.rect(a - 6.5, b - 6.5, 13, 13);
+      ink(q.mine ? '#63f0cd' : '#c9a24a');
+      if (q.war) this.pulse(c, a, b);
+    }
     for (const p of this.g.partners.list) dot(p.pos.x, p.pos.z, 7, p.def.color);
     const { realm } = this.g;
     if (realm.on) {
@@ -57,8 +66,33 @@ export class MapArt {
         const dao = id === realm.me.dao?.id, team = realm.mate(id);
         dot(x, z, dao || team ? 7.5 : 5.4, dao ? '#ff9db4' : team ? '#7fc4ff' : '#f6fff2');
       }
+      for (const q of realm.blood.marks.values()) if (q.id !== realm.id) {
+        const [a, b] = at(q.pos.x, q.pos.z);
+        this.pulse(c, a, b);
+        gem(q.pos.x, q.pos.z, 9.5, '#ff2c1e');
+      }
     }
-    if (this.g.invasion.state !== 'calm') dot(SECT.x, SECT.z, 14, 'rgba(230,60,60,.6)');
+    if (this.g.invasion.state !== 'calm') dot(HOME.x, HOME.z, 14, 'rgba(230,60,60,.6)');
+  }
+
+  /** A red ring that widens and fades: blood is shed there. */
+  private pulse(c: CanvasRenderingContext2D, a: number, b: number) {
+    const k = (this.g.time * 0.8) % 1;
+    c.beginPath();
+    c.arc(a, b, 10 + 22 * k, 0, 7);
+    c.strokeStyle = `rgba(255,44,30,${(1 - k).toFixed(2)})`;
+    c.lineWidth = 5;
+    c.stroke();
+  }
+  /** Where sects stand, the hero's own among them. */
+  lands() {
+    const { realm, sect, state } = this.g;
+    const at = (q: { x: number; z: number }, id: number, name: string, mine: boolean, palace = false) => ({ x: q.x, z: q.z, name, mine, palace, war: realm.wars.all.some((w) => w.b === id && w.palace === palace) });
+    const all = realm.lands.filter((q) => q.at && q.id !== realm.me.sect?.id).map((q) => at(q.at!, q.id, q.name, false));
+    if (sect.at) all.push(at(sect.at, realm.me.sect?.id ?? 0, state.s.sect.name, true));
+    const q = realm.lands.find((o) => o.palace);
+    if (q) all.push(at(SKYSEAT, q.id, q.name, q.id === realm.me.sect?.id, true));
+    return all;
   }
 
   /** Round, north up. `half` is the canvas radius, `range` the metres it reaches. */
@@ -104,8 +138,8 @@ export class MapArt {
       c.stroke();
       c.fill();
     }
-    const m = g.quests.mark;
-    if (m) {
+    // What lies beyond the rim is shown on it.
+    const rim = (m: { x: number; z: number }, r: number, fill: string, line: string) => {
       let dx = (m.x - p.x) * k;
       let dz = (m.z - p.z) * k;
       const d = Math.hypot(dx, dz);
@@ -114,13 +148,15 @@ export class MapArt {
         dz *= (half - 15) / d;
       }
       c.beginPath();
-      c.arc(half + dx, half + dz, 9, 0, 7);
-      c.fillStyle = '#ffd36a';
-      c.strokeStyle = '#7a1f16';
+      c.arc(half + dx, half + dz, r, 0, 7);
+      c.fillStyle = fill;
+      c.strokeStyle = line;
       c.lineWidth = 4;
       c.stroke();
       c.fill();
-    }
+    };
+    if (g.quests.mark) rim(g.quests.mark, 9, '#ffd36a', '#7a1f16');
+    for (const q of g.realm.blood.marks.values()) if (q.id !== g.realm.id) rim(q.pos, 11, '#ff2c1e', '#fff0d8');
     // The player.
     c.translate(half, half);
     c.rotate(Math.PI - g.player.yaw);

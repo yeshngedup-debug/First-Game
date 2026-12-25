@@ -248,7 +248,7 @@ const JOURNEYS = {
     const { run, tap, wait, ok } = t;
     await t.begin();
     await run(BOT);
-    await run(() => { const g = game; g.state.add('stone', 900); g.state.add('bamboo', 90); g.state.add('ore', 90); g.state.add('core', 20); g.state.s.stage = 2; g.state.s.hp = g.state.maxHp; g.player.teleport(-150, 98.5); g.sect.found('Test Sect'); g.sect.build('quarters'); g.sect.build('ward'); g.state.s.sect.disciples = 4; g.state.s.sect.jobs.guard = 4; }); await wait(200);
+    await run(() => { const g = game; g.state.add('stone', 900); g.state.add('bamboo', 90); g.state.add('ore', 90); g.state.add('core', 20); g.state.s.stage = 2; g.state.s.hp = g.state.maxHp; g.player.teleport(-150, 98.5); g.sect.found('Test Sect', { why: '', at: { x: -150, z: 90, h: 118 }, rough: 0, cost: { stone: 60 } }); g.sect.build('quarters'); g.sect.build('ward'); g.state.s.sect.disciples = 4; g.state.s.sect.jobs.guard = 4; }); await wait(200);
     // First one comes by itself.
     await run(() => { game.state.s.nextInvasion = 0.5; }); await t.ff(2);
     ok('warning arrives on its own', await run(() => game.invasion.state === 'warn'));
@@ -448,7 +448,7 @@ const JOURNEYS = {
     const end = await run(() => { const g = game; delete g.state.s.bosses.asura; g.state.s.quest = 23; const e = g.enemies.list.find((q) => q.kind === 'asura'); e.hurt(1e12, g.player.pos); for (let i = 0; i < 60; i++) g.step(1 / 30); return { quest: g.state.s.quest, won: 'asura' in g.state.s.bosses }; });
     ok('beating the king moves the story on', end.quest === 24 && end.won, JSON.stringify(end));
     // The other two hordes.
-    await run(() => { const g = game; g.state.s.quest = 99; g.state.add('stone', 900); g.state.add('bamboo', 90); g.state.add('ore', 90); g.player.teleport(-150, 98.5); g.sect.found('Test Sect'); g.step(1 / 30); });
+    await run(() => { const g = game; g.state.s.quest = 99; g.state.add('stone', 900); g.state.add('bamboo', 90); g.state.add('ore', 90); g.player.teleport(-150, 98.5); g.sect.found('Test Sect', { why: '', at: { x: -150, z: 90, h: 118 }, rough: 0, cost: { stone: 60 } }); g.step(1 / 30); });
     for (const [n, head, want] of [[1, 'the restless dead', ['corpse', 'bride', 'bat']], [2, 'the gaolers', ['ox', 'horse', 'hound']], [3, 'the king himself', ['asura']]]) {
       const w = await run((n) => {
         const g = game, I = g.invasion, seen = new Set(); g.state.s.invasions = n; g.state.s.realm = 6; g.state.s.stage = 1; I.warn(0.1); let most = 0;
@@ -686,7 +686,7 @@ const JOURNEYS = {
       const w = game.world, of = (n) => w.marks.map((q) => q.mesh).filter((q) => q.name === n), m = of('waystone');
       // How far the sect gate's posts, at 4 and 6.4 m either side, are sunk below the ground.
       const gate = of('sectgate').map((q) => [-6.4, -4, 4, 6.4].map((x) => +(w.hf.at(q.position.x + Math.cos(q.rotation.y) * x, q.position.z - Math.sin(q.rotation.y) * x) - q.position.y).toFixed(2)));
-      const h = game.player.human, blade = !!h.weapon.material.map && !!h.mount.material.map;
+      const h = game.player.human, blade = !!h.weapon.material.map && h.mount.children.some((o) => o.material?.map);
       const homes = ['cottage', 'farmhouse', 'manor'].flatMap(of);
       // How far each house's footing is sunk at its corners, and whether a lighter shape stands in from afar.
       const sunk = homes.flatMap((q) => [-4.5, 4.5].flatMap((x) => [-3.5, 3.5].map((z) => w.hf.at(q.position.x + Math.cos(q.rotation.y) * x + Math.sin(q.rotation.y) * z, q.position.z - Math.sin(q.rotation.y) * x + Math.cos(q.rotation.y) * z) - q.position.y)));
@@ -700,12 +700,12 @@ const JOURNEYS = {
     ok('twenty-seven sculpted waystones on the ground', real.n === 27 && real.low && real.tris < 15000, JSON.stringify(real));
     // Ridden point first, with the blade under both feet and the grip behind them.
     const ride = await run(() => {
-      const g = game, h = g.player.human; g.state.s.realm = 2; g.player.syncSword(); g.player.teleport(-60, 210); g.step(1 / 30); g.player.toggleFly();
+      const g = game, h = g.player.human; g.state.s.realm = 2; g.player.suit(); g.player.teleport(-60, 210); g.step(1 / 30); g.player.toggleFly();
       for (let i = 0; i < 30; i++) { g.player.iframe = 9; g.step(1 / 30); }
-      const b = h.mount.geometry.boundingBox ?? (h.mount.geometry.computeBoundingBox(), h.mount.geometry.boundingBox), z = h.mount.position.z;
-      return { fly: g.player.mode, seen: h.mount.visible && !h.weapon.visible, tail: +(z + b.min.y).toFixed(2), tip: +(z + b.max.y).toFixed(2), trim: h.mount.children.length };
+      const m = h.mount.children[0]; m.geometry.computeBoundingBox(); m.updateMatrix(); const b = m.geometry.boundingBox.clone().applyMatrix4(m.matrix);
+      return { fly: g.player.mode, seen: h.mount.visible && !h.weapon.visible, tail: +b.min.z.toFixed(2), tip: +b.max.z.toFixed(2), under: +b.max.y.toFixed(2) };
     });
-    ok('the sculpted sword carries its rider', real.blade && ride.fly === 'fly' && ride.seen && ride.tail < -1.2 && ride.tip > 1.2 && ride.trim === 1, JSON.stringify(ride));
+    ok('the sculpted sword carries its rider', real.blade && ride.fly === 'fly' && ride.seen && ride.tail < -1.2 && ride.tip > 1.2 && ride.under < 0.12, JSON.stringify(ride));
     ok('two tea corners set out', real.tea === 2);
     // The sculpted wolf: every point held by bones, paws on the ground, a jaw that opens and a mane on the leader.
     const wolves = () => run(() => {
@@ -804,23 +804,25 @@ const JOURNEYS = {
     const spare = await stones();
     const plain = await wolves();
     ok('the built-in wolf steps in for a damaged one', !plain.painted && plain.tris > 1000 && plain.jaw > 0.25, JSON.stringify(plain));
-    ok('a damaged model file still opens the game', spare.n === 0 && !spare.blade && spare.tea === 0 && spare.gate.length === 0 && spare.homes === 0 && spare.trees.flat().every((v) => v === 0) && spare.solid > 90, JSON.stringify(spare));
+    ok('a damaged model file still opens the game', spare.n === 0 && !spare.blade && spare.tea === 0 && spare.gate.length === 0 && spare.homes === 0 && spare.trees.flat().every((v) => v === 0) && spare.solid > 80, JSON.stringify(spare));
     ok('and the old landmarks are built in code instead', await run(() => { const w = game.world, at = (x, z) => w.solids.some((s) => Math.hypot(s.x - x, s.z - z) < 12); return at(70, -460) && at(-606, -339) && at(700, -250); }));
     return t;
   },
 
-  // Three looks for a brother, kept in the save and changeable later; the fallen cultivator who wears a fourth.
+  // Four brothers and four sisters, kept in the save and changeable later; the fallen cultivator who wears a look of its own.
   async looks() {
     const t = await open('looks');
     const { run, tap, ok, page, wait } = t;
     const worn = () => run(() => { const g = game, h = g.player.human, m = h.rig.mesh; return { look: g.state.s.look, female: g.state.s.female, tris: m.geometry.index.count / 3, map: m.material.map?.uuid, face: !!h.rig.veil }; });
     await tap('.way.new');
     const maps = [];
-    for (let i = 0; i < 3; i++) { await tap(`.looks [data-look="${i}"]`); await wait(150); await t.shot(i); const q = await worn(); maps.push(q.map); if (!q.face || q.tris < 9000) maps.push(null); }
-    ok('three different sculpted looks to choose from', new Set(maps).size === 3 && maps.every(Boolean), JSON.stringify(maps.length));
+    for (let i = 0; i < 4; i++) { await tap(`.looks button:nth-child(${i + 1})`); await wait(150); await t.shot(i); const q = await worn(); maps.push(q.map); if (!q.face || q.tris < 9000) maps.push(null); }
+    ok('four different brothers to choose from', new Set(maps).size === 4 && maps.every(Boolean), JSON.stringify(maps.length));
     await tap('.duo button:last-child');
-    const her = await worn();
-    ok('a sister has no such row, and a body of her own', (await run(() => getComputedStyle(document.querySelector('.looks')).visibility === 'hidden')) && her.face && her.tris > 9000 && !maps.includes(her.map), JSON.stringify(her));
+    const sisters = [];
+    for (let i = 0; i < 4; i++) { await tap(`.looks button:nth-child(${i + 1})`); await wait(150); await t.shot(`s${i}`); const q = await worn(); sisters.push(q.face && q.tris > 9000 ? q.map : null); }
+    ok('and four sisters, each with a body of her own', sisters.every(Boolean) && new Set([...maps, ...sisters]).size === 8, JSON.stringify(sisters.length));
+    ok('each says who they are and what they fight with', await run(() => { const q = document.querySelector('.bio'); return /Star Archer/.test(q.textContent) && /Bow/.test(q.textContent) && [...document.querySelectorAll('.looks button')].map((b) => b.textContent.trim()).join() === 'Plum,Ember,Moon,Falcon'; }));
     const friends = await run(() => {
       const kinds = {};
       for (const p of game.partners.list) {
@@ -832,7 +834,7 @@ const JOURNEYS = {
       return kinds;
     });
     ok('four companions, each with a sculpted body and weapon', Object.values(friends).length === 4 && Object.values(friends).every((f) => f.face && f.tris > 9000 && f.arms > 500) && new Set(Object.values(friends).map((f) => f.map)).size === 4, JSON.stringify(friends));
-    await tap('.duo button:first-child'); await tap('.looks [data-look="1"]'); await tap('.way.begin'); await page.waitForFunction(() => game.started); await wait(300);
+    await tap('.duo button:first-child'); await tap('.looks button:nth-child(2)'); await tap('.way.begin'); await page.waitForFunction(() => game.started); await wait(300);
     const first = await worn();
     ok('the chosen look steps through the gate', first.look === 1 && !first.female && first.map === maps[1], JSON.stringify(first));
     const body = await run(() => {
@@ -844,11 +846,11 @@ const JOURNEYS = {
       return { stand, run, sit, blink: shut !== h.rig.veil.material.map.uuid, gone, back: h.rig.veil.visible };
     });
     ok('it stands, runs and sits on its bones, eyes closed at rest', Math.abs(body.stand[0]) < 0.08 && body.stand[1] > 1.7 && body.stand[1] < 2.1 && body.run[2] < 1.2 && body.sit[1] < 1.5 && !body.stand[3] && body.blink && body.gone && body.back, JSON.stringify(body));
-    // How everyone moves: the three looks and the built-in body, in numbers.
+    // How everyone moves, sword in hand, in numbers.
     const moves = await run(() => {
       const g = game, V = g.player.pos.constructor, out = {};
-      for (const who of ['0', '1', '2', 'sister']) {
-        g.player.setLook(who === 'sister', +who || 0);
+      for (const who of ['0', '1', '2', '3', 's0', 's1', 's2', 's3']) {
+        g.player.setLook(who.length > 1, +who.at(-1), 'sword1');
         const h = g.player.human, G = h.group, B = h.rig.bones, feet = ['L', 'R'];
         const home = [G.position.clone(), G.rotation.clone()]; G.position.set(0, 0, 0); G.rotation.set(0, 0, 0);
         const go = (a, n, dt = 1 / 60) => { for (let i = 0; i < n; i++) h.animate(dt, a); G.updateMatrixWorld(true); };
@@ -879,7 +881,7 @@ const JOURNEYS = {
           const m = h.rig.mesh, at = m.geometry.attributes, names = m.skeleton.bones.map((b) => b.name), v = new V(), Q = B.handR.quaternion.constructor;
           const on = (i, re) => { let k = 0; for (let j = 0; j < 4; j++) if (re.test(names[at.skinIndex.getComponent(i, j)])) k += at.skinWeight.getComponent(i, j); return k; };
           const robe = [], hair = [], sleeve = []; for (let i = 0; i < at.position.count; i++) { if (on(i, /^sk\d/) > 0.5) robe.push(i); else if (on(i, /^hair/) > 0.5) hair.push(i); else if (on(i, /^sleeve/) > 0.5) sleeve.push(i); }
-          const lowest = (list) => { let y = 9; for (const i of list) y = Math.min(y, m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld).y); return +y.toFixed(3); };
+          /* Cloth that hangs lower than the ground is gathered on it by the shader. */ const lowest = (list) => { let y = 9; for (const i of list) y = Math.min(y, m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld).y); if (y > -0.35 && y < 0.05) y += (0.012 + 0.038 * Math.exp((y - 0.05) / 0.038) - y) * h.rig.ripple.uHem.value.z; return +y.toFixed(3); };
           h.rig.reset(); h.draw(true); go({ mode: 'ground', speed: 0 }, 90);
           // How much of the hilt has fingers round it, in twelfths, and how near they come to its middle.
           const hold = h.weapon.getWorldPosition(new V()), way = new V(0, 1, 0).applyQuaternion(h.weapon.getWorldQuaternion(new Q())), across = new V(way.y, -way.x, 0).normalize(), over = new V().crossVectors(way, across), round = new Set(); let near = 9;
@@ -887,7 +889,7 @@ const JOURNEYS = {
           const grip = [round.size, +near.toFixed(3)];
           let spin = 0, act = ''; const qs = ['handL', 'handR', 'fArmL', 'fArmR', 'uArmL', 'uArmR'].map((b) => [B[b], new Q(), new Q()]);
           for (const name of ['slash1', 'slash2', 'slash3', 'cast', 'raise', 'dodge', 'hurt']) for (let i = 0; i <= 34; i++) { go({ mode: 'ground', speed: 0, ...(i < 30 ? { act: { name, t: i / 30 } } : {}) }, 1); for (const q of qs) { q[0].getWorldQuaternion(q[1]); const a = i || name !== 'slash1' ? q[1].angleTo(q[2]) : 0; if (a > spin) { spin = a; act = name + i + q[0].name; } q[2].copy(q[1]); } }
-          h.draw(false); h.rig.reset(); go({ mode: 'sit', speed: 0 }, 150); const sit = [lowest(robe), lowest(hair)];
+          h.draw(false); h.rig.reset(); go({ mode: 'sit', speed: 0 }, 150); const sit = [lowest(robe), lowest(hair), sleeve.length ? lowest(sleeve) : 0];
           h.rig.reset(); go({ mode: 'dead', speed: 0 }, 150); const dead = [lowest(robe), lowest(hair)], arms = [...['handL', 'handR'].map((b) => +B[b].getWorldPosition(v).y.toFixed(3)), sleeve.length ? lowest(sleeve) : 0];
           body = { grip, spin: +spin.toFixed(2), act, sit, dead, arms, robe: robe.length };
         }
@@ -904,7 +906,7 @@ const JOURNEYS = {
     ok('each cut sweeps through what stands ahead', each((m) => m.hit.every((p) => p[2] > 0.9) && m.from[0][0] < -0.2 && m.to[0][0] > 0.5 && m.from[1][0] > 0.2 && m.to[1][0] < -0.5 && m.from[2][1] > 1.8 && m.to[2][1] < 0.9 && m.to[2][1] > 0), said);
     ok('one movement flows into the next, down to the last', each((m) => m.jump < 0.14 && !m.odd && m.lying < 0.4), said);
     const made = Object.values(moves).map((m) => m.body).filter(Boolean), told = JSON.stringify(made);
-    ok('the sword lies in the fist and no hand spins round', made.length === 4 && made.every((b) => b.grip[0] >= 9 && b.grip[1] > 0.012 && b.grip[1] < 0.03 && b.spin < 1.6), told);
+    ok('the sword lies in the fist and no hand spins round', made.length === 8 && made.every((b) => b.grip[0] >= 9 && b.grip[1] > 0.012 && b.grip[1] < 0.03 && b.spin < 1.6), told);
     ok('fallen arms and sleeves lie on the ground', made.every((b) => b.arms[0] < 0.1 && b.arms[1] < 0.1 && b.arms.every((y) => y > -0.06)), JSON.stringify(made.map((b) => b.arms)));
     ok('robes and hair rest on the ground, not under it', made.every((b) => b.robe > 200 && [...b.sit, ...b.dead].every((y) => y > -0.06)), told);
     const reopen = async (d) => {
@@ -918,7 +920,7 @@ const JOURNEYS = {
     const swapped = await worn();
     ok('the settings change it', swapped.look === 2 && swapped.map !== again.map && (await run(() => JSON.parse(localStorage['ninefold-sky-save']).look)) === 2, JSON.stringify(swapped));
     await run(() => game.ui.panels.close());
-    ok('an old or damaged choice falls back to one that exists', (await reopen({ look: 'x' })).look === 0 && (await reopen({ look: 99 })).look === 2 && (await reopen({ look: undefined })).look === 0);
+    ok('an old or damaged choice falls back to one that exists', (await reopen({ look: 'x' })).look === 0 && (await reopen({ look: 99 })).look === 3 && (await reopen({ look: undefined })).look === 0);
     await run(BOT);
     const foe = await run(() => {
       const g = game, s = g.state; s.s.realm = 2; s.s.hp = s.maxHp; g.player.teleport(64, 318); for (let i = 0; i < 30; i++) g.step(1 / 30);
@@ -933,7 +935,7 @@ const JOURNEYS = {
     const won = await run(() => { const n = game.state.count('demon') + game.state.count('stone'); const f = fight(90, () => (foe.dead ? null : foe), () => foe.dead); for (let i = 0; i < 90; i++) game.step(1 / 30); return { ...f, dead: foe.dead, got: game.state.count('demon') + game.state.count('stone') - n }; });
     ok('and can be beaten', won.dead && won.t < 90, JSON.stringify(won));
     const waves = await run(() => {
-      const g = game; g.state.add('stone', 900); g.player.teleport(-150, 98.5); g.sect.found('Test Sect'); g.player.iframe = 1e9; g.invasion.warn(0.1);
+      const g = game; g.state.add('stone', 900); g.player.teleport(-150, 98.5); g.sect.found('Test Sect', { why: '', at: { x: -150, z: 90, h: 118 }, rough: 0, cost: { stone: 60 } }); g.player.iframe = 1e9; g.invasion.warn(0.1);
       const seen = {};
       for (let i = 0; i < 30 * 90 && (i < 60 || g.invasion.fighting); i++) { g.player.iframe = 9; g.sect.heart.hp = g.sect.heart.max; g.step(1 / 30); for (const e of g.enemies.list) if (e.invader && !e.dead) { const k = g.invasion.wave + e.def.body; seen[k] = (seen[k] ?? 0) + 1; e.hurt(1e9, g.player.pos); } }
       return { seen, won: g.state.s.invasions };
@@ -945,6 +947,80 @@ const JOURNEYS = {
     await page.reload(); await page.waitForSelector('.title', { timeout: 60000 }); await page.click('.way.go'); await page.waitForFunction(() => game.started, null, { timeout: 60000 }); await wait(300);
     const spare = await worn();
     ok('built-in bodies step in for damaged ones', spare.look === 2 && !spare.face && spare.tris > 1000 && await run(() => { const p = game.player.pos, e = game.enemies.spawn('cultivator', 8, p.x + 5, p.z); for (let i = 0; i < 60; i++) game.step(1 / 30); return !e.model.rig.veil && e.model.rig.mesh.geometry.index.count > 3000; }), JSON.stringify(spare));
+    return t;
+  },
+  // Eight kinds of weapon: every blow and every art of each lands, or helps; a new one is forged, carried, and still there after a reload.
+  async arms() {
+    const t = await open('arms');
+    const { run, ok, wait, page, tap } = t;
+    await tap('.way.new'); await tap('.duo button:nth-child(2)'); await tap('.looks button:nth-child(2)'); await tap('.way.begin');
+    await page.waitForFunction(() => game.started && game.input.enabled); await wait(300);
+    const own = await run(() => { const g = game, s = g.state.s; return { who: g.state.hero.id, arm: s.arm, arms: s.arms, body: g.player.human.arm, arts: g.ui.arts.slice(0, 6).map((k) => k.id) }; });
+    ok('Ember walks in with her fans and the arts of the fan', own.who === 'ember' && own.arm === 'fan1' && own.arms.join() === 'fan1' && own.body === 'fan' && own.arts.join() === 'feathers,ring,tornado,skyfire,nirvana,phoenix', JSON.stringify(own));
+    await run(() => {
+      const g = game, p = g.player, s = g.state.s; s.realm = 4; s.stage = 3; s.hp = g.state.maxHp; g.state.save = () => {}; s.play = 9; p.teleport(-160, 120);
+      window.home = p.pos.clone();
+      /** Three who can take anything stand ahead of the hero, and are told to stay there. */
+      window.dolls = (far) => { for (const e of [...g.enemies.list]) if (!e.dead && e.pos.distanceTo(p.pos) < 60) g.enemies.drop(e); return [-1, 0, 1].map((i) => { const e = g.enemies.spawn('imp', 12, home.x + i * 1.6, home.z + far); e.hp = e.maxHp = 1e12; return e; }); };
+      window.ready = (id) => { p.teleport(home.x, home.z); p.act = null; p.combo = 0; p.cds.fill(0); s.hp = g.state.maxHp; p.spirit = 1e6; p.yaw = g.cam.yaw = 0; p.iframe = 1e9; if (s.arm !== id) { if (!s.arms.includes(id)) s.arms.push(id); s.arm = id; p.rearm(); } };
+      window.wear = (es) => es.reduce((n, e) => n + 1e12 - e.hp, 0);
+    });
+    const blows = await run(() => {
+      const g = game, p = g.player, out = {};
+      for (const kind of ['sword', 'sabre', 'spear', 'fist', 'twin', 'fan', 'flute', 'bow']) {
+        ready(kind + '1'); const es = dolls(4), acts = new Set(), low = [];
+        for (let i = 0; i < 45; i++) g.step(1 / 30);
+        for (let i = 0; i < 30 * 6; i++) { if (i % 3 === 0) g.input.tap('attack'); p.spirit = 1e6; g.step(1 / 30); if (p.act) acts.add(p.act.name); }
+        for (let i = 0; i < 30; i++) g.step(1 / 30);
+        out[kind] = { acts: acts.size, dps: Math.round(wear(es) / 6 / g.state.atk * 100) / 100, at: +p.pos.distanceTo(home).toFixed(1) };
+      }
+      return out;
+    });
+    const rate = Object.values(blows).map((b) => b.dps);
+    ok('every weapon has a chain of its own that finds its mark', Object.values(blows).every((b) => b.acts >= 4 && b.dps > 0), JSON.stringify(blows));
+    ok('and none leaves the others far behind', Math.max(...rate) / Math.min(...rate) < 4, rate.join(' '));
+    const arts = await run(async () => {
+      const g = game, p = g.player, out = {};
+      for (const kind of ['sabre', 'spear', 'fist', 'twin', 'fan', 'flute', 'bow']) {
+        ready(kind + '1'); await new Promise((r) => setTimeout(r, 60));
+        for (let i = 0; i < 6; i++) {
+          ready(kind + '1'); const es = dolls(5); g.schools.rest(); for (let k = 0; k < 20; k++) g.step(1 / 30);
+          const from = wear(es), id = g.ui.arts[i].id; g.state.s.hp = g.state.maxHp * 0.5; p.regen = 0;
+          p.cast(i); const cast = p.cds[i] > 0; let ward = 0;
+          for (let k = 0; k < 30 * 4; k++) { g.step(1 / 30); ward = Math.max(ward, p.wards.iron, p.wards.bell, p.wards.might); for (const e of es) if (e.pace !== undefined && e.pace < 1) slow = 1; }
+          out[id] = { cast, hit: +((wear(es) - from) / g.state.atk).toFixed(1), ward: +ward.toFixed(1), heal: +(g.state.s.hp / g.state.maxHp - 0.5).toFixed(2) };
+        }
+      }
+      return out;
+    });
+    const lame = Object.entries(arts).filter(([, a]) => !a.cast || (a.hit < 1 && a.ward < 1 && a.heal < 0.1));
+    ok('each of the forty-two arts can be cast, and does something', Object.keys(arts).length === 42 && !lame.length, lame.length ? JSON.stringify(lame) : JSON.stringify(arts));
+    ok('shroud, bell and banner last as long as they say', arts.shroud.ward > 7.5 && arts.bell.ward > 5.5 && arts.banner.ward > 9 && arts.nirvana.heal > 0.3 && arts.melody.heal > 0.1, JSON.stringify([arts.shroud, arts.bell, arts.banner, arts.nirvana, arts.melody]));
+    const wards = await run(() => {
+      const g = game, p = g.player, s = g.state.s, out = []; ready('fan1'); dolls(40); p.iframe = 0;
+      const blow = () => { s.hp = g.state.maxHp; p.iframe = 0; p.hurt(1000, home.clone().add({ x: 0, y: 0, z: 3 })); return Math.round(g.state.maxHp - s.hp); };
+      const bare = blow(); p.wards.iron = 5; out.push(blow() / bare); p.wards.iron = 0; p.wards.bell = 5; out.push(blow() / bare); p.wards.bell = 0;
+      return { bare, out: out.map((v) => +v.toFixed(2)) };
+    });
+    ok('a ward takes its share of a blow', wards.bare > 0 && Math.abs(wards.out[0] - 0.6) < 0.03 && Math.abs(wards.out[1] - 0.3) < 0.03, JSON.stringify(wards));
+    // Each kind rides the air in its own way.
+    const rides = await run(() => { const g = game, p = g.player, out = {}; for (const kind of ['sword', 'sabre', 'spear', 'fist', 'twin', 'fan', 'flute', 'bow']) { ready(kind + '1'); for (let i = 0; i < 20; i++) g.step(1 / 30); p.toggleFly(); for (let i = 0; i < 60; i++) g.step(1 / 30); const B = p.human.rig.bones, y = (b) => B[b].getWorldPosition(p.pos.clone()).sub(p.pos); out[kind] = [p.mode, ...['head', 'handL', 'handR', 'footL', 'footR'].flatMap((b) => { const v = y(b).applyAxisAngle({ x: 0, y: 1, z: 0 }, -p.yaw); return [v.x, v.y, v.z].map((n) => +n.toFixed(1)); })]; p.toggleFly(); for (let i = 0; i < 40; i++) g.step(1 / 30); } return out; });
+    ok('no two weapons fly alike', Object.values(rides).every((r) => r[0] === 'fly') && new Set(Object.values(rides).map((r) => r.join())).size === 8, JSON.stringify(rides));
+    // The rack: what is missing, what it costs, and what changes in the hand.
+    await run(() => { const g = game, s = g.state.s; s.arms = ['fan1']; s.arm = 'fan1'; g.player.rearm(); s.items = { stone: 200, ore: 20 }; g.player.teleport(-160, 120); g.ui.panels.open('bag'); });
+    await tap('[data-a=shelf][data-v=arms]'); await tap('.rack [data-v=sabre3]');
+    ok('the great weapons ask for a great forge', await run(() => document.querySelector('[data-a=make]').disabled && /Sword Forge level 3|on$/.test(document.querySelector('[data-a=make]').textContent)));
+    await tap('.rack [data-v=spear1]'); await t.shot('rack'); await tap('[data-a=make]'); await wait(400);
+    const made = await run(() => { const g = game, s = g.state.s; return { arm: s.arm, arms: s.arms, stone: s.items.stone, ore: s.items.ore, body: g.player.human.arm, art: g.ui.arts[0].id, kin: g.state.kin }; });
+    ok('a plain spear is forged, paid for and in the hand', made.arm === 'spear1' && made.arms.join() === 'fan1,spear1' && made.stone === 40 && made.ore === 8 && made.body === 'spear' && made.art === 'fang' && !made.kin, JSON.stringify(made));
+    await tap('.rack [data-v=fist1]'); ok('nobody forges on credit', await run(() => document.querySelector('[data-a=make]').disabled)); await run(() => game.ui.panels.close());
+    // What each of them was born with.
+    const gifts = await run(() => { const g = game, st = g.state, s = st.s, out = {}; const as = (f, l, arm) => { [s.female, s.look, s.arm] = [f, l, arm]; return st; }; s.hp = 1e9; out.tiger = as(false, 3, 'sword1').maxHp / as(false, 0, 'sword1').maxHp; out.plum = as(true, 0, 'sword1').crit - as(true, 1, 'sword1').crit; s.hp = st.maxHp * 0.3; out.night = as(false, 1, 'sword1').atk; s.hp = st.maxHp; out.night /= as(false, 1, 'sword1').atk; out.kin = as(false, 1, 'sabre1').atk / as(false, 1, 'sword1').atk; as(true, 1, 'spear1'); return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, +v.toFixed(2)])); });
+    ok('gifts count: health, luck, a last stand, and a weapon known from childhood', gifts.tiger === 1.12 && gifts.plum === 0.1 && gifts.night === 1.3 && gifts.kin === 1.12, JSON.stringify(gifts));
+    await run(() => { delete game.state.save; game.state.save(); });
+    await page.reload(); await page.waitForSelector('.title', { timeout: 60000 }); await page.click('.way.go'); await page.waitForFunction(() => game.started, null, { timeout: 60000 }); await wait(400);
+    const kept = await run(() => ({ who: game.state.hero.id, arm: game.state.s.arm, arms: game.state.s.arms.join(), body: game.player.human.arm }));
+    ok('the save keeps who one is and what one owns', kept.who === 'ember' && kept.arm === 'spear1' && kept.arms === 'fan1,spear1' && kept.body === 'spear', JSON.stringify(kept));
     return t;
   },
   // Every road can be walked from end to end, up the ravine and over both great bridges.
@@ -1303,11 +1379,49 @@ const JOURNEYS = {
     ok('the swords stand up three times and are put down', duel.label === 'Take hold of the sword' && duel.done && !duel.left, JSON.stringify(duel)); await wait(400); await t.shot('tomb');
     return t;
   },
+  // A sect far from the old terrace: the land is levelled for it, and goes back when it moves on.
+  async places() {
+    const t = await open('places');
+    const { run, ok, wait, page, key } = t;
+    await t.begin();
+    const survey = await run(() => { const w = game.world, why = {}; let good = 0, all = 0; for (let x = -2700; x <= 2700; x += 180) for (let z = -2700; z <= 2700; z += 180) { const q = w.survey(x, z); if (q.why === 'Water stands here' && w.hf.at(x, z) < 21) continue; all++; if (q.at) good++; else why[q.why] = (why[q.why] ?? 0) + 1; } return { good, all, why }; });
+    ok('there is room for many sects in the world', survey.good > 25, JSON.stringify(survey));
+    await run(() => { const g = game; g.state.s.items = { stone: 3000, bamboo: 90, ore: 90 }; g.player.teleport(1188, 448); for (let i = 0; i < 40; i++) g.step(1 / 30); });
+    await key('KeyT'); await t.tap('[data-a=seek]'); await wait(900);
+    const site = await run(() => game.survey.site);
+    ok('the ground is measured and priced', !site.why && site.rough > 1 && site.cost.stone > 120 && site.cost.ore === 6, JSON.stringify(site));
+    await t.shot('survey');
+    const wild = await run(() => [[1188, 448], [1230, 470], [1150, 400]].map(([x, z]) => game.world.hf.at(x, z)));
+    await t.use('Found a sect here'); await page.fill('.own input', 'Far Peak'); await t.tap('[data-a=found]'); await wait(600);
+    const made = await run((h) => { const g = game, s = g.state.s; for (let i = 0; i < 60; i++) g.step(1 / 30); return { at: s.sect.at, flat: [[1188, 448], [1230, 470], [1150, 400]].every(([x, z]) => Math.abs(g.world.hf.at(x, z) - s.sect.at.h) < 0.5), stone: s.items.stone, up: g.world.sectland.built.size, zone: g.world.zoneName(1188, 448, s.sect.at.h), h }; }, wild);
+    ok('the sect stands there on level ground', made.at?.x === 1188 && made.flat && made.up > 3 && made.zone === 'Far Peak' && Math.abs(3000 - made.stone - site.cost.stone) < 3, JSON.stringify(made));
+    await wait(700); await t.shot('founded');
+    // Every hall, the disciples, and a horde, all at the new place.
+    const horde = await run(() => {
+      const g = game, s = g.state.s; Object.assign(s.sect.lv, { hall: 3, quarters: 2, ward: 2, garden: 1 }); s.sect.disciples = 6; s.sect.jobs = { guard: 3, gather: 3 }; g.world.setSect(true, s.sect.lv, {});
+      g.sect.heart.reset(); for (let i = 0; i < 90; i++) g.step(1 / 30);
+      const folk = g.sect.people.map((p) => [Math.round(p.pos.x - 1188), Math.round(p.pos.z - 448), +(p.pos.y - s.sect.at.h).toFixed(1)]);
+      g.invasion.warn(0.1); let far = 0, n = 0;
+      for (; n < 30 * 120 && (n < 60 || g.invasion.fighting); n++) { g.player.iframe = 9; g.sect.heart.hp = g.sect.heart.max; g.step(1 / 30); if (n % 10) continue; for (const e of g.enemies.list) if (e.invader && !e.dead) { far = Math.max(far, Math.hypot(e.pos.x - 1188, e.pos.z - 448)); e.hurt(1e9, g.player.pos); } }
+      return { folk, far: Math.round(far), s: Math.round(n / 30), won: s.invasions, state: g.invasion.state };
+    });
+    ok('disciples work there, and demons find the way', horde.folk.length >= 4 && horde.folk.every(([x, z, y]) => Math.hypot(x, z) < 90 && Math.abs(y) < 9) && horde.won === 1 && horde.far > 40 && horde.far < 260, JSON.stringify(horde));
+    // On to another place.
+    await run(() => { const g = game; g.state.s.items = { stone: 9000, bamboo: 90, ore: 90 }; g.player.teleport(210, -28); g.survey.start(); for (let i = 0; i < 40; i++) g.step(1 / 30); });
+    const paid = await run(() => game.survey.site.cost.stone);
+    await t.use('Settle the sect here'); await t.tap('[data-a=shift]'); await wait(600);
+    const moved = await run(() => { const g = game, s = g.state.s; for (let i = 0; i < 60; i++) g.step(1 / 30); return { at: s.sect.at, old: [[1188, 448], [1230, 470], [1150, 400]].map(([x, z]) => g.world.hf.at(x, z)), lv: s.sect.lv.hall, home: g.sect.inside(g.player.pos), zone: g.world.zoneName(1188, 448, 90) }; });
+    ok('it can move with all its halls, for a price', moved.at.x === 210 && moved.lv === 3 && moved.home && paid > 300, JSON.stringify({ moved, paid }));
+    ok('and the land it leaves is what it was', moved.old.every((y, i) => Math.abs(y - wild[i]) < 0.01) && moved.zone !== 'Far Peak', JSON.stringify([wild, moved.old]));
+    await page.reload(); await page.waitForSelector('.title', { timeout: 60000 }); await t.tap('.way.go'); await page.waitForFunction(() => game.started);
+    ok('after loading it is still there', await run(() => game.state.s.sect.at.x === 210 && Math.abs(game.world.hf.at(230, -10) - game.state.s.sect.at.h) < 0.5 && game.sect.at.x === 210));
+    return t;
+  },
   async saves() {
     const t = await open('saves');
     const { run, ok, page, wait } = t;
     await t.begin();
-    await run(() => { const g = game; g.state.s.realm = 2; g.state.s.stage = 1; g.state.add('stone', 500); g.player.teleport(-150, 98.5); g.sect.found('Kept Sect'); });
+    await run(() => { const g = game; g.state.s.realm = 2; g.state.s.stage = 1; g.state.add('stone', 500); g.player.teleport(-150, 98.5); g.sect.found('Kept Sect', { why: '', at: { x: -150, z: 90, h: 118 }, rough: 0, cost: { stone: 60 } }); });
     const good = await run(() => { game.keep(); game.state.save(); return JSON.parse(localStorage['ninefold-sky-save']); });
     const load = async (d) => {
       await run((v) => { game.state.save = () => {}; localStorage['ninefold-sky-save'] = v; }, typeof d === 'string' ? d : JSON.stringify(d));

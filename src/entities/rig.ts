@@ -52,7 +52,7 @@ export class Rig {
     this.tgt = new Float32Array(defs.length * 3);
     this.group.updateMatrixWorld(true);
     const robe = this.names.filter((n) => /^sk\d/.test(n)).map((n) => this.names.indexOf(n));
-    if (opts.map && robe.length) this.ripple = { uWave: { value: new THREE.Vector3() }, uHem: { value: new THREE.Vector2(Math.min(...robe) - 0.5, Math.max(...robe) + 0.5) } };
+    if (opts.map && robe.length) this.ripple = { uWave: { value: new THREE.Vector3() }, uHem: { value: new THREE.Vector3(Math.min(...robe) - 0.5, Math.max(...robe) + 0.5, 0) } };
     const { map, relief, stuff } = opts;
     const { mat, fx, uEmber, uDye, uHue } = map && relief && stuff ? fiendMat(map, relief, stuff, opts.tint) : { ...creatureMat(map, opts.tint, opts.glow, this.ripple, opts.skin), uEmber: { value: 1 }, uDye: undefined, uHue: undefined };
     this.dye = uDye;

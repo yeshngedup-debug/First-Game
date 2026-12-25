@@ -4,12 +4,18 @@ import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'nod
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { BUILDINGS, ITEMS, JOBS, MAX_BUILDING, REALMS, raiseCost } from '../src/data/content.ts';
+import { barred, isCloudrest, might, siteCost } from '../src/data/sects.ts';
+import { SECT as CLOUDREST } from '../src/world/layout.ts';
+import { Blood } from './blood.mjs';
+import { Wars } from './war.mjs';
 
 /** Goes up whenever the game and the realm could no longer understand each other. */
-export const PROTO = 1;
+export const PROTO = 4;
 const derive = promisify(scrypt);
 const NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N}]|[ '-](?=[\p{L}\p{N}])){1,17}$/u;
 const SECT = /^[\p{L}\p{N}](?:[\p{L}\p{N}]|[ '-](?=[\p{L}\p{N}])){2,25}$/u;
+/** One of the twenty-four things people fight with. */
+const WEAPON = /^(?:sword|sabre|spear|fist|twin|fan|flute|bow)[123]$/;
 const [TEAM, SECTSIZE, PUPILS, STALLS] = [5, 40, 3, 6];
 /** Metres within which people see each other, and within which they hear each other. */
 const [SIGHT, EARSHOT] = [230, 60];
@@ -19,13 +25,13 @@ const [PEACE, FIRST, HORNS] = [15 * MIN, 7 * MIN, 75_000];
 const [RIFT_EACH, RIFT_LASTS, RAIN_EACH, RAIN_LASTS] = [18 * MIN, 12 * MIN, 32 * MIN, 5 * MIN];
 /** Rises from the last to the first. */
 export const RANKS = ['outer', 'inner', 'elder', 'master'];
-const realmOf = (level) => Math.floor(level / 4);
-const dist = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) : Infinity);
+export const realmOf = (level) => Math.floor(level / 4);
+export const dist = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) : Infinity);
 const digest = (s) => createHash('sha256').update(s).digest('hex');
 const whole = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
 /** One line of plain words, without anything that could break a line or turn it round. */
 const plain = (v, most) => (typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, most) : '');
-const list = (names) => (names.length < 2 ? names.join('') : names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} others` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+export const list = (names) => (names.length < 2 ? names.join('') : names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} others` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
 /** Where things stand in what a player sends about their own body. The first three are the place. */
 export const POSE = { yaw: 3, mode: 4, speed: 5, vy: 6, hp: 7, act: 8, turn: 9, t: 10, dur: 11, aim: 12, flags: 13 };
@@ -72,6 +78,7 @@ export class Realm {
     this.souls = new Map(this.shelf.souls.all().map((s) => [s.id, s]));
     this.sects = new Map(this.shelf.sects.all().map((s) => [s.id, { ...s, war: null }]));
     this.stalls = new Map(this.shelf.stalls.all().map((s) => [s.id, s]));
+    this.spread();
     this.names = new Map([...this.souls.values()].map((s) => [s.name.toLowerCase(), s.id]));
     /** Those who are in the world just now, by number. */
     this.here = new Map();
@@ -88,6 +95,8 @@ export class Realm {
     this.rainTo = 0;
     this.nextRift = now() + 6 * MIN;
     this.nextRain = now() + 14 * MIN;
+    this.blood = new Blood(this);
+    this.wars = new Wars(this);
   }
   id() {
     return ++this.count;
@@ -156,8 +165,9 @@ export class Realm {
   card(s) {
     const q = s.sect && this.sects.get(s.sect);
     return {
-      id: s.id, name: s.name, female: s.female, look: s.look, level: s.level, wins: s.wins ?? 0, sect: q ? { id: q.id, name: q.name, rank: q.all[s.id]?.rank ?? 'outer' } : null,
+      id: s.id, name: s.name, female: s.female, look: s.look, arm: s.arm ?? '', level: s.level, wins: s.wins ?? 0, sect: q ? { id: q.id, name: q.name, rank: q.all[s.id]?.rank ?? 'outer' } : null,
       dao: s.dao ? { id: s.dao, name: this.souls.get(s.dao)?.name ?? '' } : null, master: s.master ? { id: s.master, name: this.souls.get(s.master)?.name ?? '' } : null, away: !!this.here.get(s.id)?.away,
+      ...this.blood.card(s),
     };
   }
   show(id) {
@@ -194,7 +204,7 @@ export class Realm {
       const hash = (await derive(word, salt, 32)).toString('hex');
       // Somebody else may have been quicker while the word was being worked on.
       if (this.names.has(name.toLowerCase())) return { no: 'taken' };
-      const s = { id: this.fresh(this.souls), name, salt, hash, tokens: [], female: !!m.make.female, look: whole(m.make.look, 0, 2) ?? 0, level: 0, qi: 0, wins: 0, sect: 0, dao: 0, master: 0, mail: [], shut: [], born: this.now(), seen: this.now() };
+      const s = { id: this.fresh(this.souls), name, salt, hash, tokens: [], female: !!m.make.female, look: whole(m.make.look, 0, 3) ?? 0, level: 0, qi: 0, wins: 0, sect: 0, dao: 0, master: 0, mail: [], shut: [], born: this.now(), seen: this.now() };
       this.souls.set(s.id, s);
       this.names.set(name.toLowerCase(), s.id);
       if (m.make.save && typeof m.make.save === 'object' && !Array.isArray(m.make.save)) this.bring(s, m.make.save);
@@ -214,6 +224,33 @@ export class Realm {
     // They may have ended this life while the word was being worked on.
     return this.souls.get(known.id) === known ? this.seat(link, known) : { no: 'unknown' };
   }
+  /** Sects from the time when all of them stood on Cloudrest Terrace: the strongest stays there, the others look for a place of their own. */
+  spread() {
+    const old = [...this.sects.values()].filter((q) => q.at === undefined).sort((a, b) => this.might(b) - this.might(a));
+    for (const q of old) {
+      q.at = this.spare() ? { x: CLOUDREST.x, z: CLOUDREST.z, h: CLOUDREST.h } : null;
+      this.keep('sects', q);
+    }
+  }
+  /** Whether nobody stands on Cloudrest Terrace. */
+  spare() {
+    return ![...this.sects.values()].some((q) => q.at && isCloudrest(q.at));
+  }
+  might(q) {
+    return might(q, Object.keys(q.all).map((id) => this.souls.get(Number(id))?.level ?? 0));
+  }
+  /** Where every sect stands, for everybody to see. */
+  lands() {
+    return [...this.sects.values()].map((q) => ({ id: q.id, name: q.name, lv: q.lv, broken: q.broken, at: q.at ?? null, might: this.might(q), n: Object.keys(q.all).length, glory: q.glory ?? 0, palace: !!q.palace, up: this.wars.up(q) }));
+  }
+  /** The same once more, if anything about it is new. */
+  landsTold() {
+    const s = JSON.stringify({ t: 'lands', l: this.lands() });
+    if (s === this.landed) return;
+    this.landed = s;
+    for (const o of this.here.values()) o.link.send(s);
+  }
+
   /** A journey that began before the realm was shared comes along, and its sect with it. */
   bring(s, save) {
     this.level(s, save);
@@ -224,7 +261,7 @@ export class Realm {
     const name = SECT.test(want) && !this.sectNamed(want) ? want : `Sect of ${s.name}`;
     if (this.sectNamed(name)) return;
     const n = (v, hi) => (Number.isFinite(v) ? Math.max(0, Math.min(hi, Math.floor(v))) : 0);
-    const d = this.raise(s, name);
+    const d = this.raise(s, name, this.spare() ? { x: CLOUDREST.x, z: CLOUDREST.z, h: CLOUDREST.h } : null);
     for (const b of BUILDINGS) if (n(q.lv?.[b.id], MAX_BUILDING)) d.lv[b.id] = n(q.lv[b.id], MAX_BUILDING);
     for (const b of BUILDINGS) if (q.broken?.[b.id] === true && d.lv[b.id]) d.broken[b.id] = true;
     d.renown = n(q.renown, 5000);
@@ -239,15 +276,16 @@ export class Realm {
     const old = this.here.get(s.id);
     if (old) {
       old.link.send(JSON.stringify({ t: 'no', why: 'elsewhere' }));
-      this.leave(old);
+      this.leave(old, true);
       old.link.close();
     }
     if (!token) {
       token = randomBytes(24).toString('hex');
       s.tokens = [...(s.tokens ?? []), digest(token)].slice(-4);
     }
-    const seat = { id: s.id, soul: s, link, pose: null, stamp: 0, seen: new Map(), near: new Set(), away: false, team: 0, spar: 0, rose: realmOf(s.level), fuel: 160, words: 6 };
+    const seat = { id: s.id, soul: s, link, pose: null, stamp: 0, seen: new Map(), near: new Set(), away: false, team: 0, spar: 0, rose: realmOf(s.level), fuel: 160, words: 6, struck: new Map(), wild: 0, fell: 0, warned: 0 };
     this.here.set(s.id, seat);
+    this.blood.back(seat);
     for (const t of this.teams.values()) if (t.all.includes(s.id)) seat.team = t.id;
     s.seen = this.now();
     const mail = s.mail ?? [];
@@ -255,7 +293,7 @@ export class Realm {
     this.keep('souls', s);
     this.to(s.id, {
       t: 'in', v: PROTO, token, me: this.card(s), now: this.now(), save: this.shelf.saves.read(s.id), cards: [...this.here.values()].filter((q) => q !== seat).map((q) => this.card(q.soul)),
-      said: this.said.filter((q) => q.c === 'news' || !s.shut?.includes(q.from)), sect: this.sectFor(s), shut: s.shut ?? [], rain: Math.max(0, this.rainTo - this.now()), rift: this.riftNow(), pupils: this.pupils(s.id).map((q) => q.name),
+      said: this.said.filter((q) => q.c === 'news' || !s.shut?.includes(q.from)), sect: this.sectFor(s), lands: this.lands(), wars: this.wars.list(), shut: s.shut ?? [], rain: Math.max(0, this.rainTo - this.now()), rift: this.riftNow(), pupils: this.pupils(s.id).map((q) => q.name), fate: s.fate ?? 0,
     });
     for (const q of mail) this.to(s.id, { t: 'mail', ...q });
     this.all({ t: 'card', c: this.card(s), new: !born }, (q) => q !== seat);
@@ -263,9 +301,11 @@ export class Realm {
     const q = this.sects.get(s.sect);
     if (q) this.sectTold(q);
     if (q?.war) this.to(s.id, { t: 'war', k: q.war.s === 'warn' ? 'warn' : 'start', left: q.war.s === 'warn' ? (q.war.at - this.now()) / 1000 : 0 });
+    if (s.mark && !old) this.news(`${s.name}, whom Heaven hunts, is back in the world`, 'bad');
     return { seat };
   }
-  leave(seat) {
+  /** `moved`: they go on playing in another window. */
+  leave(seat, moved = false) {
     if (this.here.get(seat.id) !== seat) return;
     for (const g of [...seat.near]) this.out(seat, g);
     if (seat.spar) this.sparOver(seat, 'left');
@@ -274,9 +314,11 @@ export class Realm {
       if (a.from === seat.id) this.to(a.to, { t: 'unask', id: k });
     }
     this.here.delete(seat.id);
+    this.blood.left(seat);
     seat.soul.seen = this.now();
     if (this.souls.has(seat.id)) this.keep('souls', seat.soul);
     this.all({ t: 'left', id: seat.id });
+    if (seat.soul.mark && !moved) this.news(`${seat.soul.name} has fled from the world. Heaven waits for them`, 'bad');
     const t = this.teams.get(seat.team);
     if (t) t.all.some((id) => this.here.has(id)) ? this.teamTold(t) : this.teams.delete(t.id);
     this.sectTold(this.sects.get(seat.soul.sect));
@@ -374,6 +416,9 @@ export class Realm {
       if (!p.who.size && now > p.back) this.packs.delete(p.id);
     }
     for (const q of [...this.sects.values()]) this.sectSecond(q, dt);
+    this.wars.second(dt);
+    this.landsTold();
+    this.blood.second(dt);
     if (this.calm || ![...this.here.values()].some((s) => s.pose)) {
       // Nothing begins while nobody is there to see it.
       this.nextRift = Math.max(this.nextRift, now + MIN);
@@ -469,6 +514,7 @@ export class Realm {
     if (k === 'pupil') return this.barTeach(x, y);
     if (k === 'master') return this.barTeach(y, x, true);
     if (k === 'spar') {
+      if (x.mark || y.mark) return 'Not while Heaven is watching';
       if (a.spar || b.spar) return a.spar ? 'One duel at a time' : `${y.name} is in a duel already`;
       return dist(a.pose, b.pose) > 25 ? 'Stand before them to ask this' : null;
     }
@@ -534,8 +580,8 @@ export class Realm {
   sectNamed(name) {
     return [...this.sects.values()].find((q) => q.name.toLowerCase() === name.toLowerCase());
   }
-  raise(s, name) {
-    const d = { id: this.fresh(this.sects), name, notice: '', renown: 0, wins: 0, lv: { hall: 1 }, broken: {}, disciples: 0, jobs: Object.fromEntries(JOBS.map((j) => [j.id, 0])), chest: {}, next: this.now() + FIRST, recruit: 60, all: { [s.id]: { rank: 'master', gave: 0 } }, asks: [], born: this.now(), war: null };
+  raise(s, name, at) {
+    const d = { id: this.fresh(this.sects), name, at, notice: '', renown: 0, wins: 0, lv: { hall: 1 }, broken: {}, disciples: 0, jobs: Object.fromEntries(JOBS.map((j) => [j.id, 0])), chest: {}, next: this.now() + FIRST, recruit: 60, all: { [s.id]: { rank: 'master', gave: 0 } }, asks: [], born: this.now(), war: null };
     this.sects.set(d.id, d);
     s.sect = d.id;
     this.keep('sects', d);
@@ -551,7 +597,7 @@ export class Realm {
       return o && { id, name: o.name, level: o.level, female: o.female, on: this.here.has(id), seen: o.seen };
     };
     return {
-      id: q.id, name: q.name, notice: q.notice, renown: q.renown, wins: q.wins, lv: q.lv, broken: q.broken, disciples: q.disciples, jobs: q.jobs, chest: q.chest, next: Math.max(0, q.next - this.now()) / 1000, rank: q.all[s.id]?.rank ?? 'outer',
+      id: q.id, name: q.name, at: q.at ?? null, might: this.might(q), glory: q.glory ?? 0, palace: !!q.palace, notice: q.notice, renown: q.renown, wins: q.wins, lv: q.lv, broken: q.broken, disciples: q.disciples, jobs: q.jobs, chest: q.chest, next: Math.max(0, q.next - this.now()) / 1000, rank: q.all[s.id]?.rank ?? 'outer',
       all: Object.entries(q.all).map(([id, m]) => ({ ...who(Number(id)), ...m })).filter((m) => m.name), asks: q.asks.map(who).filter(Boolean),
     };
   }
@@ -615,8 +661,8 @@ export class Realm {
   }
   sectSecond(q, dt) {
     const now = this.now();
-    // Without anybody at home nothing happens to a sect, good or bad.
-    if (!Object.keys(q.all).some((id) => this.here.get(Number(id))?.pose)) {
+    // Without anybody at home nothing happens to a sect, good or bad. While sects fight each other, the demons only watch.
+    if (!q.at || this.wars.of(q.id) || !Object.keys(q.all).some((id) => this.here.get(Number(id))?.pose)) {
       q.next += dt;
       if (q.war) q.war = null;
       return;
@@ -643,7 +689,7 @@ export class Realm {
     }
   }
   horns(q, ms) {
-    if (q.war) return;
+    if (q.war || !q.at || this.wars.of(q.id)) return;
     q.war = { s: 'warn', at: this.now() + ms };
     this.warTo(q, { k: 'warn', left: ms / 1000 });
   }
@@ -692,6 +738,7 @@ export class Realm {
     const stone = Math.round(90 * Math.pow(1.26, Math.min(18, r.lv)));
     for (const s of who) {
       this.post(s.id, { stone, demon: 3 + Math.floor(r.lv / 4), qiPill: 1 }, 'The realm thanks you for closing the rift');
+      this.blood.atone(s);
       const q = this.sects.get(s.sect);
       if (q) {
         q.renown += 8;
@@ -702,6 +749,7 @@ export class Realm {
   }
 }
 
+const HELD = 'Heaven holds what you carry. It stays with you until this is over';
 const HEARS = {
   /** How somebody stands, moves and strikes. */
   p(r, s, m) {
@@ -728,10 +776,13 @@ const HEARS = {
   },
   save(r, s, m) {
     if (!m.s || typeof m.s !== 'object' || Array.isArray(m.s)) return;
+    // Written down before they learned what a fall had cost or brought them: that story is over.
+    if ((m.s.fate ?? 0) !== (s.soul.fate ?? 0)) return;
     r.shelf.saves.put(s.id, m.s);
-    const look = whole(m.s.look, 0, 2);
-    const changed = r.level(s.soul, m.s) || (look !== null && look !== s.soul.look);
+    const look = whole(m.s.look, 0, 3), arm = WEAPON.test(m.s.arm) ? m.s.arm : null;
+    const changed = r.level(s.soul, m.s) || (look !== null && look !== s.soul.look) || (arm !== null && arm !== s.soul.arm);
     if (look !== null) s.soul.look = look;
+    if (arm !== null) s.soul.arm = arm;
     r.keep('souls', s.soul);
     if (!changed) return;
     r.show(s.id);
@@ -838,6 +889,7 @@ const HEARS = {
   give(r, s, m) {
     const n = whole(m.n, 1, 1e7);
     if (!n || !Object.hasOwn(ITEMS, m.item)) return;
+    if (s.soul.mark) return r.post(s.id, { [m.item]: n }, HELD);
     const o = r.here.get(m.to);
     if (!o || o === s) return r.post(s.id, { [m.item]: n }, 'They are gone. Your gift is back in your bag');
     r.post(o.id, { [m.item]: n }, `A gift from ${s.soul.name}`);
@@ -846,7 +898,20 @@ const HEARS = {
   /** Helps somebody up who has fallen close by. */
   lift(r, s, m) {
     const o = r.here.get(m.to);
-    if (o && dist(o.pose, s.pose) < 8) r.to(o.id, { t: 'lift', by: s.id, name: s.soul.name });
+    // Nobody gets up again from another player's blade.
+    if (o && dist(o.pose, s.pose) < 8 && r.now() - o.fell > 8000) r.to(o.id, { t: 'lift', by: s.id, name: s.soul.name });
+  },
+
+  // Blood
+  blow(r, s, m) {
+    r.blood.blow(s, m);
+  },
+  slain(r, s) {
+    r.blood.slain(s);
+  },
+  /** War between sects, and the Sky Palace. */
+  siege(r, s, m) {
+    r.wars.hear(s, m);
   },
 
   // Beasts
@@ -904,18 +969,15 @@ const HEARS = {
   // Sects
   sects(r, s) {
     const master = (q) => r.souls.get(Number(Object.keys(q.all).find((id) => q.all[id].rank === 'master')))?.name ?? '';
-    r.to(s.id, { t: 'sects', l: [...r.sects.values()].sort((a, b) => b.renown - a.renown).slice(0, 60).map((q) => ({ id: q.id, name: q.name, renown: q.renown, notice: q.notice, n: Object.keys(q.all).length, halls: Object.values(q.lv).filter(Boolean).length, master: master(q), asked: q.asks.includes(s.id) })) });
+    r.to(s.id, { t: 'sects', l: [...r.sects.values()].sort((a, b) => r.might(b) - r.might(a)).slice(0, 60).map((q) => ({ id: q.id, name: q.name, renown: q.renown, might: r.might(q), palace: !!q.palace, notice: q.notice, n: Object.keys(q.all).length, halls: Object.values(q.lv).filter(Boolean).length, master: master(q), asked: q.asks.includes(s.id) })) });
   },
   sect(r, s, m) {
     const me = s.soul;
     if (m.k === 'found') {
-      const name = plain(m.name, 40);
-      const why = me.sect ? 'You belong to a sect already' : !SECT.test(name) ? 'A sect needs a name of 3 to 26 letters' : r.sectNamed(name) ? 'Another sect bears that name' : '';
-      if (why) {
-        r.word(s.id, why, 'warn');
-        return r.post(s.id, { stone: 60 }, 'Your spirit stones are back in your bag');
-      }
-      const d = r.raise(me, name);
+      const name = plain(m.name, 40), { paid, at, back } = place(r, s, m);
+      const why = me.sect ? 'You belong to a sect already' : !SECT.test(name) ? 'A sect needs a name of 3 to 26 letters' : r.sectNamed(name) ? 'Another sect bears that name' : misplaced(r, at, paid, m.rough);
+      if (why) return back(why);
+      const d = r.raise(me, name, at);
       r.sectTold(d, 'found');
       r.show(s.id);
       return r.news(`${me.name} has founded ${name}`, 'gold');
@@ -938,11 +1000,13 @@ const HEARS = {
     if (m.k === 'give') {
       const n = whole(m.n, 1, 1e7);
       if (!n || !Object.hasOwn(ITEMS, m.item) || ITEMS[m.item].pill) return;
+      if (me.mark) return r.post(me.id, { [m.item]: n }, HELD);
       q.chest[m.item] = (q.chest[m.item] ?? 0) + n;
       mine.gave += Math.round(n * (m.item === 'stone' ? 1 : 6));
       return r.sectTold(q, 'gave');
     }
     if (m.k === 'build') return build(r, s, q, m, rank);
+    if (m.k === 'settle') return settle(r, s, q, m, rank);
     if (rank < 2) return r.word(s.id, 'That is for the Sect Master and the elders', 'warn');
     if (m.k === 'yes' || m.k === 'no') {
       const o = r.souls.get(m.id);
@@ -999,6 +1063,7 @@ const HEARS = {
       r.word(s.id, why, 'warn');
       r.post(s.id, { [m.item]: n }, 'Your goods are back in your bag');
     };
+    if (s.soul.mark) return back(HELD);
     if (!price) return back('Name a price in whole spirit stones');
     if ([...r.stalls.values()].filter((q) => q.who === s.id).length >= STALLS) return back(`You can offer ${STALLS} things at a time`);
     const d = { id: r.fresh(r.stalls), who: s.id, item: m.item, n, price, at: r.now() };
@@ -1027,7 +1092,7 @@ const HEARS = {
     const souls = [...r.souls.values()];
     r.to(s.id, {
       t: 'top', path: souls.toSorted((a, b) => b.level - a.level || b.qi - a.qi).slice(0, 20).map(row), duel: souls.filter((q) => q.wins).sort((a, b) => b.wins - a.wins).slice(0, 10).map(row),
-      sects: [...r.sects.values()].sort((a, b) => b.renown - a.renown).slice(0, 10).map((q) => ({ name: q.name, renown: q.renown, n: Object.keys(q.all).length })),
+      sects: [...r.sects.values()].sort((a, b) => r.might(b) - r.might(a)).slice(0, 10).map((q) => ({ name: q.name, renown: q.renown, might: r.might(q), palace: !!q.palace, n: Object.keys(q.all).length })),
     });
   },
   rose(r, s, m) {
@@ -1061,6 +1126,7 @@ const HEARS = {
       o.shut = o.shut.filter((id) => id !== me.id);
       r.keep('souls', o);
     }
+    me.mark = null;
     r.to(s.id, { t: 'no', why: 'gone' });
     r.souls.delete(me.id);
     r.names.delete(me.name.toLowerCase());
@@ -1072,9 +1138,49 @@ const HEARS = {
 };
 
 /** Raises or mends a hall. What the chest does not hold, the builder has laid down out of their own bag: it comes with the message, and goes back if nothing is built. */
+/** Goods that come with a wish, and only what there is. */
+const goods = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([i, n]) => Object.hasOwn(ITEMS, i) && whole(n, 1, 1e7)));
+/** Where somebody wants to settle, what they have paid, and how they get it back. */
+function place(r, s, m) {
+  const paid = goods(m.paid), a = m.at;
+  const at = a && [a.x, a.z, a.h].every((v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 4000) ? { x: Math.round(a.x), z: Math.round(a.z), h: Math.round(a.h * 10) / 10 } : null;
+  return { paid, at, back(why) {
+    r.word(s.id, why, 'warn');
+    if (Object.keys(paid).length) r.post(s.id, paid, 'Nothing was built. Your goods are back in your bag');
+  } };
+}
+/** Why a sect cannot settle there, or an empty string. What the ground is like only the player's own computer knows. */
+function misplaced(r, at, paid, rough, own = null) {
+  if (!at) return 'Look for a place first';
+  const why = barred(at.x, at.z, [...r.sects.values()].filter((q) => q !== own && q.at).map((q) => q.at));
+  if (why) return why;
+  const cost = own && !own.at ? {} : siteCost(at, Number(rough) || 0, own ? Object.values(own.lv).reduce((a, b) => a + b, 0) : 0);
+  return Object.entries(cost).every(([i, n]) => (paid[i] ?? 0) + (own?.chest[i] ?? 0) >= n) ? '' : 'That does not pay for the work';
+}
+/** A sect goes to stand somewhere else, with everything it has raised. */
+function settle(r, s, q, m, rank) {
+  const { paid, at, back } = place(r, s, m);
+  const why = rank < 3 ? 'That is for the Sect Master' : q.war || r.wars.of(q.id) ? 'Not while the sect is under attack' : misplaced(r, at, paid, m.rough, q);
+  if (why) return back(why);
+  if (q.at) {
+    const cost = siteCost(at, Number(m.rough) || 0, Object.values(q.lv).reduce((a, b) => a + b, 0));
+    for (const [i, n] of Object.entries(cost)) {
+      const rest = n - (paid[i] ?? 0);
+      if (rest > 0 && !(q.chest[i] -= rest)) delete q.chest[i];
+    }
+  } else if (Object.keys(paid).length) r.post(s.id, paid, 'The first place costs nothing');
+  // Whatever was coming for them does not know the way any more.
+  r.packs.delete(`s${q.id}`);
+  for (const o of r.here.values()) o.near.delete(`s${q.id}`);
+  q.at = at;
+  q.next = Math.max(q.next, r.now() + FIRST);
+  r.sectTold(q, 'settle');
+  r.landsTold();
+  r.news(`${q.name} has settled in a new place`, 'gold');
+}
 function build(r, s, q, m, rank) {
   const me = s.soul;
-  const paid = Object.fromEntries(Object.entries(m.paid && typeof m.paid === 'object' ? m.paid : {}).filter(([i, n]) => Object.hasOwn(ITEMS, i) && whole(n, 1, 1e7)));
+  const paid = goods(m.paid);
   const back = (why) => {
     r.word(s.id, why, 'warn');
     if (Object.keys(paid).length) r.post(s.id, paid, 'Nothing was built. Your goods are back in your bag');

@@ -1,10 +1,12 @@
 import { bus } from '../core/state';
 import { ACTIONS, ARTS, type Act } from '../core/keys';
 import { clamp, fmt, hash2 } from '../core/math';
-import { AFF_BOND, AFF_COMPANION, askFor, BOSSES, BUILDINGS, GUARDIANS, HEROES, ITEMS, JOBS, MAX_BUILDING, MAX_LEVEL, PARTNERS, PASSAGES, payFor, REALMS, RECIPES, SECT_NAMES, SKILLS, STAGES, STEP, VOID, WARES, WONDERS, WORTH, type Cost } from '../data/content';
+import { AFF_BOND, AFF_COMPANION, askFor, BOSSES, BUILDINGS, GUARDIANS, ITEMS, JOBS, MAX_BUILDING, MAX_LEVEL, PARTNERS, PASSAGES, payFor, REALMS, RECIPES, SECT_NAMES, STAGES, STEP, VOID, WARES, WONDERS, WORTH, type Cost } from '../data/content';
+import { HEROES } from '../data/heroes';
+import { KINDS, SCHOOLS, WEAPONS, weaponOf } from '../data/weapons';
 import type { Game } from '../game';
-import { FOUND_COST } from '../systems/sect';
-import { HALF, SHRINES, SIZE, ZONES } from '../world/layout';
+import { isCloudrest, siteCost } from '../data/sects';
+import { HALF, SECT, SHRINES, SIZE, ZONES } from '../world/layout';
 import { DAY_LENGTH } from '../world/sky';
 import chart from '../assets/ui/chart.webp?url';
 import { icon } from './icons';
@@ -27,7 +29,7 @@ const veins = (p: number) => [
   `M200 214C182 212 168 216 160 224C146 244 ${200 - p - 14} 264 ${200 - p} 300`, `M200 214C218 212 232 216 240 224C254 244 ${200 + p + 14} 264 ${200 + p} 300`,
 ];
 /** How far from the middle the hands rest: folded in the sleeves, or on the knees. */
-const PALM: Record<string, number> = { cloud: 16, night: 75, blade: 75, sister: 16 };
+const PALM: Record<string, number> = { cloud: 16, night: 75, blade: 75, tiger: 75, sister: 16, ember: 60, moon: 60, falcon: 73 };
 /** The hero in meditation, with as many gates alight as the path so far has opened. */
 const figure = (who: string, open: number, color: string) => {
   const pic = face(`sit-${who}`), GATES = gates(PALM[who] ?? 16), VEINS = veins(PALM[who] ?? 16);
@@ -53,6 +55,9 @@ export class Panels {
   private seen = 0;
   private stall = 'sell';
   private item = '';
+  /** What part of the bag is open, and the weapon that is looked at. */
+  private part: 'goods' | 'arms' = 'goods';
+  private weapon = '';
   private wipeArmed = false;
   /** The key slot that is waiting for a new key. */
   private catch: [Act, 0 | 1] | null = null;
@@ -195,6 +200,10 @@ export class Panels {
 
   // Drawing ------------------------------------------------------------------------
   /** `shared`: the chest of the sect pays as well. */
+  /** A price, with what there is of each thing. */
+  price(c: Cost) {
+    return Object.keys(c).length ? this.cost(c) : '<span class="cost free">The first place costs nothing</span>';
+  }
   private cost(c: Cost, shared = false) {
     const { state, sect } = this.g;
     return `<span class="cost">${Object.entries(c).map(([id, n]) => {
@@ -212,12 +221,12 @@ export class Panels {
     const titles: Record<Tab, [string, string]> = {
       dao: ['Cultivation', g.state.realmName],
       bag: ['Bag', ''],
-      sect: [s.sect.founded ? s.sect.name : 'Your sect', s.sect.founded ? 'Cloudrest Terrace' : ''],
+      sect: [s.sect.founded ? s.sect.name : 'Your sect', g.sect.place],
       bonds: ['Bonds', 'Those who walk beside you'],
       people: ['People', g.realm.on ? `${g.realm.people.size + 1} in the world now` : ''],
       map: ['The known world', g.started ? g.world.zoneName(g.player.pos.x, g.player.pos.z, g.player.pos.y) : ''],
       opts: ['Settings', ''],
-      found: ['Found your sect', ''],
+      found: [s.sect.founded ? 'A new place' : 'Found your sect', g.started ? g.survey.name(this.site.at) : ''],
       market: ['Cloudharbour market', ''],
     };
     const [title, sub] = titles[this.tab];
@@ -242,8 +251,8 @@ export class Panels {
     if (this.tab === 'map') this.chart();
     if (this.tab === 'opts') this.wire();
     if (this.tab === 'found') {
-      const i = this.body.querySelector('input')!;
-      i.oninput = () => (this.body.querySelector('.plaque')!.textContent = i.value.trim() || SECT_NAMES[0]);
+      const i = this.body.querySelector('input');
+      if (i) i.oninput = () => (this.body.querySelector('.plaque')!.textContent = i.value.trim() || SECT_NAMES[0]);
     }
   }
 
@@ -259,20 +268,20 @@ export class Panels {
     const why = g.tribulation.blocked();
     const next = REALMS[s.realm + 1];
     const pct = Math.min(1, s.qi / st.need);
-    const who = s.female ? 'sister' : HEROES[s.look].id;
-    return `${figure(who, Math.floor((st.level / MAX_LEVEL) * 11) + 1, R.color)}
+    const { hero, weapon } = st, who = hero.id, school = SCHOOLS[weapon.arm];
+    return `<div class="self">${figure(who, Math.floor((st.level / MAX_LEVEL) * 11) + 1, R.color)}<h4>Strength</h4><section class="stats"><span>Attack<b>${fmt(st.atk)}</b></span><span>Health<b>${fmt(st.maxHp)}</b></span><span>Spirit<b>${st.maxSpirit}</b></span><span>Critical<b>${Math.round(st.crit * 100)}%</b></span><span>Weapon rank<b>${s.sword}</b></span>${s.realm >= VOID ? `<span>Void Step<b>${STEP[s.realm]} m</b></span>` : `<span>Flight<b>${s.realm ? `${g.player.flySpeed} m/s` : 'Not yet'}</b></span>`}</section></div>
       <div><ul class="heavens" style="--c:${R.color}">${REALMS.map((r, i) => (i === s.realm
         ? `<li class="here">${brush(SEALS[i])}<div><b>${r.name}</b><span class="steps">${STAGES.map((n, j) => `<span class="${j < s.stage ? 'past' : j === s.stage ? 'now' : ''}">${n}</span>`).join('')}</span></div></li>`
         : `<li class="${i < s.realm ? 'past' : ''}">${brush(SEALS[i])}<b>${r.name}</b></li>`)).join('')}</ul>
         <div class="qibar"><i style="transform:scaleX(${pct})"></i></div><small>${fmt(s.qi)} of ${fmt(st.need)} qi</small>
         ${next ? `<section class="next"><h4>To reach ${next.name}</h4><p>${ui.say(next.unlock)}</p><div class="row"><span class="need ${st.count(R.pill!) ? 'ok' : ''}">${icon('pill')}${ITEMS[R.pill!].name}${st.count(R.pill!) ? '' : ' needed'}</span>
         <button class="act hot first" data-a="break" ${why ? 'disabled' : ''}>${icon('bolt')}Break through</button></div><small>${why ? `${why}.` : `${next.bolts} bolts will fall. Keep moving.`}</small></section>` : '<section class="next"><h4>The last heaven</h4><p>There is no higher realm. The sky is yours to wander.</p></section>'}</div>
-      <div><h4>Sword arts</h4><div class="arms">${SKILLS.map((k, i) => {
+      <div><h4>Arts of the ${school.name.toLowerCase()}<u>${weapon.name}</u></h4><div class="arms">${ui.arts.map((k, i) => {
         const open = st.level >= k.level;
         if (!open) return `<div class="art item shut"><span class="pic">${icon('lock')}</span><div><b>${k.name}<small>${REALMS[Math.floor(k.level / 4)].name}, ${STAGES[k.level % 4]}</small></b></div></div>`;
         return `<div class="art item"><span class="pic">${icon(k.icon)}</span><div><b>${k.name}<small>${k.cost} spirit, ${k.cd} s</small></b><p>${k.desc}</p></div>${g.keys.label(ARTS[i])}</div>`;
       }).join('')}</div>
-      <h4>Strength</h4><section class="stats"><span>Attack<b>${fmt(st.atk)}</b></span><span>Health<b>${fmt(st.maxHp)}</b></span><span>Spirit<b>${st.maxSpirit}</b></span><span>Critical<b>${Math.round(st.crit * 100)}%</b></span><span>Sword rank<b>${s.sword}</b></span>${s.realm >= VOID ? `<span>Void Step<b>${STEP[s.realm]} m</b></span>` : `<span>Flight<b>${s.realm ? `${g.player.flySpeed} m/s` : 'Not yet'}</b></span>`}</section>${this.holy()}</div>`;
+      <p class="gift"><b>${hero.name}, ${hero.title}.</b> ${hero.gift}: ${hero.say}</p>${this.holy()}</div>`;
   }
 
   /** The five holy beasts: where to look for each, and what it gave to whoever won it over. */
@@ -282,6 +291,24 @@ export class Panels {
   }
 
   private bag() {
+    return `<div class="sub">${([['goods', 'Goods'], ['arms', 'Weapons']] as const).map(([id, n]) => `<button data-a="shelf" data-v="${id}" class="${this.part === id ? 'sel' : ''}">${n}</button>`).join('')}</div>${this.part === 'arms' ? this.arms() : this.goods()}`;
+  }
+  /** The twenty-four things one can fight with: those that are owned, and what it takes to forge the others. */
+  private arms() {
+    const { g } = this, st = g.state, { s } = st;
+    if (!this.weapon) this.weapon = s.arm;
+    const w = weaponOf(this.weapon), school = SCHOOLS[w.arm], own = s.arms.includes(w.id), no = g.sect.unforged(w.id);
+    const pic = (id: string) => (face(`arm-${id}`) ? `<img src="${face(`arm-${id}`)}" alt="">` : icon(SCHOOLS[weaponOf(id).arm].icon));
+    const gain = [`Attack +${Math.round((w.atk - 1) * 100)}%`, `Critical +${Math.round(w.crit * 100)}%`];
+    const kin = HEROES[Number(s.female)].find((h) => h.arm === w.arm);
+    return `<div class="rack" data-keep>${KINDS.map((k) => `<section class="k-${k}"><h5>${SCHOOLS[k].name}</h5>${WEAPONS.filter((q) => q.arm === k).map((q) => `<button class="cell ${q.id === w.id ? 'sel' : ''} ${s.arms.includes(q.id) ? '' : 'none'} ${q.id === s.arm ? 'worn' : ''}" data-a="weapon" data-v="${q.id}" aria-label="${q.name}">${pic(q.id)}</button>`).join('')}</section>`).join('')}</div>
+      <section class="about blade-of" style="--c:${w.hue || REALMS[s.realm].color}"><span class="show">${pic(w.id)}</span><h3>${w.name}</h3><p>${w.note}</p>
+        <p class="way"><b>${school.name}.</b> ${school.way} ${school.ride}</p>
+        <small>${w.tier > 1 ? gain.join(', ') : 'A plain weapon'}. ${kin ? (kin.id === st.hero.id ? 'You grew up with it: every blow is 12% harder.' : `${kin.name} grew up with it.`) : ''}</small>
+        ${own ? `<button class="act ${w.id === s.arm ? '' : 'hot'} first" data-a="make" data-v="${w.id}" ${w.id === s.arm ? 'disabled' : ''}>${w.id === s.arm ? 'In your hands' : 'Take it up'}</button>`
+          : `${this.cost(w.cost)}<button class="act hot first" data-a="make" data-v="${w.id}" ${no || !st.has(w.cost) ? 'disabled' : ''}>${no || 'Forge it'}</button>`}</section>`;
+  }
+  private goods() {
     const st = this.g.state;
     const ids = Object.keys(ITEMS).filter((i) => st.count(i) > 0).sort((a, b) => Number(!!ITEMS[b].pill) - Number(!!ITEMS[a].pill));
     if (!ids.length) return '<p class="empty">Nothing yet. Beasts, herbs and chests will fix that.</p>';
@@ -312,11 +339,24 @@ export class Panels {
     return h;
   }
 
+  /** The ground the page is about: where the player is looking, or else the old foundations. */
+  private get site() {
+    const { survey } = this.g;
+    return survey.on ? survey.site : survey.judge(SECT.x, SECT.z);
+  }
   private found() {
-    const ok = this.g.state.has(FOUND_COST);
-    return `<div><div class="plaque">${SECT_NAMES[0]}</div><p>Cloudrest Terrace has been empty for a hundred years. Its heart crystal still hums. Put a name to it.</p>
-      <div class="row">${this.cost(FOUND_COST)}<button class="act hot first" data-a="found" ${ok ? '' : 'disabled'}>Found the sect</button></div>
-      <p class="${ok ? 'warn' : 'empty'}">${ok ? 'Once the heart wakes, demons will notice. The first invasion comes a few minutes later.' : 'Hunt beasts and open chests for spirit stones.'}</p></div>
+    const { g } = this;
+    const { site } = this;
+    const old = !!site.at && isCloudrest(site.at);
+    if (g.state.s.sect.founded) {
+      const ok = !site.why && Object.entries(site.cost).every(([i, n]) => g.sect.store(i) >= n);
+      return `<div class="whole"><p>${g.sect.at ? 'Every hall is taken down, carried here and raised again. The old ground goes back to the wild.' : 'Your halls are packed and waiting. Here they can stand again.'}</p>
+        <div class="row">${Object.keys(site.cost).length ? this.cost(site.cost, true) : this.price({})}<button class="act hot first" data-a="shift" ${ok ? '' : 'disabled'}>Settle the sect here</button><button class="act quiet" data-a="seek">${g.survey.on ? 'Look elsewhere' : 'Look for another place'}</button></div>${site.why ? `<p class="warn">${site.why}</p>` : ''}</div>`;
+    }
+    const ok = !site.why && g.state.has(site.cost);
+    return `<div><div class="plaque">${SECT_NAMES[0]}</div><p>${old ? 'Cloudrest Terrace has been empty for a hundred years. Its heart crystal still hums, and the old foundations make the work cheap.' : `${esc(g.survey.name(site.at))}. The ground will be levelled, the wood cleared, and a heart crystal set in the middle.`} Put a name to it.</p>
+      <div class="row">${this.cost(site.cost)}<button class="act hot first" data-a="found" ${ok ? '' : 'disabled'}>Found the sect</button>${g.survey.on ? '' : '<button class="act quiet" data-a="seek">Look for another place</button>'}</div>
+      <p class="${ok ? 'warn' : 'empty'}">${site.why || (ok ? 'Once the heart wakes, demons will notice. The first invasion comes a few minutes later.' : 'Hunt beasts, cut bamboo, mine ore and open chests.')}</p></div>
       <div><h4>Its name</h4><div class="names">${SECT_NAMES.map((n, i) => `<button data-a="name" data-v="${n}" class="${i ? '' : 'sel'}">${n}</button>`).join('')}</div>
       <label class="own">Or your own<input type="text" maxlength="26" value="${SECT_NAMES[0]}" aria-label="Sect name" /></label></div>${this.g.realm.on ? `<div class="whole"><h4>Or join one that stands already</h4>${this.ui.society.sects()}</div>` : ''}`;
   }
@@ -328,12 +368,16 @@ export class Panels {
     const { society } = this.ui;
     const others = g.realm.on;
     const rank = g.sect.standing;
-    if (!s.founded && others) return `<p>You belong to no sect. Ask to join one here, or climb to Cloudrest Terrace, north-west of Jade Hollow, with 60 spirit stones and found your own.</p>${society.sects()}`;
-    if (!s.founded) return `<p class="empty">You have no sect. Climb to Cloudrest Terrace, north-west of Jade Hollow, with 60 spirit stones and touch the heart crystal.</p><div class="row">${this.cost(FOUND_COST)}</div>`;
+    const look = `<button class="act hot" data-a="seek">${g.survey.on ? 'Stop looking' : 'Look for a place'}</button>`;
+    if (!s.founded) {
+      const wild = siteCost({ x: 0, z: 0, h: 0 }, 0);
+      const free = !g.realm.lands.some((q) => q.at && isCloudrest(q.at));
+      return `<div class="ground"><p>You belong to no sect. Found your own on any good ground in the world: level, dry, and away from roads, towns and other sects. The more uneven the land, the more stones it takes to level it.${free ? ' The old foundations on Cloudrest Terrace, north-west of Jade Hollow, stand empty and need only 60 spirit stones.' : ''}</p><div class="row">${this.cost(wild)}${look}</div></div>${others ? `<h4>Or join one that stands already</h4>${society.sects()}` : ''}`;
+    }
     const inv = g.invasion;
-    const pages: [string, string][] = [['halls', 'Halls'], ['pills', 'Pills'], ['forge', 'Forge'], ['people', 'Disciples'], ...(others ? [['members', `Members${rank >= 2 && g.realm.sect?.asks.length ? ` (${g.realm.sect.asks.length})` : ''}`], ['chest', 'Chest']] as [string, string][] : [])];
+    const pages: [string, string][] = [['halls', 'Halls'], ['pills', 'Pills'], ['forge', 'Forge'], ['people', 'Disciples'], ...(others ? [['members', `Members${rank >= 2 && g.realm.sect?.asks.length ? ` (${g.realm.sect.asks.length})` : ''}`], ['chest', 'Chest'], ['war', g.realm.wars.mine ? 'Wars (now)' : 'Wars']] as [string, string][] : [])];
     const lamps = (n: number) => `<span class="lamps" aria-label="Level ${n} of ${MAX_BUILDING}">${Array.from({ length: MAX_BUILDING }, (_, i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</span>`;
-    let h = `<section class="threat ${inv.state}"><span class="pic">${icon('skull')}</span><div><b>${inv.state === 'calm' ? 'Next demon invasion' : inv.state === 'warn' ? 'Demons are close' : 'Under attack'}</b><small>${st.s.invasions} repelled, renown ${s.renown}</small></div>${inv.state === 'calm' ? `<em data-live="inv">${clock(inv.eta)}</em>${rank >= 2 ? '<button class="act quiet" data-a="beacon">Call them now</button>' : ''}` : ''}</section>
+    let h = `${g.sect.at && rank < 3 ? '' : `<div class="ground"><p>${g.sect.at ? `The sect stands here: ${esc(g.sect.place)}.${g.realm.sect?.palace ? ' It holds the Sky Palace as its seat.' : ''}` : `Your sect has no ground to stand on. ${rank < 3 ? 'The Sect Master has to find a place for it.' : 'Find it a place: the first costs nothing.'}`}</p>${rank < 3 ? '' : `<div class="row">${look.replace('Look for a place', g.sect.at ? 'Look for a better place' : 'Look for a place').replace('hot', g.sect.at && !g.survey.on ? 'quiet' : 'hot')}</div>`}</div>`}<section class="threat ${inv.state}"><span class="pic">${icon('skull')}</span><div><b>${inv.state === 'calm' ? 'Next demon invasion' : inv.state === 'warn' ? 'Demons are close' : 'Under attack'}</b><small>${st.s.invasions} repelled, renown ${s.renown}</small></div>${inv.state === 'calm' ? `<em data-live="inv">${clock(inv.eta)}</em>${rank >= 2 ? '<button class="act quiet" data-a="beacon">Call them now</button>' : ''}` : ''}</section>
       <div class="sub">${pages.map(([id, n]) => `<button data-a="page" data-v="${id}" class="${this.page === id ? 'sel' : ''}">${n}</button>`).join('')}</div>`;
     if (this.page === 'halls')
       h += `<div class="grid">${BUILDINGS.map((b) => {
@@ -346,6 +390,7 @@ export class Panels {
       }).join('')}</div>`;
     else if (others && this.page === 'members') h += society.members();
     else if (others && this.page === 'chest') h += society.chest();
+    else if (others && this.page === 'war') h += society.wars();
     else if (this.page === 'pills') {
       const lv = st.lv('alchemy');
       h += `${lv ? '' : '<p class="empty">Build the Alchemy Hall to brew pills.</p>'}<div class="grid">${RECIPES.map((r) => {
@@ -356,7 +401,7 @@ export class Panels {
     } else if (this.page === 'forge') {
       const cap = st.lv('forge') * 4;
       const c = g.sect.forgeCost();
-      h += `<div class="forge">${face('sword') ? `<img src="${face('sword')}" alt="">` : icon('sword')}<section><h3>Rank ${st.s.sword}</h3><p>Your blade strikes ${Math.round(st.s.sword * 9)}% harder than an unforged one.</p>${!cap ? '<p class="empty">Build the Sword Forge to reforge it.</p>' : st.s.sword >= cap ? '<p class="empty">This forge can do no more. Raise it to go further.</p>' : `<div class="row">${this.cost(c)}<button class="act hot" data-a="forge" ${st.has(c) ? '' : 'disabled'}>Reforge to rank ${st.s.sword + 1}</button></div>`}</section></div>`;
+      h += `<div class="forge">${face(`arm-${st.s.arm}`) ? `<img src="${face(`arm-${st.s.arm}`)}" alt="">` : icon(SCHOOLS[st.weapon.arm].icon)}<section><h3>Rank ${st.s.sword}</h3><p>Whatever you fight with strikes ${Math.round(st.s.sword * 9)}% harder than an untempered weapon.</p>${!cap ? '<p class="empty">Build the Sword Forge to temper it.</p>' : st.s.sword >= cap ? '<p class="empty">This forge can do no more. Raise it to go further.</p>' : `<div class="row">${this.cost(c)}<button class="act hot" data-a="forge" ${st.has(c) ? '' : 'disabled'}>Temper to rank ${st.s.sword + 1}</button></div>`}<button class="act quiet" data-a="rack">See all weapons</button></section></div>`;
     } else {
       const r = g.sect.rates();
       const line = Object.entries(r).filter(([, n]) => n > 0).map(([id, n]) => `<span>${id === 'qi' ? 'Qi' : ITEMS[id].name}<b>+${n < 10 ? n.toFixed(1) : fmt(n)}</b></span>`).join('');
@@ -398,6 +443,7 @@ export class Panels {
         ${told.map((w) => dot(w.x, w.z, 'rumour', `${w.name}, so they say`)).join('')}
         ${g.partners.list.filter((q) => q.bond.met).map((q) => dot(q.pos.x, q.pos.z, 'friend', q.def.name, q.def.color)).join('')}
         ${SHRINES.map((q) => `<span class="pin" style="${at(q.x, q.z)}"><button class="ws ${s.shrines.includes(q.id) ? 'lit' : ''}" data-a="go" data-v="${q.id}" aria-label="${q.name}">${icon('shrine')}</button><span class="zn ${['isle', 'karst', 'harbour', 'ghost', 'blade'].includes(q.id) ? 'up' : ''}">${q.name}</span></span>`).join('')}
+        ${this.ui.map.lands().map((q) => `<span class="pin" style="${at(q.x, q.z)}"><i class="dot seat ${q.mine ? 'mine' : ''} ${q.war ? 'war' : ''}"></i><span class="zn seat ${q.palace ? 'up' : ''}">${esc(q.name)}</span></span>`).join('')}
         ${this.others(dot)}
         ${m ? `<span class="pin" style="${at(m.x, m.z)}"><i class="goal"></i></span>` : ''}
         <span class="pin" style="${at(p.x, p.z)}"><svg class="me" viewBox="-12 -12 24 24" style="transform:rotate(${(180 - (g.player.yaw * 180) / Math.PI).toFixed(1)}deg)"><path d="M0-10 7 8 0 4-7 8z"/></svg></span></div>
@@ -412,7 +458,8 @@ export class Panels {
     const { realm } = this.g;
     if (!realm.on) return '';
     const { rift } = realm.herd;
-    return [...realm.dots].map(([id, [x, z]]) => dot(x, z, id === realm.me.dao?.id ? 'soul dao' : realm.mate(id) ? 'soul team' : 'soul', realm.people.get(id)?.name ?? 'Somebody')).join('') + (rift.now ? dot(rift.at.x, rift.at.z, 'rift', 'Demon rift') : '');
+    return [...realm.dots].map(([id, [x, z]]) => dot(x, z, id === realm.me.dao?.id ? 'soul dao' : realm.mate(id) ? 'soul team' : 'soul', realm.people.get(id)?.name ?? 'Somebody')).join('') + (rift.now ? dot(rift.at.x, rift.at.z, 'rift', 'Demon rift') : '')
+      + [...realm.blood.marks.values()].filter((q) => q.id !== realm.id).map((q) => dot(q.pos.x, q.pos.z, 'hunted', `${realm.people.get(q.id)?.name}, hunted by Heaven`)).join('');
   }
   /** Wheel to zoom about the pointer, drag to move. */
   private chart() {
@@ -502,7 +549,7 @@ export class Panels {
       <h4>Sound</h4>${range('Music', 'music', 0, 1, o.music)}${range('Effects', 'sound', 0, 1, o.sound)}
       <h4>View</h4>${range('Mouse speed', 'sens', 0.2, 3, o.sens)}${range('Phone swipe speed', 'phone', 0.2, 3, o.phone)}${line('Up and down', pick('invert', [[0, 'Normal'], [1, 'Reversed']], Number(o.invert)))}${line('Control hints', pick('lessons', [[1, 'Until learned'], [0, 'Never']], Number(o.lessons)))}
       <h4>Phone as the controller</h4><p class="hint">Play on this screen and hold a phone like a gamepad. Both must be on the same Wi-Fi.</p><button class="act wide" data-a="phone">${g.phone.label}</button>
-      ${g.started ? `${s.female ? '' : `<h4>Appearance</h4><div class="picks2">${HEROES.map((h, i) => `<button data-a="look" data-n="${i}" class="${s.look === i ? 'sel' : ''}">${h.name}</button>`).join('')}</div>`}
+      ${g.started ? `<h4>Who you are</h4><div class="picks2">${HEROES[Number(s.female)].map((h, i) => `<button data-a="look" data-n="${i}" class="${s.look === i ? 'sel' : ''}">${h.name}</button>`).join('')}</div><p class="hint">${g.state.hero.title}. ${g.state.hero.gift}: ${g.state.hero.say} Each brings the weapon they grew up with.</p>
       <h4>Journey</h4>${g.realm.on
         ? `<p class="hint">The realm keeps the journey of ${esc(g.realm.me.name)} as you play. Your name and password open it on any computer.</p><button class="act wide" data-a="other">${this.wipeArmed ? 'Click again. You come back only with the password' : 'Come in as somebody else'}</button> ${this.ui.society.end()}`
         : `<p class="hint">Saved in this browser as you play.</p><button class="act wide danger" data-a="wipe">${this.wipeArmed ? 'Click again to erase everything' : 'Erase and start over'}</button>`}` : ''}</div>
@@ -551,6 +598,13 @@ export class Panels {
     }
     if (a === 'item') this.item = v;
     if (a === 'use') g.take(v);
+    if (a === 'shelf') this.part = v as 'goods';
+    if (a === 'weapon') this.weapon = v;
+    if (a === 'make') g.sect.make(v);
+    if (a === 'rack') {
+      [this.part, this.weapon] = ['arms', g.state.s.arm];
+      return this.open('bag');
+    }
     if (a === 'zoom') {
       const box = this.body.querySelector<HTMLElement>('.chart')!;
       if (n) this.zoom(n > 0 ? 1.6 : 0.625, box.clientWidth / 2, box.clientHeight / 2);
@@ -588,7 +642,17 @@ export class Panels {
     }
     if (a === 'found') {
       const name = this.body.querySelector('input')!.value.trim() || SECT_NAMES[0];
-      if (g.sect.found(name)) this.close();
+      if (g.sect.found(name, this.site)) this.close();
+      return;
+    }
+    if (a === 'shift') {
+      if (g.sect.shift(this.site)) this.close();
+      return;
+    }
+    if (a === 'seek') {
+      if (g.survey.on && this.tab === 'sect') g.survey.stop();
+      else if (!g.survey.on) g.survey.start();
+      this.close();
       return;
     }
     if (a === 'page') {
@@ -630,9 +694,13 @@ export class Panels {
       g.saveOpts();
     }
     if (a === 'look') {
-      g.state.s.look = n;
-      g.player.setLook(false, n);
-      g.state.save();
+      if (g.player.calm < 5) bus.emit('toast', 'Not in the middle of a fight', 'warn');
+      else {
+        g.state.become(g.state.s.female, n);
+        g.player.setLook(g.state.s.female, n);
+        bus.emit('armed');
+        g.state.save();
+      }
     }
     if (a === 'full') {
       void g.fullscreen(!!n).then(() => this.isOpen && this.tab === 'opts' && this.draw(true));

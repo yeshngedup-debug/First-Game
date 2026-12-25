@@ -9,8 +9,8 @@ export type Stance = (typeof MODES)[number];
 export const ACTS: (ActName | '')[] = [
   '', 'slash1', 'slash2', 'slash3', 'slash4', 'slash5', 'cast', 'raise', 'dodge', 'hurt', 'sweep', 'summon', 'bloom', 'seal', 'press', 'call', 'rend', 'pray', 'plant', 'cleave', 'guard', 'parry', 'stoop', 'bow', 'wave',
 ];
-/** Things that last: the sword drawn, heaven's lightning, the golden body, the sword domain, the guardian swords, out of the world for a moment, lying in the water, the quick stroke. */
-export const DRAWN = 1, STORM = 2, DHARMA = 4, DOMAIN = 8, RING = 16, GONE = 32, LYING = 64, QUICK = 128;
+/** Things that last: the sword drawn, heaven's lightning, the golden body, the sword domain, the guardian swords, out of the world for a moment, lying in the water, the quick stroke, a blade meant for players too, slain by one of them. */
+export const DRAWN = 1, STORM = 2, DHARMA = 4, DOMAIN = 8, RING = 16, GONE = 32, LYING = 64, QUICK = 128, WRATH = 256, SLAIN = 512;
 
 /** Two places behind the point are plenty, and keep the message short. */
 export const short = (v: number) => Math.round(v * 100) / 100;

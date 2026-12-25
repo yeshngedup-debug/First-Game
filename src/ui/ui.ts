@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import { bus } from '../core/state';
 import { ARTS, type Act } from '../core/keys';
 import { clamp, damp, fmt } from '../core/math';
-import { AFF_BOND, AFF_COMPANION, HEROES, ITEMS, REALMS, SKILLS, STAGES } from '../data/content';
+import { artsOf } from '../data/arts';
+import { AFF_BOND, AFF_COMPANION, ITEMS, REALMS, SKILLS, STAGES } from '../data/content';
+import { HEROES } from '../data/heroes';
+import { SCHOOLS } from '../data/weapons';
 import type { Game } from '../game';
 import type { PadState } from '../pad/host';
 import { PILLAR } from '../world/layout';
@@ -63,6 +66,15 @@ interface Tag {
 }
 /** Which button on the phone does the same as a key. */
 const ON_PHONE: Partial<Record<Act, string>> = { use: 'hand', sit: 'sit', jump: 'jump', fly: 'fly', attack: 'sword', dodge: 'dodge', guard: 'shield', menu: 'dao', heal: 'pill', rise: 'bolt', home: 'skull', ...Object.fromEntries(SKILLS.map((k, i) => [ARTS[i], k.icon])) };
+/** The four brothers or the four sisters to choose from, and what there is to know about the one who is looked at. */
+const castOf = (female: boolean, look: number) => {
+  const all = HEROES[Number(female)], h = all[look];
+  return `<div class="duo"><button type="button" class="${female ? '' : 'sel'}">Brother</button><button type="button" class="${female ? 'sel' : ''}">Sister</button></div>
+    <div class="looks" role="group" aria-label="Who it is">${all.map((q, i) => `<button type="button" class="${i === look ? 'sel' : ''}">${icon(SCHOOLS[q.arm].icon)}<span>${q.name}</span></button>`).join('')}</div>
+    <section class="bio"><b>${h.title}</b><p>${h.line}</p><small><u>${SCHOOLS[h.arm].name}</u>${SCHOOLS[h.arm].way} ${SCHOOLS[h.arm].ride}</small><small><u>${h.gift}</u>${h.say}</small></section>`;
+};
+/** What an art leaves on the body for a while, and what it does there. */
+const WARDS = [['iron', 'shield', 'Blows hurt 40% less'], ['bell', 'bell', 'The bell takes 70%'], ['might', 'banner', 'You strike 25% harder']] as const;
 const PAGES: Act[] = ['dao', 'bag', 'sect', 'bonds', 'people', 'map'];
 
 /** Hints that go away once a thing has been done often enough. `need` counts presses, or seconds for moving and looking. */
@@ -136,11 +148,13 @@ export class UI {
       <div class="top">
         <div class="boss off" data-r="boss"><b data-r="bossN"></b><span class="rail"><i data-r="bossF"></i></span><em><i data-r="bossS"></i></em></div>
         <div class="alarm off" data-r="alarm"><b data-r="alarmT"></b><span class="rail"><i data-r="alarmF"></i></span><em data-r="alarmS"></em></div>
+        <div class="survey off" data-r="survey"></div>
         <div class="toasts" data-r="toasts"></div>
       </div>
       <div class="banner off" data-r="banner"><b></b><i></i><span></span></div>
       <div class="feed" data-r="feed"></div>
       <div class="mark off" data-r="mark"><i></i><span data-r="markT"></span></div>
+      <div class="bared off" data-r="bared"></div>
       <div class="lock off" data-r="lock"><svg viewBox="-20 -20 40 40"><path d="M-17 0A17 17 0 0 1-12-12M0-17A17 17 0 0 1 12-12M17 0A17 17 0 0 1 12 12M0 17A17 17 0 0 1-12 12"/></svg></div>
       <section class="sitting off" data-r="breath">
         <div class="wheel" data-r="wheel"><span class="rim"></span>${bagua('', 90, 0.5)}<span class="target"></span><span class="ring" data-r="ring"></span></div>
@@ -152,6 +166,7 @@ export class UI {
         <div class="blade sp"><span class="edge"></span><span class="well"><i class="now" data-r="sp"></i></span><em data-r="spT"></em></div>
         <div class="arts l" data-r="artsL"></div><div class="arts r" data-r="artsR"></div>
       </section>
+      <div class="wards" data-r="wards">${WARDS.map(([, ic, say]) => `<span class="off">${icon(ic)}<b></b><small>${say}</small></span>`).join('')}</div>
       <div class="lungs off" data-r="lungs">${'<i></i>'.repeat(10)}</div>
       <div class="asks"><div class="ask call off" data-r="call"></div><div class="ask use off" data-r="use"></div></div>
       <ul class="lessons" data-r="lessons"></ul>
@@ -192,8 +207,13 @@ export class UI {
     return this.g.keys.label(a);
   }
   /** Text in which {use} and the like stand for whatever the player presses. */
+  /** The ten arts of the weapon that is carried. */
+  get arts() {
+    return artsOf(this.g.state.weapon.arm);
+  }
   say(t: string) {
-    return esc(t).replace(/\{(\w+)\}/g, (_, a: string) => this.glyph(a as Act));
+    // {art8} is whatever art opens at level 8 to those who carry this weapon.
+    return esc(t).replace(/\{art(\d+)\}/g, (_, l: string) => this.arts.find((k) => k.level === Number(l))?.name ?? '').replace(/\{(\w+)\}/g, (_, a: string) => this.glyph(a as Act));
   }
   /** Changes whenever key pictures have to be drawn again. */
   private get ver() {
@@ -221,7 +241,8 @@ export class UI {
       g.audio.play('stage');
       this.toast(`${STAGES[g.state.s.stage]} stage reached`, 'good');
       g.vfx.beam(g.player.pos, REALMS[g.state.s.realm].color, 1.6, 16, 1.1);
-      if (SKILLS.some((k) => k.level === g.state.level && k.level % 4)) this.banners.push({ title: SKILLS.find((k) => k.level === g.state.level)!.name, sub: 'A new sword art opens', tone: 'gold' });
+      const art = this.arts.find((k) => k.level === g.state.level && k.level % 4);
+      if (art) this.banners.push({ title: art.name, sub: 'A new art opens', tone: 'gold' });
     });
     bus.on('peak', () => {
       g.audio.play('gong');
@@ -416,7 +437,8 @@ export class UI {
       b,
       use: on(q.use) ? [this.useIcon, words(q.use)] : null,
       call: on(q.call) ? [hot ? 'bolt' : 'pill', words(q.call)] : null,
-      alarm: on(q.alarm) && g.invasion.state !== 'calm' && !g.sect.inside(p.pos) ? 'Return to your sect' : null,
+      arm: g.state.weapon.arm,
+      alarm: !on(q.alarm) ? null : g.realm.wars.mine ? 'Go to the battle' : g.invasion.state !== 'calm' && !g.sect.inside(p.pos) ? 'Return to your sect' : null,
     };
   }
 
@@ -477,10 +499,17 @@ export class UI {
     this.q.vig.animate([{ opacity: 0.95 }, { opacity: 0 }], { duration: 480, easing: 'ease-out' });
     this.q.hpB.animate([{ transform: 'translateX(-.4rem)' }, { transform: 'translateX(.35rem)' }, { transform: 'none' }], { duration: 180 });
   }
-  /** `helped`: somebody stands near enough to lift the hero up. */
-  death(on: boolean, helped = false) {
+  /** `helped`: somebody stands near enough to lift the hero up. `by`: the player who has done it. */
+  death(on: boolean, helped = false, by = '', war = false) {
     this.q.death?.remove();
-    if (on) this.root.append((this.q.death = el('div', 'death', `${brush('gone', '', 1.5, 0.2)}<b>Your body fails</b><span>${helped ? this.say('Somebody near can help you up. {use} to let go') : 'Your spirit drifts to the nearest waystone'}</span>`)));
+    if (on) this.root.append((this.q.death = el('div', `death ${by ? 'slain' : ''}`, `${brush('gone', '', 1.5, 0.2)}<b>${by ? `Slain by ${esc(by)}` : 'Your body fails'}</b><p></p><span>${helped ? this.say('Somebody near can help you up. {use} to let go') : war ? 'In war nobody loses what they carry. You rise again where your sect gathers' : 'Your spirit drifts to the nearest waystone'}</span>`)));
+  }
+
+  /** What a fall by another player's hand has cost. */
+  toll(x: string) {
+    const p = this.q.death?.isConnected ? this.q.death.querySelector('p') : null;
+    if (p) p.textContent = x;
+    else if (x) this.toast(x, 'bad');
   }
 
   project(p: THREE.Vector3) {
@@ -621,13 +650,16 @@ export class UI {
 
     // Boss and invasion.
     const b = g.enemies.boss;
-    const rival = b ? null : g.realm.duel?.rival;
+    const { duel, blood } = g.realm;
+    const foe = b || duel ? null : blood.facing;
+    const rival = b ? null : (duel?.rival ?? foe);
     show(q.boss, !!b || !!rival);
     flag(q.boss, 'duel', !!rival);
+    flag(q.boss, 'blood', !!foe);
     if (rival) {
-      text(q.bossN, rival.name);
+      text(q.bossN, foe ? `${rival.name}, ${REALMS[Math.min(REALMS.length - 1, rival.lv >> 2)].name}` : rival.name);
       css(q.bossF, 'transform', `scaleX(${rival.hp.toFixed(3)})`);
-      css(q.bossS, 'transform', `scaleX(${clamp(g.realm.duel!.hp).toFixed(3)})`);
+      if (duel) css(q.bossS, 'transform', `scaleX(${clamp(duel.hp).toFixed(3)})`);
       flag(q.boss, 'open', false);
     } else if (b) {
       text(q.bossN, b.name);
@@ -637,21 +669,44 @@ export class UI {
     }
     const inv = g.invasion;
     const trib = g.tribulation;
-    show(q.alarm, inv.state !== 'calm' || trib.active);
+    const { mine } = blood;
+    const war = g.realm.wars.sign();
+    show(q.alarm, inv.state !== 'calm' || trib.active || !!mine || !!war);
     flag(q.alarm, 'storm', trib.active);
+    flag(q.alarm, 'doom', !!mine && !trib.active);
+    show(q.bared, blood.intent && p.alive);
+    if (blood.intent) put(q.bared, 'html', this.ver, () => (q.bared.innerHTML = this.say(`You are out for blood: your blows strike players too${g.input.by === 'phone' ? '' : '. {blood} to stop'}`)));
     const under = (t: string) => put(q.alarmS, 'html', this.ver + t, () => (q.alarmS.innerHTML = this.say(t)));
     if (trib.active) {
       text(q.alarmT, 'Heavenly Tribulation');
       css(q.alarmF, 'transform', `scaleX(${clamp(trib.left / trib.total).toFixed(3)})`);
       under(trib.left > 0 ? `${trib.left} bolts left` : 'It is passing');
+    } else if (mine) {
+      const left = blood.left(mine);
+      text(q.alarmT, `Heaven hunts you for ${clock(left)}`);
+      css(q.alarmF, 'transform', `scaleX(${clamp(left / 600).toFixed(3)})`);
+      under('Everybody can see where you are');
+    } else if (war) {
+      text(q.alarmT, `${war.title}, ${clock(war.left)}`);
+      css(q.alarmF, 'transform', `scaleX(${war.share.toFixed(3)})`);
+      under(war.under);
     } else if (inv.state === 'warn') {
       text(q.alarmT, `Demons arrive in ${clock(inv.t)}`);
       css(q.alarmF, 'transform', `scaleX(${clamp(inv.t / 75).toFixed(3)})`);
-      under(g.sect.inside(p.pos) ? 'Hold the terrace' : '{home} Return to your sect');
+      under(g.sect.inside(p.pos) ? 'Guard the heart crystal' : '{home} Return to your sect');
     } else if (inv.fighting) {
       text(q.alarmT, `Heart crystal, wave ${Math.max(1, inv.wave)} of ${inv.waves}`);
       css(q.alarmF, 'transform', `scaleX(${clamp(g.sect.heart.hp / g.sect.heart.max).toFixed(3)})`);
       under(g.sect.inside(p.pos) ? `${inv.remaining} demons left` : '{home} Return to your sect');
+    }
+
+    show(q.survey, g.survey.on);
+    if (g.survey.on) {
+      const { site } = g.survey;
+      put(q.survey, 'html', `${this.ver} ${site.why} ${site.at?.x} ${site.at?.z} ${Object.keys(site.cost).map((i) => g.state.count(i)).join()}`, () => {
+        flag(q.survey, 'bad', !!site.why);
+        q.survey.innerHTML = `<b>${site.why || `${esc(g.survey.name())}: good ground`}</b>${site.why ? '' : `<span>${site.rough < 0.4 ? 'Level already' : `The land has to be levelled by ${site.rough.toFixed(1)} m`}</span>${this.panels.price(site.cost)}`}<em>${this.say('{sect} Stop looking')}</em>`;
+      });
     }
 
     this.tagsUpdate();
@@ -711,9 +766,10 @@ export class UI {
         t.root.classList.add('ripe');
       }
     };
-    SKILLS.forEach((k, i) => {
+    this.arts.forEach((k, i) => {
       const a = ARTS[i];
       const t = this.tokens.get(a)!;
+      put(t.root, 'art', k.id, () => (t.root.querySelector('.disc')!.innerHTML = icon(k.icon)));
       const cd = p.cds[i];
       // Only the next art to come is shown beside those that are open.
       flag(t.root, 'shut', st.level < k.level);
@@ -722,6 +778,11 @@ export class UI {
       text(t.n, cd > 0 ? String(Math.ceil(cd)) : '');
       flag(t.root, 'dry', p.spirit < k.cost);
       flag(t.root, 'down', g.input.held.has(a));
+    });
+    WARDS.forEach(([k], i) => {
+      const e = this.q.wards.children[i] as HTMLElement, left = p.wards[k];
+      show(e, left > 0);
+      text(e.children[1] as HTMLElement, String(Math.ceil(left)));
     });
     const f = this.tokens.get('fly')!;
     flag(f.root, 'shut', !st.s.realm);
@@ -774,6 +835,21 @@ export class UI {
     }
   }
 
+  /** Puts a sign over a place in the world, or at the edge of the picture nearest to it. */
+  pin(e: HTMLElement, at: THREE.Vector3) {
+    V.copy(at).applyMatrix4(this.g.cam.cam.matrixWorldInverse);
+    const behind = V.z > 0;
+    V.copy(at).project(this.g.cam.cam);
+    // Goals behind the player point to the nearer side.
+    let [x, y] = behind ? [V.x > 0 ? -9 : 9, -0.4] : [V.x, V.y];
+    // Off-screen goals slide along an inner frame, clear of the belt and the compass.
+    const lx = x > 0 && y > 0.2 ? 0.7 : 0.88;
+    const k = Math.max(1, Math.abs(x) / lx, y > 0 ? y / 0.62 : y / -0.42);
+    x /= k;
+    y /= k;
+    css(e, 'transform', `translate(${(((x + 1) / 2) * innerWidth).toFixed(1)}px,${(((1 - y) / 2) * innerHeight).toFixed(1)}px)`);
+    flag(e, 'edge', k > 1.001 || behind);
+  }
   private marker(sit: boolean) {
     const { g, q } = this;
     const m = !sit && !this.talking && !g.invasion.fighting && !g.tribulation.active ? g.quests.mark : null;
@@ -783,26 +859,7 @@ export class UI {
     show(q.mark, true);
     // What stands on a floating isle is marked up there, not on the land below. So is the summit of the great pillar.
     const sky = (m as { sky?: number }).sky;
-    V.set(m.x, (sky ? sky + 3 : g.world.hf.at(m.x, m.z) + (m === PILLAR ? 122 : 0)) + 3.2, m.z);
-    const world = V.clone();
-    V.applyMatrix4(g.cam.cam.matrixWorldInverse);
-    const behind = V.z > 0;
-    world.project(g.cam.cam);
-    let x = world.x;
-    let y = world.y;
-    if (behind) {
-      // Goals behind the player point to the nearer side.
-      x = x > 0 ? -9 : 9;
-      y = -0.4;
-    }
-    // Off-screen goals slide along an inner frame, clear of the belt and the compass.
-    const lx = x > 0 && y > 0.2 ? 0.7 : 0.88;
-    const k = Math.max(1, Math.abs(x) / lx, y > 0 ? y / 0.62 : y / -0.42);
-    const off = k > 1.001 || behind;
-    x /= k;
-    y /= k;
-    css(q.mark, 'transform', `translate(${(((x + 1) / 2) * innerWidth).toFixed(1)}px,${(((1 - y) / 2) * innerHeight).toFixed(1)}px)`);
-    flag(q.mark, 'edge', off);
+    this.pin(q.mark, new THREE.Vector3(m.x, (sky ? sky + 3 : g.world.hf.at(m.x, m.z) + (m === PILLAR ? 122 : 0)) + 3.2, m.z));
     text(q.markT, `${Math.round(d)} m`);
   }
 
@@ -845,7 +902,8 @@ export class UI {
         b.children[2].textContent = n.sub;
         void b.offsetWidth;
         b.classList.add('in');
-        this.bannerT = this.banners.length ? 2.4 : 3.6;
+        // The wrath of Heaven takes more words than a place name.
+        this.bannerT = n.tone === 'doom' ? 7 : this.banners.length ? 2.4 : 3.6;
       } else b.classList.add('off');
     }
   }
@@ -877,7 +935,7 @@ export class UI {
           : realm.shut === 'away'
             ? `<p class="shut">${WHY.away}</p><button class="way again first">Try again</button>`
             : `${realm.shut ? `<p class="shut">${WHY[realm.shut] ?? WHY.error}</p>` : ''}<button class="way ${realm.shut ? '' : 'first'} new">Begin the path<em>One world, shared with everybody</em></button><button class="way ${realm.shut ? 'first' : ''} back-again">I have walked here before</button>`;
-      t.innerHTML = `<div class="logo"><h1 class="lettered${write}"><span>Ninefold</span> <span>Sky</span></h1><span class="stamp${write}">${brush('dao')}</span><p>Hunt spirit beasts. Raise a sect. Ride your sword above the clouds.</p></div>
+      t.innerHTML = `<div class="logo"><h1 class="lettered${write}"><span>Ninefold</span> <span>Sky</span></h1><span class="stamp${write}">${brush('dao')}</span><p>Hunt spirit beasts. Raise a sect. Fly on your own sword above the clouds.</p></div>
         <nav class="ways">${ways}
         <button class="way phonebtn">${g.phone.label}</button><button class="way set">Settings and keys</button></nav>`;
       const on = (c: string, f: () => void) => t.querySelector(c)?.addEventListener('click', () => {
@@ -909,28 +967,8 @@ export class UI {
       let look = 0;
       g.preview(f, look);
       t.classList.add('choose');
-      t.innerHTML = `<div class="who"><h2>Who walks the path?</h2>${g.state.hadSave ? '<p>Starting again replaces your saved journey.</p>' : ''}<div class="duo"><button class="sel">Brother</button><button>Sister</button></div><div class="looks" role="group" aria-label="His look">${HEROES.map((h, i) => `<button data-look="${i}" class="${i ? '' : 'sel'}">${h.name}</button>`).join('')}</div><nav class="ways"><button class="way begin first">Step through the gate</button><button class="way back">Go back</button></nav></div>`;
-      const [a, b] = [...t.querySelectorAll('.duo button')];
-      const looks = t.querySelector<HTMLElement>('.looks')!;
-      looks.querySelectorAll('button').forEach((q, i) =>
-        q.addEventListener('click', () => {
-          look = i;
-          looks.querySelectorAll('button').forEach((o) => o.classList.toggle('sel', o === q));
-          g.preview(false, look);
-          g.audio.play('ui');
-        }),
-      );
-      const set = (v: boolean) => {
-        f = v;
-        // Only brothers have more than one look; the row keeps its place so nothing jumps.
-        looks.classList.toggle('rest', v);
-        a.classList.toggle('sel', !v);
-        b.classList.toggle('sel', v);
-        g.preview(v, look);
-        g.audio.play('ui');
-      };
-      a.addEventListener('click', () => set(false));
-      b.addEventListener('click', () => set(true));
+      t.innerHTML = `<div class="who"><h2>Who walks the path?</h2>${g.state.hadSave ? '<p>Starting again replaces your saved journey.</p>' : ''}<div class="cast"></div><nav class="ways"><button class="way begin first">Step through the gate</button><button class="way back">Go back</button></nav></div>`;
+      this.cast(t.querySelector<HTMLElement>('.cast')!, f, look, (v, n) => ([f, look] = [v, n]));
       t.querySelector('.back')!.addEventListener('click', () => {
         g.preview(null);
         home();
@@ -993,31 +1031,35 @@ export class UI {
       const { old } = g.state;
       let female = old?.female ?? false;
       let look = old?.look ?? 0;
-      const f = form(`<h2>Who walks the path?</h2>${fields(true)}<div class="duo"><button type="button">Brother</button><button type="button">Sister</button></div><div class="looks" role="group" aria-label="His look">${HEROES.map((h) => `<button type="button">${h.name}</button>`).join('')}</div>
+      const f = form(`<h2>Who walks the path?</h2>${fields(true)}<div class="cast"></div>
         ${old ? `<label class="bring"><input type="checkbox" checked /><span>Bring my earlier journey along<small>${REALMS[old.realm].name}, ${STAGES[old.stage]}${old.sect.founded ? `, and ${esc(old.sect.name)}` : ''}</small></span></label>` : ''}`, (form) => {
         const bring = form.querySelector<HTMLInputElement>('.bring input')?.checked;
-        void knock(form, { female, look, ...(old && bring && { save: { ...old, female, look } }) });
+        void knock(form, { female, look, ...(old && bring && { save: { ...old, female, look, arm: '' } }) });
       });
-      const duo = [...f.querySelectorAll('.duo button')], looks = f.querySelector<HTMLElement>('.looks')!;
-      const paint = () => {
-        looks.classList.toggle('rest', female);
-        duo.forEach((b, i) => b.classList.toggle('sel', !!i === female));
-        [...looks.children].forEach((b, i) => b.classList.toggle('sel', i === look));
-        g.preview(female, look);
-      };
-      duo.forEach((b, i) => b.addEventListener('click', () => {
-        female = !!i;
-        paint();
-        g.audio.play('ui');
-      }));
-      [...looks.children].forEach((b, i) => b.addEventListener('click', () => {
-        look = i;
-        paint();
-        g.audio.play('ui');
-      }));
-      paint();
+      this.cast(f.querySelector<HTMLElement>('.cast')!, female, look, (v, n) => ([female, look] = [v, n]));
+      g.preview(female, look);
     };
     home();
+  }
+  /** Eight people to choose from. Whoever is looked at stands before the gate. */
+  private cast(box: HTMLElement, female: boolean, look: number, tell: (female: boolean, look: number) => void) {
+    const { g } = this;
+    const looks = [female ? 0 : look, female ? look : 0];
+    const paint = () => {
+      box.innerHTML = castOf(female, looks[Number(female)]);
+      box.querySelectorAll('.duo button').forEach((b, i) => b.addEventListener('click', () => pick(!!i, looks[i], '.duo', i)));
+      box.querySelectorAll('.looks button').forEach((b, i) => b.addEventListener('click', () => pick(female, i, '.looks', i)));
+    };
+    const pick = (f: boolean, n: number, row: string, i: number) => {
+      female = f;
+      looks[Number(f)] = n;
+      tell(f, n);
+      paint();
+      box.querySelectorAll<HTMLElement>(`${row} button`)[i].focus({ preventScroll: true });
+      g.preview(f, n);
+      g.audio.play('ui');
+    };
+    paint();
   }
   /** Put out of the realm for good: all that is left is to load the page again. */
   over(why: string) {

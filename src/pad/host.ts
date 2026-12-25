@@ -1,6 +1,7 @@
 import { renderSVG } from 'uqr';
 import { ARTS, type Act } from '../core/keys';
 import { bus } from '../core/state';
+import type { Arm } from '../entities/parts';
 import type { Game } from '../game';
 import { el } from '../ui/ui';
 
@@ -13,6 +14,8 @@ export interface PadState {
   tabs: [string, boolean][] | null;
   /** Per button: state classes, cooldown 0..1, small number, and its caption if that can change. */
   b: Record<string, [string, number, string, string?]>;
+  /** What is fought with: it decides which arts the buttons call. */
+  arm: Arm;
   use: [string, string] | null;
   call: [string, string] | null;
   alarm: string | null;

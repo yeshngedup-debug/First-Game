@@ -3,7 +3,7 @@ import { bus } from '../core/state';
 import { rnd, Rng, TAU } from '../core/math';
 import { ITEMS } from '../data/content';
 import type { Game } from '../game';
-import { HALF, ISLES, LAKE, offSlope, onSlope, PILLAR, poolsWide, SECT, SLOPE, TOWN, VILLAGE, WATERS, zone } from '../world/layout';
+import { HALF, ISLES, LAKE, offSlope, onSlope, PILLAR, poolsWide, RIMLAND, SECT, SLOPE, TOWN, VILLAGE, WATERS, zone } from '../world/layout';
 import { courtAt, SUNKEN } from '../world/heightfield';
 import { SUN_TREE } from '../world/places';
 import { isleUnder, PALACE, turfAt } from '../world/isles';
@@ -101,6 +101,8 @@ export interface Node {
   back: number;
   id: number;
   idx: number;
+  /** A sect stands on this spot now. */
+  under?: boolean;
 }
 const LABEL: Record<NodeKind, string> = { herb: 'Gather herb', bamboo: 'Cut bamboo', ore: 'Mine ore', lotus: 'Pick lotus', skyjade: 'Take sky jade', peach: 'Pick a peach', soullily: 'Pick the white lily', chest: 'Open chest' };
 
@@ -337,6 +339,16 @@ export class Nodes {
       this.show(n);
     });
   }
+  /** A sect has levelled the ground, or left it: what grew there is gone or back again, and what grows round it stands higher or lower. */
+  settle(at: { x: number; z: number }, on: boolean) {
+    for (const n of this.list) {
+      const d = Math.hypot(n.x - at.x, n.z - at.z);
+      if (d > SECT.r + RIMLAND || n.y > this.g.world.hf.at(n.x, n.z) + 60) continue;
+      n.under = on && d < SECT.r + 4;
+      n.y = this.g.world.hf.at(n.x, n.z);
+    }
+    this.stale = true;
+  }
   private stale = true;
   private at = new THREE.Vector3(1e9, 0, 0);
   /** Only what is near enough to make out is drawn; the island holds hundreds. */
@@ -347,7 +359,7 @@ export class Nodes {
     this.at.copy(c);
     for (const m of this.meshes.values()) m.count = 0;
     for (const n of this.list) {
-      if (n.back > this.g.state.s.play) continue;
+      if (n.under || n.back > this.g.state.s.play) continue;
       // Chests are worth spotting from the sky.
       const far = n.kind === 'chest' ? 260 : 130;
       if ((n.x - c.x) ** 2 + (n.y - c.y) ** 2 + (n.z - c.z) ** 2 > far * far) continue;
@@ -378,14 +390,14 @@ export class Nodes {
         n.back = 0;
         this.show(n);
       }
-      if (!n.back && n.kind !== 'bamboo' && Math.hypot(n.x - p.x, n.z - p.z) < 60) this.g.vfx.mote(n.x + rnd.range(-0.4, 0.4), n.y + 0.5, n.z + rnd.range(-0.4, 0.4), n.kind === 'chest' ? '#ffe08a' : n.kind === 'ore' ? '#a8b8ff' : '#c9ffd8', 0.15, 1.8, 0.55);
+      if (!n.back && !n.under && n.kind !== 'bamboo' && Math.hypot(n.x - p.x, n.z - p.z) < 60) this.g.vfx.mote(n.x + rnd.range(-0.4, 0.4), n.y + 0.5, n.z + rnd.range(-0.4, 0.4), n.kind === 'chest' ? '#ffe08a' : n.kind === 'ore' ? '#a8b8ff' : '#c9ffd8', 0.15, 1.8, 0.55);
     }
   }
   near(p: THREE.Vector3) {
     let best: Node | null = null;
     let bd = 2.7;
     for (const n of this.list) {
-      if (n.back) continue;
+      if (n.back || n.under) continue;
       const d = Math.hypot(n.x - p.x, n.z - p.z);
       if (d < bd && Math.abs(n.y - p.y) < 2.6) {
         bd = d;
@@ -399,7 +411,7 @@ export class Nodes {
     let best: Node | null = null;
     let bd = 1e9;
     for (const n of this.list) {
-      if (n.kind !== kind || n.back) continue;
+      if (n.kind !== kind || n.back || n.under) continue;
       const d = Math.hypot(n.x - p.x, n.z - p.z);
       if (d < bd) {
         bd = d;

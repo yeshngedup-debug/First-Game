@@ -1,7 +1,7 @@
 import { bus } from '../core/state';
 import { BOSSES, GUARDIANS, PARTNERS } from '../data/content';
 import type { Game } from '../game';
-import { HEART, PILLAR, SECT, SHRINES } from '../world/layout';
+import { HEART, HOME, PILLAR, SHRINES } from '../world/layout';
 import { SPOTS } from '../world/places';
 
 type Pt = { x: number; z: number } | null;
@@ -17,7 +17,7 @@ interface Quest {
   mark: (g: Game) => Pt;
 }
 const shrine = (id: string) => () => SHRINES.find((s) => s.id === id)!;
-const heart = () => ({ x: SECT.x + HEART[0], z: SECT.z + HEART[1] });
+const heart = () => ({ x: HOME.x + HEART[0], z: HOME.z + HEART[1] });
 const camp = (kind: string) => (g: Game): Pt => {
   const p = g.player.pos;
   const now = g.state.s.play;
@@ -40,13 +40,13 @@ export const QUESTS: Quest[] = [
   { title: 'First breath', text: 'Sit down by the village waystone with {sit}. Press {use} as the ring closes to draw qi. Reach the Middle stage.', done: (g) => g.state.level >= 1, reward: [['stone', 10]], mark: shrine('village') },
   { title: 'Teeth in the grass', text: 'Hunt 3 Greywind Wolves on the plain. Strike with {attack}, and step aside with {dodge}.', ev: ['kill', 'wolf'], n: 3, reward: [['stone', 20], ['healPill', 1]], mark: camp('wolf') },
   { title: 'What the hills provide', text: 'Gather 4 spirit herbs with {use}.', ev: ['gather', 'herb'], n: 4, reward: [['stone', 20], ['bamboo', 4]], mark: (g) => g.nodes.find('herb', g.player.pos) },
-  { title: 'A place above the clouds', text: 'Climb to Cloudrest Terrace and touch the heart crystal. Found a sect for 60 spirit stones, or ask to join one.', done: (g) => g.state.s.sect.founded, reward: [['stone', 30], ['herb', 6]], mark: heart },
+  { title: 'A place above the clouds', text: 'Found a sect: touch the heart crystal on Cloudrest Terrace, or press {sect} and look for a place anywhere in the world. You can also ask to join one.', done: (g) => g.state.s.sect.founded, reward: [['stone', 30], ['herb', 6]], mark: heart },
   { title: 'Smoke from the first hall', text: 'Open the sect ledger with {sect} and raise the Alchemy Hall.', done: (g) => (g.state.s.sect.lv.alchemy ?? 0) > 0, reward: [['core', 2]], mark: heart },
   { title: 'Ships on the clouds', text: 'Follow the south road from Jade Hollow to Cloudharbour, where the ships are moored to the sky. Sell something at the market.', done: deed('traded'), reward: [['stone', 40], ['healPill', 2]], mark: () => SPOTS.market },
   { title: 'Stone tusks', text: 'Hunt 3 Stonetusk Boars in the Whispering Bamboo. You need 2 tusks.', ev: ['kill', 'boar'], n: 3, done: (g) => g.state.count('foundationPill') > 0 || g.state.s.realm > 0, reward: [['stone', 30], ['core', 2]], mark: camp('boar') },
   { title: 'The Foundation Pill', text: 'Brew a Foundation Pill at the Alchemy Hall: 5 herbs, 4 cores, 2 tusks.', done: (g) => g.state.count('foundationPill') > 0 || g.state.s.realm > 0, reward: [['qiPill', 2]], mark: heart },
   { title: 'Heaven answers', text: 'Fill your qi at Peak stage, then break through with {rise}. Dodge the lightning.', done: (g) => g.state.s.realm > 0, reward: [['stone', 60]], mark: () => null },
-  { title: 'Above the weather', text: 'Ride your sword with {fly} to the Isle of First Light and wake its waystone. Look up to climb.', done: (g) => g.state.s.shrines.includes('isle'), reward: [['skyjade', 1], ['stone', 40]], mark: shrine('isle') },
+  { title: 'Above the weather', text: 'Fly with {fly} to the Isle of First Light and wake its waystone. Look up to climb.', done: (g) => g.state.s.shrines.includes('isle'), reward: [['skyjade', 1], ['stone', 40]], mark: shrine('isle') },
   { title: 'Bathe like an immortal', text: 'Meditate in one of the Jade Pools, on the white hillside west of the Whispering Bamboo.', done: deed('bathed'), reward: [['lotus', 3], ['peach', 1]], mark: shrine('jade') },
   { title: 'The red sky', text: 'Defend the sect heart through a demon invasion. If you are ready now, light the beacon in the sect ledger, {sect}.', done: (g) => g.state.s.invasions > 0, reward: [['ore', 12], ['demon', 2]], mark: heart },
   { title: 'Not alone', text: 'Win someone over with talk, gifts and favours, then ask them to travel with you.', done: (g) => !!g.state.s.companion || Object.values(g.state.s.bonds).some((b) => b.bonded), reward: [['lotus', 2]], mark: (g) => PARTNERS.find((p) => !g.state.s.bonds[p.id]?.met) ?? PARTNERS[0] },

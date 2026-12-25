@@ -1,15 +1,15 @@
 import * as THREE from 'three';
 import type { Creature } from '../world/models';
 
-/** Three brothers, the sister, the fallen immortal, the four companions, two disciples of the sect, and the people of the towns. */
-const PEOPLE = ['cloud', 'night', 'blade', 'sister', 'demon', 'shen', 'lin', 'bai', 'yan', 'novice', 'maid', 'farmer', 'smith', 'trader', 'maiden', 'elder', 'merchant', 'child', 'corpse', 'bride'] as const;
+/** The eight who can walk the path (four brothers, four sisters), the fallen immortal, the four companions, two disciples of the sect, and the people of the towns. */
+const PEOPLE = ['cloud', 'night', 'blade', 'tiger', 'sister', 'ember', 'moon', 'falcon', 'demon', 'shen', 'lin', 'bai', 'yan', 'novice', 'maid', 'farmer', 'smith', 'trader', 'maiden', 'elder', 'merchant', 'child', 'corpse', 'bride'] as const;
 export type FigureId = (typeof PEOPLE)[number];
-/** Sculpted people made by art/hero.py, art/folk.py and art/townsfolk.py. Null until loaded, or for good if the file is unusable. */
+/** Sculpted people made by art/hero.py, art/folk.py, art/heroes.py and art/townsfolk.py. Null until loaded, or for good if the file is unusable. */
 /** Those who live in the towns. They are fetched after the title is up. */
 export const TOWNSFOLK: FigureId[] = ['farmer', 'smith', 'trader', 'maiden', 'elder', 'merchant', 'child'];
 export const FIGURES = Object.fromEntries(PEOPLE.map((k) => [k, null])) as Record<FigureId, Creature | null>;
 /** Those built as women: they stand, walk and sit in their own way. */
-export const WOMEN: ReadonlySet<FigureId> = new Set(['sister', 'shen', 'lin', 'maid', 'trader', 'bride']);
+export const WOMEN: ReadonlySet<FigureId> = new Set(['sister', 'ember', 'moon', 'falcon', 'shen', 'lin', 'maid', 'trader', 'bride']);
 
 // Where things sit on the face, in millimetres from the middle of the sheet: x outwards, y up. The sculpted heads keep to the same points.
 const EYE_X = 35;
@@ -82,6 +82,14 @@ const FACES: Record<FigureId, Features> = {
   demon: { long: 18.5, up: 5, down: 5.5, tilt: 6, round: 7.8, iris: ['#2b0308', '#a5121c', '#ff7a4a'], slit: true, lash: 2.5, wing: 0.85, wash: '132,22,46', washed: 0.55, brow: [10.2, 16.8, 23.8, 22.4], thick: 4.7, reach: 24, hair: '#2a171f', mouth: 19.5, lips: [5.3, 7.4], smile: 0.6, lip: ['#7c2036', '#a8465a'], tint: 0.88, shade: '146,118,172', light: '254,252,255', blush: 0.04, gaunt: 0.4, mark: 'eye' },
   // Bright and fearless: large, clear eyes of russet under lively brows, and lips the colour of her sash.
   sister: { fair: 0.45, long: 18, up: 9.2, down: 8, tilt: 3.4, round: 9.8, iris: ['#1f0f0c', '#74402c', '#e09a62'], lash: 3.1, wing: 0.62, wash: '196,74,78', washed: 0.36, brow: [11.2, 14.8, 18.2, 15], thick: 5.2, reach: 22, hair: '#2c2022', mouth: 16.8, lips: [5.1, 7.3], smile: 1.3, lip: ['#b42e40', '#e0606e'], tint: 0.96, shade: '218,146,142', light: '255,250,246', blush: 0.15, gaunt: 0, flower: ['plum', '#d23a48'], flutter: 5 },
+  // A fighter with his fists: golden eyes, wide awake, under heavy brows with a kink; a broad mouth that likes a challenge.
+  tiger: { long: 17.8, up: 6.6, down: 6.6, tilt: 3, round: 8.1, iris: ['#2c1604', '#b4761c', '#ffe08a'], lash: 2.6, wing: 0.25, wash: '160,84,54', washed: 0.28, brow: [9.6, 14.2, 21, 18.2], thick: 8, reach: 23.5, hair: '#2a1d18', mouth: 22.4, lips: [4.3, 7], smile: 1.6, lip: ['#9c5146', '#c67c6c'], tint: 0.76, shade: '184,122,98', light: '255,240,222', blush: 0.06, gaunt: 0.12, flower: ['flame', '#c8462c'] },
+  // Fire in silk: long, swept-up eyes of amber in red and gold liner, high arched brows, lips of vermilion that know something.
+  ember: { fair: 0.45, long: 19, up: 8.4, down: 7.4, tilt: 5, round: 9.5, iris: ['#300c04', '#b4481c', '#ffc46a'], lash: 3.2, wing: 0.95, wash: '214,62,40', washed: 0.5, brow: [10.4, 15.4, 20.4, 17], thick: 4.6, reach: 23, hair: '#2a1614', mouth: 17, lips: [5.5, 7.9], smile: 1.5, lip: ['#b01c22', '#e8483e'], tint: 1, shade: '214,140,130', light: '255,249,242', blush: 0.13, gaunt: 0, flower: ['flame', '#e04a24'], flutter: 6 },
+  // Moonlight: pale violet eyes under silver lashes and brows, half lowered as if she listened to something far away.
+  moon: { fair: 0.55, long: 18.4, up: 7.6, down: 7.8, tilt: 2.2, round: 9.8, iris: ['#1e1c44', '#7a78c8', '#dcdcff'], lash: 2.7, wing: 0.55, wash: '134,120,190', washed: 0.36, brow: [12, 14.8, 16.8, 13.8], thick: 4.3, reach: 21.8, hair: '#8f93aa', mouth: 15.8, lips: [4.8, 7], smile: 0.4, lip: ['#a8566e', '#d88a9c'], tint: 0.88, shade: '190,154,178', light: '253,252,255', blush: 0.12, gaunt: 0, flower: ['drop', '#7f8ae0'], flutter: 5 },
+  // An archer's look: clear teal eyes, wide and steady, straight quick brows, and a mouth on the edge of a grin.
+  falcon: { fair: 0.35, long: 17.6, up: 8.4, down: 7.2, tilt: 3.2, round: 9.4, iris: ['#0c2422', '#22887c', '#a4f4d4'], lash: 2.8, wing: 0.4, wash: '186,104,70', washed: 0.28, brow: [11, 14.4, 18.8, 16.6], thick: 5.7, reach: 22.4, hair: '#3a261c', mouth: 17.6, lips: [4.7, 7], smile: 1.4, lip: ['#a84a42', '#d87e6e'], tint: 0.86, shade: '206,138,114', light: '255,244,228', blush: 0.16, gaunt: 0, flutter: 3 },
   // Gentle: round, moist green eyes that smile first, soft low arched brows, a small full mouth.
   shen: { fair: 0.5, long: 17.8, up: 9.4, down: 8.2, tilt: 1.8, round: 10, iris: ['#17201a', '#44765a', '#b6e0a4'], lash: 2.8, wing: 0.42, wash: '204,112,102', washed: 0.32, brow: [12.6, 15.4, 17, 13.6], thick: 5, reach: 21.5, hair: '#3a2c28', mouth: 16, lips: [5, 7.4], smile: 1.8, lip: ['#b84e54', '#e4838a'], tint: 0.92, shade: '222,150,140', light: '255,250,244', blush: 0.18, gaunt: 0, flower: ['lotus', '#d8504e'], flutter: 4 },
   // Cold as her lake: long narrow eyes of ice blue lined in slate, thin level brows, pale lips that do not smile.

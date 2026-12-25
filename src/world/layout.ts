@@ -39,12 +39,25 @@ export const zone = (id: string) => ZONES.find((q) => q.id === id)!;
 
 export const VILLAGE = { x: 60, z: 420, r: 64, h: 47 };
 export const SECT = { x: -150, z: 90, r: 66, h: 118 };
+/** Where a sect stands: its middle, and how high its ground lies. */
+export interface Ground {
+  x: number;
+  z: number;
+  h: number;
+}
+/** The ground of the hero's own sect. Whoever has none looks to Cloudrest Terrace, where the old foundations are. */
+export const HOME: Ground = { x: SECT.x, z: SECT.z, h: SECT.h };
+/** How far a sect's ground reaches past its rim until it is wild land again. */
+export const RIMLAND = 40;
 export const LAKE = { x: -430, z: 520, r: 190, level: 35 };
 export const VOLCANO = { x: 760, z: -470, r: 190, h: 150, pit: 46, deep: 2.4 };
 /** The mountain of Nine Fires, with a lake of lava in its mouth. */
 export const NINEFIRES = { x: 1712, z: -1650, r: 270, h: 350, pit: 62, deep: 3.2 };
 export const RIFT = { x: 700, z: -250 };
 export const TOWN = { x: 214, z: 1118, r: 84, h: 47 };
+/** Towns in which nobody may raise a blade against another player. */
+const HAVENS = [{ ...VILLAGE, name: 'Jade Hollow', r: 80 }, { ...TOWN, name: 'Cloudharbour', r: 112 }];
+export const haven = (x: number, z: number) => HAVENS.find((q) => Math.hypot(x - q.x, z - q.z) < q.r);
 export const PILLAR = { x: 40, z: -1176, r: 58, h: 146 };
 export const TOMB = { x: -1150, z: 505, r: 66, h: 60 };
 export const BONES = { x: 968, z: 694, r: 62, h: 55 };
@@ -391,6 +404,8 @@ export interface Isle {
   /** The palace isle, whose shape follows a plan of its own: see isles.ts. */
   grand?: boolean;
 }
+/** The Sky Palace, over the great rift. */
+export const PALACE_AT = { x: 560, z: -400, r: 200, top: 440 };
 export const ISLES: Isle[] = [
   { x: 220, z: 130, r: 42, top: 235, main: true, name: 'Isle of First Light' },
   { x: 140, z: 40, r: 20, top: 262 },
@@ -414,7 +429,7 @@ export const ISLES: Isle[] = [
   { x: 420, z: -930, r: 28, top: 288 },
   { x: 960, z: 330, r: 24, top: 246 },
   // The palace of heaven keeps watch over the demon rift, with an isle of the stars and one of the moon at its sides.
-  { x: 560, z: -400, r: 200, top: 440, main: true, grand: true, name: 'Palace of the Ninth Heaven' },
+  { ...PALACE_AT, main: true, grand: true, name: 'Palace of the Ninth Heaven' },
   { x: 302, z: -437, r: 46, top: 473, main: true, name: 'Starwatch' },
   { x: 816, z: -437, r: 42, top: 473, main: true, name: 'Moonrise' },
   // The steps that lead up to it from the Isle of First Light.

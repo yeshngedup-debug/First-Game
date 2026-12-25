@@ -7,6 +7,9 @@ import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { PROTO, Realm } from '../server/realm.mjs';
 import { openRealm } from '../server/realm-link.mjs';
+import { siteCost } from '../src/data/sects.ts';
+import { SKYSEAT } from '../src/data/war.ts';
+import { SECT } from '../src/world/layout.ts';
 
 let bad = 0;
 const ok = (yes, what, more = '') => {
@@ -71,6 +74,10 @@ const agree = (a, k, b, yes = true) => {
   if (q) b.say('answer', { id: q.id, yes });
   return !!q;
 };
+/** Cloudrest Terrace, and what it takes to found a sect there. */
+const old0 = { at: { x: SECT.x, z: SECT.z, h: SECT.h }, rough: 0, paid: { stone: 60 } };
+/** A place in the wild, paid for. */
+const wild = (x, z, rough = 2) => ({ at: { x, z, h: 50 }, rough, paid: siteCost({ x, z, h: 50 }, rough) });
 const strong = (realm, stage = 0) => ({ v: 1, realm, stage, qi: 5, look: 0 });
 
 part('At the gate');
@@ -184,6 +191,10 @@ ok(wei.last('word').x.includes('Stand before them'), 'it is asked face to face')
 part('Master and disciple');
 wei.say('save', { s: strong(1) });
 ok(wei.last('card', (m) => m.c.id === wei.id).c.level === 4, 'a save tells the realm how strong somebody is');
+wei.say('save', { s: { ...strong(1), look: 2, arm: 'spear3' } });
+ok(bo.last('card', (m) => m.c.id === wei.id).c.arm === 'spear3' && bo.last('card', (m) => m.c.id === wei.id).c.look === 2, 'and which character and weapon they have chosen');
+wei.say('save', { s: { ...strong(1), look: 9, arm: '<b>axe</b>' } });
+ok([0, 1, 2, 3].includes(r.souls.get(wei.id).look) && r.souls.get(wei.id).arm === 'spear3', 'but nothing that does not exist');
 wei.say('ask', { k: 'pupil', to: bo.id });
 bo.say('answer', { id: bo.last('asked').id, yes: true });
 ok(r.souls.get(bo.id).master === wei.id && wei.last('pupils').l[0] === 'Bo', 'whoever is a realm above can teach');
@@ -197,12 +208,12 @@ bo.say('rose', { realm: 1 });
 ok(lan.last('news').x === 'Bo has reached Foundation Establishment', 'the world hears of a new realm', lan.last('news'));
 
 part('Sects');
-wei.say('sect', { k: 'found', name: 'Azure Peak' });
+wei.say('sect', { k: 'found', name: 'Azure Peak', ...old0 });
 const azure = r.sects.get(r.souls.get(wei.id).sect);
 ok(azure?.lv.hall === 1 && wei.last('sect').s.rank === 'master' && wei.last('sect').did === 'found', 'a sect is founded');
 bo.clear();
-bo.say('sect', { k: 'found', name: 'azure peak' });
-ok(!r.souls.get(bo.id).sect && bo.last('mail').items.stone === 60, 'a name is taken once, and the price comes back');
+bo.say('sect', { k: 'found', name: 'azure peak', ...wild(600, -900) });
+ok(!r.souls.get(bo.id).sect && bo.last('mail').items.stone === 200, 'a name is taken once, and the price comes back');
 bo.say('sect', { k: 'join', id: azure.id });
 wei.say('sect', { k: 'yes', id: bo.id });
 ok(azure.all[bo.id]?.rank === 'outer' && bo.last('sect').s.name === 'Azure Peak', 'a letter is answered, and there are two');
@@ -328,6 +339,371 @@ ok(home.last('mail').items.stone === 95, 'the seller finds the stones on coming 
 home.say('top');
 ok(home.last('top').path[0].level === 4 && home.last('top').duel[0].name === 'Wei Long', 'the realm keeps its rankings');
 
+part('Blood, and the hunt of Heaven');
+{
+  // Five people far from any town: a killer, a victim, two hunters, and one in the same sect as the killer.
+  const [mo, xin, gu, tao, kin] = await Promise.all([come('Mo'), come('Xin', true), come('Gu'), come('Tao', true), come('Kin')]);
+  const bag = (n) => ({ stone: 10 * n, herb: n, healPill: 3 });
+  const save = (s, level, items = {}, fate = 0) => s.say('save', { s: { v: 1, realm: level >> 2, stage: level & 3, qi: level + 0.5, look: 0, items, fate } });
+  const stand = () => [mo, xin, gu, tao, kin].forEach((s, i) => s.at(1000 + i * 4, 1000));
+  const kill = (a, b, n = 6) => {
+    for (let i = 0; i < n; i++) a.say('blow', { to: b.id, a: [0.2, 0] });
+    b.say('slain');
+  };
+  const doc = (s) => r.souls.get(s.id);
+  save(mo, 14, bag(200));
+  save(xin, 13, bag(50));
+  save(gu, 6, bag(10));
+  save(tao, 11, bag(10));
+  stand();
+
+  mo.say('sect', { k: 'found', name: 'Red Hand', ...wild(1500, 900) });
+  agree(mo, 'sect', kin);
+  mo.clear();
+  mo.say('blow', { to: kin.id, a: [0.1, 0] });
+  ok(!kin.last('blow') && mo.last('word').x.includes('your sect'), 'nobody strikes their own sect');
+  mo.at(60, 420);
+  xin.at(64, 420);
+  mo.say('blow', { to: xin.id, a: [0.1, 0] });
+  pass(4);
+  mo.say('blow', { to: xin.id, a: [0.1, 0] });
+  ok(!xin.last('blow') && mo.last('word').x.includes('Jade Hollow'), 'nor anybody in a town', mo.last('word'));
+  mo.at(1000, 1000);
+  pass(4);
+  mo.say('blow', { to: xin.id, a: [0.1, 0] });
+  ok(!xin.last('blow'), 'nor from the other end of the world');
+  stand();
+  xin.say('away', { on: true });
+  mo.say('blow', { to: xin.id, a: [0.1, 0] });
+  ok(!xin.last('blow'), 'nor somebody who rests');
+  xin.say('away', { on: false });
+
+  mo.say('blow', { to: xin.id, a: [0.1, 2] });
+  const first = xin.last('blow');
+  ok(first.by === mo.id && Math.abs(first.a[0] - 0.105) < 1e-6 && first.a[1] === 2, 'a blow in the open reaches the other, a little harder from above', first);
+  mo.say('blow', { to: xin.id, a: [99, 0] });
+  ok(xin.last('blow').a[0] === 0.25, 'and no blow takes more than a quarter');
+  ok(xin.last('card', (m) => m.c.id === mo.id).c.wild, 'everybody sees who struck first');
+  xin.say('blow', { to: mo.id, a: [-1, 0] });
+  ok(mo.last('blow').a[0] === -1, 'a blow can be turned back');
+  gu.clear();
+  gu.say('slain');
+  ok(!gu.last('fate') && !doc(gu).fate, 'whoever falls by themselves loses nothing');
+
+  mo.clear();
+  xin.clear();
+  kill(mo, xin);
+  ok(xin.last('fate').f === 1 && xin.last('fate').lose.stone === 50 && xin.last('fate').lose.herb === 5 && !xin.last('fate').lose.healPill && xin.last('fate').by === 'Mo', 'the slain lose a tenth of what they carry', xin.last('fate'));
+  ok(mo.last('mail').items.stone === 50 && doc(mo).sin === 1 && doc(mo).kills === 1 && gu.last('news').x === 'Mo has slain Xin', 'the killer has it, and blood on their hands');
+  xin.say('slain');
+  ok(doc(mo).kills === 1, 'nobody dies twice of one blow');
+  save(xin, 13, bag(50), 0);
+  ok(r.shelf.saves.read(xin.id).items.stone === 450, 'what was written down before the fall no longer counts');
+  save(xin, 13, bag(45), 1);
+  ok(r.shelf.saves.read(xin.id).items.herb === 45, 'what is written down after it does');
+  xin.clear();
+  pass(4);
+  mo.say('blow', { to: xin.id, a: [0.1, 0] });
+  ok(!xin.last('blow') && xin.last('card', (m) => m.c.id === xin.id) === undefined && doc(xin).shield, 'Heaven shields the slain for a while');
+
+  pass(61);
+  stand();
+  xin.say('blow', { to: mo.id, a: [0.1, 0] });
+  ok(!doc(xin).shield && gu.last('card', (m) => m.c.id === xin.id).c.wild, 'until they strike themselves');
+  kill(mo, xin);
+  ok(doc(mo).sin === 1 && gu.last('news').x.includes('who struck first'), 'to strike back is no murder', doc(mo));
+  save(xin, 13, bag(40), 2);
+  pass(181);
+  stand();
+  pass(1200);
+  ok(!doc(mo).sin && mo.last('word').x.includes('clean'), 'a murder is forgiven in time', doc(mo));
+
+  save(gu, 6, bag(10));
+  kill(mo, gu);
+  ok(doc(mo).sin === 2 && mo.last('word').x.includes('weak'), 'killing the weak weighs twice');
+  ok(!mo.last('marks')?.l.length, 'and Heaven is still patient');
+  tao.clear();
+  kill(mo, tao);
+  ok(doc(mo).mark && tao.last('doom').k === 'begin' && tao.last('doom').id === mo.id && tao.last('news').x.includes('The Heavenly Dao hunts Mo'), 'but not for long: then it hunts the killer');
+  pass(1);
+  const [id, left, x, , z] = hua.last('marks').l[0];
+  ok(id === mo.id && left <= 600_000 && left > 597_000 && x === 1000 && z === 1000, 'and everybody in the world sees where they are', hua.last('marks'));
+
+  mo.clear();
+  mo.say('give', { to: kin.id, item: 'stone', n: 5 });
+  mo.say('sect', { k: 'give', item: 'stone', n: 6 });
+  mo.say('put', { item: 'herb', n: 7, price: 1 });
+  ok(mo.heard.filter((m) => m.t === 'mail').map((m) => Object.values(m.items)[0]).join() === '5,6,7' && !r.stalls.size, 'what they carry cannot be brought to safety', mo.heard);
+  gu.clear();
+  gu.say('ask', { k: 'spar', to: mo.id });
+  ok(gu.last('word').x.includes('Heaven'), 'nor can they hide in a duel');
+  const was = doc(mo).mark.left;
+  mo.say('p', { p: null });
+  pass(100);
+  ok(doc(mo).mark.left === was && !hua.last('marks').l.length, 'time stands still for whoever leaves the world');
+  mo.at(60, 420);
+  gu.at(64, 420);
+  pass(1);
+  gu.clear();
+  mo.clear();
+  gu.say('blow', { to: mo.id, a: [0.1, 0] });
+  ok(mo.last('blow').a[0] === 0.1 && !r.here.get(gu.id).wild, 'a town is no refuge for them, their strength is no shield, and it is no crime', mo.last('blow'));
+  mo.say('blow', { to: gu.id, a: [0.1, 0] });
+  ok(gu.last('blow').a[0] === 0.1, 'though they may defend themselves, with no more than the strength of the other');
+  mo.say('away', { on: true });
+  gu.say('blow', { to: mo.id, a: [0.1, 0] });
+  ok(mo.heard.filter((m) => m.t === 'blow').length === 2, 'and looking away does not save them');
+  mo.say('away', { on: false });
+
+  // Gu does two thirds of the work, and Tao, who strikes last, the rest.
+  doc(mo).mark.hits = {};
+  tao.at(66, 420);
+  [gu, tao, hua, mo].forEach((s) => s.clear());
+  save(mo, 14, { stone: 900, herb: 2, voidPill: 1 });
+  for (let i = 0; i < 4; i++) gu.say('blow', { to: mo.id, a: [0.1, 0] });
+  for (let i = 0; i < 2; i++) tao.say('blow', { to: mo.id, a: [0.1, 0] });
+  save(gu, 6, bag(9), 1);
+  mo.say('slain');
+  ok(gu.last('mail').items.stone === 600 && tao.last('mail').items.stone === 300 && tao.last('mail').items.voidPill === 1, 'the hunters share everything that was carried', [gu.last('mail'), tao.last('mail')]);
+  ok(doc(gu).level === 14 && doc(mo).level === 6 && gu.last('fate').level === 14 && gu.last('fate').qi === 14.5 && mo.last('fate').level === 6 && mo.last('fate').heir === 'Gu', 'and the one who did most changes places with the fallen', [doc(gu), doc(mo)]);
+  ok(doc(tao).level === 11 && !tao.last('fate'), 'the other keeps their own');
+  const [g2, m2] = [r.shelf.saves.read(gu.id), r.shelf.saves.read(mo.id)];
+  ok(g2.realm === 3 && g2.stage === 2 && g2.fate === 2 && m2.realm === 1 && m2.stage === 2 && m2.items.stone === 0 && m2.fate === 1, 'both journeys are written down so', [g2, m2]);
+  ok(!doc(mo).mark && !doc(mo).sin && hua.last('doom').k === 'slain' && hua.last('doom').heir.name === 'Gu', 'the hunt is over for everybody');
+  gu.say('rose', { realm: 3 });
+  ok(!hua.last('news', (m) => m.x.startsWith('Gu has reached')), 'and nobody is praised for a realm they took');
+  pass(1);
+  ok(!hua.last('marks').l.length, 'the light goes out');
+
+  // Whoever is stronger than the hunted takes only the goods.
+  pass(8);
+  save(mo, 6, bag(10), 1);
+  doc(mo).sin = 5;
+  r.blood.wrath(doc(mo));
+  mo.at(1000, 1000);
+  tao.at(1003, 1000);
+  tao.clear();
+  tao.say('blow', { to: mo.id, a: [0.2, 0] });
+  mo.say('slain');
+  ok(doc(mo).level === 6 && doc(tao).level === 11 && tao.last('mail').items.stone === 100 && tao.last('doom').heir === null, 'a higher hunter takes the goods and leaves the realm');
+  // A hunt that is lived through.
+  r.blood.wrath(doc(mo));
+  mo.at(1000, 1000);
+  pass(601);
+  ok(!doc(mo).mark && !doc(mo).sin && tao.last('doom').k === 'over', 'whoever outlives it is clean again');
+  // A hunter who is not there to see the end.
+  save(kin, 2, bag(1));
+  r.blood.wrath(doc(mo));
+  mo.say('sect', { k: 'out', id: kin.id });
+  kin.at(1002, 1000);
+  mo.at(1000, 1000);
+  save(mo, 6, bag(10), 2);
+  kin.say('blow', { to: mo.id, a: [0.2, 0] });
+  r.leave(r.here.get(kin.id));
+  mo.say('slain');
+  const again = await back({ name: 'Kin', word: 'long enough' });
+  ok(again.last('in').save.realm === 1 && again.last('in').fate === 1 && again.last('mail', (m) => m.items.stone === 100) && again.last('mail', (m) => m.x.includes('cultivation of Mo')), 'who dealt the last blow and left finds everything on coming back', again.last('in').save);
+  // Closing the window is no way out of a fight, but a broken line is no death.
+  pass(181);
+  stand();
+  save(xin, 5, bag(100), doc(xin).fate);
+  tao.say('blow', { to: xin.id, a: [0.1, 0] });
+  const [kills, fate] = [doc(tao).kills ?? 0, doc(xin).fate];
+  tao.clear();
+  r.leave(xin.seat);
+  ok(tao.last('word').x.includes('Xin has left in the middle'), 'whoever fights somebody hears that they have left');
+  pass(20);
+  const xin2 = await back({ name: 'Xin', word: 'long enough' });
+  xin2.at(1004, 1000);
+  pass(60);
+  ok((doc(tao).kills ?? 0) === kills && doc(xin).fate === fate, 'back in time, and nothing is lost');
+  tao.say('blow', { to: xin2.id, a: [0.1, 0] });
+  r.leave(xin2.seat);
+  pass(5);
+  const xin3 = await back({ name: 'Xin', word: 'long enough' });
+  xin3.say('slain');
+  ok(doc(tao).kills === kills + 1 && doc(xin).fate === fate + 1, 'loading the page anew does not wipe the blow away');
+  pass(181);
+  xin3.at(1004, 1000);
+  tao.at(1000, 1000);
+  save(xin3, 5, bag(100), fate + 1);
+  tao.clear();
+  tao.say('blow', { to: xin3.id, a: [0.1, 0] });
+  r.leave(xin3.seat);
+  pass(41);
+  ok(doc(tao).kills === kills + 2 && tao.last('mail').items.stone === 100, 'whoever stays away has fallen', tao.last('mail'));
+  pass(60);
+  const xin4 = await back({ name: 'Xin', word: 'long enough' });
+  ok(xin4.last('in').save.items.stone === 900 && xin4.last('in').fate === fate + 2 && xin4.last('mail', (m) => m.x.includes('Tao has slain you')) && doc(tao).kills === kills + 2, 'and hears of it on coming back, once', xin4.last('in').save);
+  for (const m of [{}, { to: mo.id }, { to: mo.id, a: ['x'] }, { to: gu.id, a: [NaN] }, { to: '__proto__', a: [1] }]) tao.say('blow', m);
+  ok(true, 'senseless blows harm nobody');
+  for (const s of [mo, xin4, gu, tao, again]) r.leave(s.seat);
+}
+
+part('Where sects stand');
+{
+  for (const q of [...r.sects.keys()]) r.sects.delete(q);
+  for (const s of r.souls.values()) s.sect = 0;
+  const [an, ben, cai, dan, eve] = [await come('An'), await come('Ben'), await come('Cai'), await come('Dan'), await come('Eve')];
+  const sect = (s) => r.sects.get(r.souls.get(s.id).sect);
+  an.say('sect', { k: 'found', name: 'Red Maple', ...wild(500, 700, 10) });
+  pass(2);
+  ok(sect(an)?.at.x === 500 && ben.last('lands')?.l.some((q) => q.name === 'Red Maple' && q.at.z === 700), 'a sect stands where its founder wants it, and everybody sees it', sect(an));
+  for (const [m, why, what] of [
+    [wild(600, 760), 'another sect', 'too near to another sect'], [wild(60, 440), 'town', 'in a village'], [wild(-150, 200), 'Cloudrest', 'beside the old terrace'], [wild(3050, 0), 'world ends', 'over the edge of the world'],
+    [{ ...wild(1500, 900), paid: { stone: 200 } }, 'pay', 'without bamboo and ore'], [{ ...wild(1500, 900, 20), paid: siteCost({ x: 1500, z: 900, h: 50 }, 2) }, 'pay', 'on rough land for the price of level land'], [{}, 'place', 'nowhere at all'],
+  ]) {
+    ben.clear();
+    ben.say('sect', { k: 'found', name: 'Blue Heron', ...m });
+    ok(!sect(ben) && ben.last('word').x.includes(why) && (!m.paid || ben.last('mail').items.stone === m.paid.stone), `nobody settles ${what}`, ben.last('word'));
+  }
+  ben.say('sect', { k: 'found', name: 'Blue Heron', ...wild(1500, 900) });
+  cai.say('sect', { k: 'found', name: 'White Crane', ...old0 });
+  dan.clear();
+  dan.say('sect', { k: 'found', name: 'Late Comers', ...old0 });
+  ok(sect(cai) && !sect(dan) && dan.last('mail').items.stone === 60, 'only one sect lives on Cloudrest Terrace');
+  ben.at(0, 0);
+  dan.at(1, 0);
+  agree(ben, 'sect', dan);
+  dan.clear();
+  dan.say('sect', { k: 'settle', ...wild(-1500, 1500) });
+  ok(sect(ben).at.x === 1500 && dan.last('word').x.includes('Sect Master'), 'a disciple cannot move the sect');
+  sect(ben).lv = { hall: 2, garden: 1 };
+  sect(ben).chest = { stone: 900 };
+  const dear = siteCost({ x: -1500, z: 1500, h: 50 }, 2, 3);
+  ben.say('sect', { k: 'settle', at: { x: -1500, z: 1500, h: 50 }, rough: 2, paid: { bamboo: dear.bamboo, ore: dear.ore } });
+  ok(sect(ben).at.x === -1500 && sect(ben).chest.stone === 900 - dear.stone && dear.stone === 275 && sect(ben).lv.garden === 1, 'the master can, with all its halls, and the chest pays', sect(ben));
+  // From the days when all sects stood in one place.
+  delete sect(an).at;
+  delete sect(cai).at;
+  sect(cai).renown = 50;
+  sect(an).renown = 400;
+  r.spread();
+  ok(sect(an).at.x === SECT.x && sect(cai).at === null, 'of sects from before, the strongest keeps the terrace and the others look for a place');
+  cai.clear();
+  cai.say('sect', { k: 'settle', ...wild(1500, 900) });
+  ok(sect(cai).at.x === 1500 && cai.last('mail').items.stone === 200, 'the first place costs a homeless sect nothing');
+
+  part('War between sects');
+  const [red, blue, crane] = [sect(an), sect(ben), sect(cai)];
+  const by = (q) => ({ x: q.at.x, z: q.at.z, y: q.at.h });
+  for (const s of [an, ben, cai, dan, eve]) s.at(0, 0);
+  red.chest = { stone: 30 };
+  blue.chest = { stone: 1000, ore: 9, herb: 3 };
+  blue.lv = { hall: 2, garden: 1 };
+  blue.renown = 320;
+  for (const q of [red, blue, crane]) q.born = time;
+  an.clear();
+  an.say('siege', { k: 'declare', id: blue.id, paid: 70 });
+  ok(!r.wars.all.size && an.last('word').x.includes('young') && an.last('mail').items.stone === 70, 'a young sect is left alone', an.last('word'));
+  for (const q of [red, blue, crane]) q.born = time - 1e9;
+  dan.say('siege', { k: 'declare', id: red.id, paid: 100 });
+  ok(!r.wars.all.size && dan.last('word').x.includes('elders'), 'a disciple declares no wars');
+  an.say('siege', { k: 'declare', id: blue.id, paid: 20 });
+  ok(!r.wars.all.size && an.last('word').x.includes('100 spirit stones'), 'nor does anybody without paying for it');
+  ben.say('p', { p: null });
+  dan.say('p', { p: null });
+  an.say('siege', { k: 'declare', id: blue.id, paid: 70 });
+  ok(!r.wars.all.size && an.last('word').x.includes('Nobody of Blue Heron'), 'nor against a sect that is asleep');
+  ben.at(0, 0);
+  dan.at(0, 0);
+  an.say('siege', { k: 'declare', id: blue.id, paid: 70 });
+  ok(r.wars.all.size === 1 && !red.chest.stone && ben.last('siege').k === 'declare' && eve.last('news').x.includes('declared war'), 'a war is declared, and the whole world hears of it');
+  cai.say('siege', { k: 'declare', id: blue.id, paid: 100 });
+  ok(r.wars.all.size === 1 && cai.last('word').x.includes('at war already'), 'one war at a time');
+  ben.say('sect', { k: 'settle', ...wild(-200, 1900) });
+  ok(blue.at.x === -1500, 'nobody moves away from a war');
+  an.say('siege', { k: 'hit', n: 50 });
+  an.at(...Object.values(by(blue)));
+  an.say('siege', { k: 'hit', n: 50 });
+  an.say('blow', { to: ben.id, a: [0.1, 0] });
+  const war = r.wars.of(red.id);
+  ok(war.hp === 1 && !ben.last('blow'), 'nobody strikes before the time');
+  pass(121);
+  ok(war.s === 'battle' && ben.last('wars').l[0].s === 'battle' && an.last('siege').k === 'start', 'after two minutes it begins');
+  an.at(0, 0);
+  an.say('siege', { k: 'hit', n: 50 });
+  ok(war.hp === 1, 'the heart cannot be struck from afar');
+  an.at(...Object.values(by(blue)));
+  ben.at(blue.at.x + 2, blue.at.z, blue.at.h);
+  ben.say('siege', { k: 'hit', n: 50 });
+  ok(war.hp === 1, 'nor by its own people');
+  an.say('siege', { k: 'hit', n: 60 });
+  ok(Math.abs(war.hp - (1 - 60 / war.max)) < 1e-9, 'but by the attackers', war.hp);
+  an.say('siege', { k: 'hit', n: 1e9 });
+  ok(war.hp >= 1 - 121 / war.max, 'and never faster than anybody could');
+  const [sin, kills] = [r.souls.get(an.id).sin ?? 0, r.souls.get(an.id).kills ?? 0];
+  const hp = war.hp;
+  ben.clear();
+  an.clear();
+  r.souls.get(ben.id).shield = time + 1e6;
+  for (let i = 0; i < 5; i++) an.say('blow', { to: ben.id, a: [0.2, 0] });
+  ben.say('slain');
+  ok(war.ka === 1 && Math.abs(hp - war.hp - 0.04) < 1e-9 && !ben.last('fate') && (r.souls.get(an.id).sin ?? 0) === sin && (r.souls.get(an.id).kills ?? 0) === kills && !an.last('mail'), 'to fall in a war costs neither goods nor guilt, but moves the heart', war);
+  pass(5);
+  ben.say('blow', { to: an.id, a: [0.2, 0] });
+  an.say('slain');
+  ok(war.kb === 1 && Math.abs(war.hp - hp) < 1e-9, 'and the defenders win it back the same way', war);
+  const steps = Math.ceil((war.hp * war.max) / 60) + 1;
+  for (let i = 0; i < steps && r.wars.all.size; i++) {
+    pass(1);
+    an.say('siege', { k: 'hit', n: 60 });
+  }
+  ok(!r.wars.all.size && red.chest.stone === 350 && red.chest.ore === 2 && blue.chest.stone === 750 && blue.broken.garden && red.glory === 1 && red.renown === 440 && blue.renown === 300, 'a broken heart gives a quarter of the chest, the stake back, renown and glory', [red, blue]);
+  an.clear();
+  an.say('siege', { k: 'declare', id: blue.id, paid: 100 });
+  ok(!r.wars.all.size && an.last('word').x.includes('truce'), 'then there is a truce');
+  pass(1801);
+  ben.say('siege', { k: 'declare', id: red.id, paid: 0 });
+  pass(121);
+  ok(r.wars.of(red.id)?.s === 'battle', 'and after half an hour the other side may answer');
+  pass(601);
+  ok(!r.wars.all.size && red.chest.stone === 450 && ben.last('siege').won === false, 'whoever holds out for ten minutes has won, and keeps the stake', red.chest);
+  pass(1801);
+  ben.say('siege', { k: 'declare', id: red.id, paid: 0 });
+  pass(121);
+  for (const s of [ben, dan]) s.say('p', { p: null });
+  pass(70);
+  ok(!r.wars.all.size && red.chest.stone === 550, 'attackers who leave the world have lost', red.chest);
+  for (const s of [ben, dan]) s.at(0, 0);
+
+  part('The Sky Palace');
+  crane.renown = 100;
+  const up = (s) => s.at(SKYSEAT.x + 3, SKYSEAT.z, SKYSEAT.h);
+  up(cai);
+  cai.say('siege', { k: 'claim' });
+  ok(!r.wars.holder && cai.last('word').x.includes('strongest sect. That is Red Maple'), 'it does not open to a weaker sect', cai.last('word'));
+  an.at(0, 0);
+  an.say('siege', { k: 'claim' });
+  ok(!r.wars.holder && an.last('word').x.includes('Stand before'), 'nor to somebody far away');
+  up(an);
+  an.say('siege', { k: 'claim' });
+  pass(2);
+  ok(r.wars.holder === red && eve.last('lands').l.find((q) => q.palace)?.name === 'Red Maple' && red.at, 'the strongest sect takes it, and keeps its own ground', r.wars.holder);
+  crane.renown = 9000;
+  cai.say('siege', { k: 'claim' });
+  ok(r.wars.holder === red && cai.last('word').x.includes('Only a war'), 'from then on only a war can take it');
+  cai.say('siege', { k: 'declare', id: red.id, paid: 100, palace: true });
+  pass(121);
+  cai.at(...Object.values(by(red)));
+  const w2 = r.wars.of(red.id);
+  cai.say('siege', { k: 'hit', n: 60 });
+  ok(w2.palace && w2.hp === 1, 'such a war is fought in the palace, not on the ground below');
+  up(cai);
+  for (let i = 0; i < 60 && r.wars.all.size; i++) {
+    pass(1);
+    cai.say('siege', { k: 'hit', n: 60 });
+  }
+  ok(r.wars.holder === crane && !red.palace && !Object.keys(red.broken).length && cai.last('siege').palace, 'whoever wins it moves in');
+  cai.say('p', { p: null });
+  time += 3 * 24 * 3600_000;
+  pass(2);
+  ok(!r.wars.holder && eve.last('news').x.includes('three days'), 'after three days without anybody it stands open again');
+  for (const m of [{}, { k: 'declare' }, { k: 'declare', id: '__proto__' }, { k: 'hit' }, { k: 'hit', n: 'x' }, { k: 'claim' }]) eve.say('siege', m);
+  ok(true, 'senseless calls to war harm nobody');
+  for (const s of [an, ben, cai, dan, eve]) r.leave(s.seat);
+}
+
 part('An older journey, and what stays');
 const old = await come('Old One', false, { v: 1, realm: 3, stage: 2, qi: 1, items: { stone: 5 }, invasions: 2, sect: { founded: true, name: 'Quiet Hall', lv: { hall: 2, garden: 9, nonsense: 3 }, broken: {}, disciples: 50, jobs: { gather: 2 }, renown: 70 } });
 const quiet = r.sects.get(r.souls.get(old.id).sect);
@@ -340,7 +716,7 @@ ok(old.last('in').save.realm === 3 && quiet.name === 'Quiet Hall' && quiet.lv.ga
   r = new Realm({ file, now: () => time, calm: true });
   const a = await come('Keeper', true);
   a.say('save', { s: { ...strong(2, 1), items: { herb: 9 } } });
-  a.say('sect', { k: 'found', name: 'Long Memory' });
+  a.say('sect', { k: 'found', name: 'Long Memory', ...wild(1500, 900) });
   a.say('put', { item: 'ore', n: 2, price: 9 });
   const token = a.last('in').token;
   let twice = '';

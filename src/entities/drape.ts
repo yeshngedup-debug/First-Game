@@ -259,6 +259,7 @@ export class Drape {
       const blow = sit || s.mode === 'dead' ? 0 : s.mode === 'ground' ? wind : Math.max(swim ? 0.7 : 0.45, wind);
       this.wave = (this.wave + dt * W.pace * (1.2 + 3.6 * blow) * (1 - 0.35 * this.wet)) % (TAU * 100);
       r.uWave.value.set((0.003 + 0.03 * blow * W.wave) * (1 - this.seat), this.wave, 0.016 * this.seat);
+      r.uHem.value.z = Math.min(1, 1.15 * Math.max(this.seat, this.fallen));
     }
   }
 

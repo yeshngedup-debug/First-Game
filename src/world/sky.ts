@@ -90,6 +90,8 @@ export class Sky {
   /** Red invasion sky, 0..1. */
   doom = 0;
   doomTarget = 0;
+  /** The same red, over whoever Heaven hunts and those close by. */
+  wrath = 0;
   /** Storm darkness for tribulations. */
   storm = 0;
   stormTarget = 0;
@@ -211,7 +213,8 @@ export class Sky {
     const a = KEYS[i];
     const b = KEYS[i + 1];
     const k = smooth(a.t, b.t, t);
-    const d = this.doom * 0.88;
+    const doom = Math.max(this.doom, this.wrath);
+    const d = doom * 0.88;
     const mix = (f: 'zenith' | 'horizon' | 'glow' | 'cloud' | 'sun' | 'hemiS' | 'hemiG', out: THREE.Color) => {
       out.setRGB(
         lerp(lerp(a[f][0], b[f][0], k), DOOM[f][0], d),
@@ -252,7 +255,7 @@ export class Sky {
     this.sun.intensity = (lerp(lerp(a.sunI, b.sunI, k), DOOM.sunI, d) * (1 - st * 0.72) * air.sun * (0.25 + 0.75 * swap) + this.flash * 5) * SUN_K;
     this.hemi.intensity = lerp(lerp(a.hemiI, b.hemiI, k), DOOM.hemiI, d) * (1 - st * 0.35) * 1.25 * lerp(1, air.sun, 0.4) * lerp(SHADE_K, 0.95, night);
     U.uNight.value = night;
-    U.uDoom.value = this.doom;
+    U.uDoom.value = doom;
     // The visual sun arcs; the light that casts shadows stays a little above the ground.
     const ang = ((t - 0.25) / 0.5) * Math.PI;
     const up = Math.sin(ang);

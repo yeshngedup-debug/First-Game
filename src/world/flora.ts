@@ -244,6 +244,14 @@ const ROUND = (() => {
   return out.sort((a, b) => a[2] - b[2]);
 })();
 
+/** A tree or boulder set by hand. */
+export interface Own {
+  x: number;
+  y: number;
+  z: number;
+  s: number;
+  kind: TreeKind | 'rock';
+}
 /**
  * Everything that grows. The land is far too wide to plant at once, so each square is planted when it is first needed, or in a spare
  * moment before that. What grows in a square depends on nothing but the square, so it is the same whoever comes first.
@@ -261,7 +269,7 @@ export class Flora {
   private first = {} as Record<Scrub, number>;
   private forms = {} as Record<Scrub, number>;
   private kept = new Map<number, [number, number, number][]>();
-  private more: { x: number; y: number; z: number; s: number; kind: TreeKind | 'rock' }[][] = [];
+  private more: Own[][] = [];
   private lx = 1e9;
   private ly = 1e9;
   private lz = 0;
@@ -275,8 +283,11 @@ export class Flora {
   private left = new Uint8Array(YN * YN).fill(YARD * YARD);
   private from = [-1, -1, 0];
 
+  /** Ground that sects have taken since: what must stay free, as x, z and reach, and the trees they planted there. */
+  private grounds = new Map<string, { free: [number, number, number][]; own: Own[] }>();
+
   /** `clear` lists ground to leave free as x, z and reach; `more` are trees and boulders set by hand. */
-  constructor(private hf: Heightfield, private grown: Shapes | null, wild: Shapes | null, more: { x: number; y: number; z: number; s: number; kind: TreeKind | 'rock' }[] = [], clear: [number, number, number][] = []) {
+  constructor(private hf: Heightfield, private grown: Shapes | null, wild: Shapes | null, more: Own[] = [], clear: [number, number, number][] = []) {
     for (const q of clear) for (const dx of [-24, 0, 24]) for (const dz of [-24, 0, 24]) {
       const k = this.plotOf(q[0] + dx, q[1] + dz);
       this.kept.set(k, [...(this.kept.get(k) ?? []), q]);
@@ -336,6 +347,30 @@ export class Flora {
     if (!this.grown) return;
     const sitters = KINDS.flatMap((k, i) => (k === 'rock' || !FORMS[k]?.every((f) => this.grown!.has(f)) ? [] : FORMS[k]!.map((f, q) => ({ form: this.shapes[i][0] + q, geo: this.grown!.get(f)!, dress: GROVE[k] }))));
     this.woods.picture(renderer, sitters);
+  }
+
+  /** A sect clears its ground and plants trees of its own, or gives it back to the wild. The land must have its new shape already. */
+  lay(x: number, z: number, r: number, free: [number, number, number][] | null, own: Own[] = []) {
+    const id = `${x} ${z}`;
+    if (free) this.grounds.set(id, { free, own });
+    else this.grounds.delete(id);
+    const cell = (v: number) => clamp(Math.floor((v + HALF) / TC), 0, TN - 1);
+    const again: [number, number][] = [];
+    for (let j = cell(z - r); j <= cell(z + r); j++)
+      for (let i = cell(x - r); i <= cell(x + r); i++) {
+        const k = j * TN + i;
+        this.beds[k] = undefined;
+        if (!this.plots[k]) continue;
+        this.plots[k] = undefined;
+        this.left[Math.floor(j / YARD) * YN + Math.floor(i / YARD)]++;
+        again.push([i, j]);
+      }
+    for (const [i, j] of again) this.plot(i, j);
+    this.invalidate();
+  }
+  private taken(x: number, z: number, r: number) {
+    for (const g of this.grounds.values()) if (g.free.some((q) => (x - q[0]) ** 2 + (z - q[1]) ** 2 < (q[2] + r) ** 2)) return true;
+    return false;
   }
 
   private plotOf = (x: number, z: number) => Math.floor((x + HALF) / 24) * 1000 + Math.floor((z + HALF) / 24);
@@ -468,12 +503,13 @@ export class Flora {
           const [d, s] = onSlope(x, z);
           if (Math.abs(d) < SLOPE.half + 16 && Math.abs(s) < poolsWide(d) + 7) continue;
         }
-        if (CLEAR.some((q) => (x - q.x) ** 2 + (z - q.z) ** 2 < (q.r + 3) ** 2) || SHRINES.some((q) => (q.x - x) ** 2 + (q.z - z) ** 2 < 81)) continue;
+        if (this.taken(x, z, 3) || CLEAR.some((q) => (x - q.x) ** 2 + (z - q.z) ** 2 < (q.r + 3) ** 2) || SHRINES.some((q) => (q.x - x) ** 2 + (q.z - z) ** 2 < 81)) continue;
         const kind = this.choose(biome, x, z, y, hf.slopeAt(x, z).ny, p, pool);
         if (kind) put(x, y - 0.1, z, kind === 'rock' ? s * rng.range(0.6, 1.7) : s, kind, Math.floor(hash2(Math.round(x * 5), Math.round(z * 5)) * 997));
       }
     // Trees set by hand, such as those on the floating isles.
     for (const q of this.more[id] ?? []) put(q.x, q.y, q.z, q.s, q.kind, trees.length);
+    for (const g of this.grounds.values()) for (const q of g.own) if (Math.floor((q.x + HALF) / TC) === ci && Math.floor((q.z + HALF) / TC) === cj) put(q.x, q.y, q.z, q.s, q.kind, trees.length);
     const mats = new Float32Array(trees.length * 16);
     trees.forEach((t, i) => {
       // Taller or squatter, so that two of a shape side by side do not look alike.
@@ -494,7 +530,7 @@ export class Flora {
         const { trees, mats } = this.plots[j * TN + i]!;
         for (const t of trees) if (KINDS[t.kind] !== 'rock') spots.push(t.x, t.y, t.z, t.s, t.form, mats[t.i * 16 + 5] / t.s, hash2(Math.round(t.x), Math.round(t.z)));
       }
-    this.woods.add(spots);
+    this.woods.add(`${yi} ${yj}`, spots);
   }
   /** Plants the nearest bare squares for about `ms` milliseconds. False once nothing within `reach` metres is left. */
   grow(x: number, z: number, ms: number, reach = 1e9) {
@@ -543,7 +579,7 @@ export class Flora {
         if (y < (pool ? pool.level : LAKE.level) - 0.5 || (pool?.ice && y < pool.level)) continue;
         const sl = hf.slopeAt(x, z);
         if (sl.ny < 0.82 || hf.vergeAt(x, z) < 0.7 || hf.heatAt(x, z) > 0.03 || this.used(x, z, 0)) continue;
-        if (CLEAR.some((q) => Math.hypot(x - q.x, z - q.z) < q.r - 5) || Math.hypot(x - RIFT.x, z - RIFT.z) < 40) continue;
+        if (this.taken(x, z, -5) || CLEAR.some((q) => Math.hypot(x - q.x, z - q.z) < q.r - 5) || Math.hypot(x - RIFT.x, z - RIFT.z) < 40) continue;
         if (SHRINES.some((a) => Math.hypot(a.x - x, a.z - z) < 5) || PADS.some((a) => Math.hypot(a[0] - x, a[1] - z) < a[2] + 1)) continue;
         const biome = hf.biomeAt(x, z);
         const pick = (hash2(Math.round(x * 3), Math.round(z * 3)) + patch) % 1;

@@ -1,31 +1,34 @@
 import * as THREE from 'three';
 import { clamp, hash2, lerp, Rng, smooth, TAU } from '../core/math';
-import { footing, gate, giantSword, GLOW, hall, house, HOUSES, lampPost, ROOM, RUIN_PAL, SECT_PAL, shrine, Site, TEAL, VILLAGE_PAL, WARM, type Lamp, type HouseKind, type Platform, type Solid } from './architecture';
+import { BOSSES } from '../data/content';
+import { barred } from '../data/sects';
+import { footing, giantSword, GLOW, hall, house, HOUSES, lampPost, ROOM, RUIN_PAL, SECT_PAL, shrine, Site, VILLAGE_PAL, WARM, type Lamp, type HouseKind, type Platform, type Solid } from './architecture';
 import { Flora, type TreeKind } from './flora';
 import { painted, picture } from './press';
 import { loadShapes, loadSheet } from './sheets';
 import { backdrop } from './backdrop';
 import { hire } from './crew';
 import { makeFalls, spray, type Fall } from './falls';
-import { Heightfield } from './heightfield';
+import { Heightfield, type Patch } from './heightfield';
 import { isleTurn, isleUnder, overIsle, PALACE, rimAt, rockAt, tarnAt, turfAt, turfGeo } from './isles';
 import { Deep } from './deep';
 import { makeLava } from './lava';
-import { GATE, HEART, ISLES, LAKE, PLOTS, reaches, RIFT, SECT, SHRINES, TOWN, VILLAGE, WATERS, ZONES, type Water } from './layout';
+import { HALF, haven, HEART, HOME, ISLES, LAKE, PLOTS, reaches, RIFT, RIMLAND, SECT, SHRINES, TOWN, VILLAGE, WATERS, ZONES, type Ground, type Water } from './layout';
 import { readRanges } from './ranges';
 import { ROADS } from './roads';
-import { boulder, cragMat, crystal, Builder, hdr, LAMPS, propMat, qiMat, U, uploadWorld } from './materials';
+import { boulder, cragMat, crystal, Builder, hdr, LAMPS, propMat, U, uploadWorld } from './materials';
 import { bringBody, useWolf } from '../entities/beasts';
 import { FIGURES, TOWNSFOLK, type FigureId } from '../entities/figure';
-import { ARMS, SWORDS } from '../entities/humanoid';
+import { ARMORY, ARMS, SWORDS } from '../entities/humanoid';
 import { PROWL_BONES } from '../entities/prowl';
 import { PERSON_BONES } from '../entities/skeleton';
 import { MODELS, loadCreature, loadKit, loadModel, type Kit, type Model } from './models';
 import { Life } from './life';
 import { Cells, LAIR_CLEAR, Places, settle, VALLEY_HOMES, within } from './places';
-import { barrel, basket, bench, clothRack, crate, handcart, jar, lion, potPlant, sacks, woodpile } from './props';
+import { barrel, basket, bench, clothRack, crate, handcart, jar, potPlant, sacks, woodpile } from './props';
 import { Puffs } from './puffs';
 import { AIR, Sky } from './sky';
+import { SkySeat } from './skyseat';
 import { palaceFalls, palaceTrees, palaceVents, Skyland } from './skyland';
 import { Sectland, sectTrees, sectView } from './sectland';
 import { Settlement, townTrees } from './settlement';
@@ -79,7 +82,7 @@ const TEASET_H = 2.164;
 // Length of each sword, and how far its pommel lies below the grip.
 const SWORD = { ride: [2.968, -0.348], hand: [2.964 / 2.35, -0.344 / 2.35] } as const;
 const SECTGATE_H = 9.526;
-const SECTGATE_SINK = -0.365;
+const spotKey = (g: Ground) => `${g.x} ${g.z}`;
 
 const tint = new THREE.Color();
 const tint2 = new THREE.Color();
@@ -94,8 +97,6 @@ export class World {
   sky!: Sky;
   terrain!: Terrain;
   flora!: Flora;
-  heart!: THREE.Group;
-  heartShell!: THREE.Mesh;
   /** True when the last ground() call landed on lake water. */
   onWater = false;
   private solids: Solid[] = [];
@@ -117,8 +118,14 @@ export class World {
   /** For panes and lanterns of sculpted models. */
   readonly propMat = propMat;
   private marks: Landmark[] = [];
-  /** What stands on the player's own terrace. */
+  /** What stands on the ground of the hero's own sect, and on every other sect's. */
   sectland!: Sectland;
+  readonly grounds = new Map<string, Sectland>();
+  private found!: (at: Ground) => Sectland;
+  /** Where the hero's own sect stands, if it stands anywhere. */
+  private mine: Ground | null = null;
+  /** The palace's own kit, whose lamps and cranes a sect sets out as well. */
+  private finery: Kit | null = null;
   private orbs: { id: string; mesh: THREE.Mesh; y: number }[] = [];
   private lamps: Lamp[] = [];
   private riftFx: THREE.Mesh[] = [];
@@ -136,6 +143,8 @@ export class World {
   /** The open waters, not those under ice. */
   private sheets: THREE.Material[] = [];
   skyland!: Skyland;
+  /** What a sect has put up in the Sky Palace. */
+  skyseat!: SkySeat;
   /** Geysers and hot springs. */
   features!: Features;
   /** The palace at the bottom of the sea. */
@@ -163,7 +172,13 @@ export class World {
       }
       SWORDS[k] = m;
     });
-    const arms = loadKit(MODELS['../assets/arms.glb']).then((k) => (ARMS.kit = k));
+    const arms = Promise.all([loadKit(MODELS['../assets/arms.glb']).then((k) => (ARMS.kit = k)), loadKit(MODELS['../assets/armory.glb']).then((k) => {
+      ARMORY.kit = k;
+      if (!k) return;
+      // Spirit steel gives off a little light of its own, so that it never goes dark from below.
+      k.mat.emissiveMap = k.mat.map;
+      k.mat.emissive.set('#5a615f');
+    })]);
     const wolf = loadCreature(MODELS['../assets/wolf.glb'], PROWL_BONES).then(useWolf);
     // One sculpted beast, so that its shaders can be made ready. The others come when somebody goes near them.
     const boar = bringBody('boar');
@@ -192,7 +207,7 @@ export class World {
     await new Promise((r) => setTimeout(r, 0));
     const [crags, harbour, pavilion, rockbed, sect] = await near;
     const [grown, wild] = await woods;
-    this.flora = new Flora(this.hf, grown, wild, [...this.isleTrees(), ...palaceTrees(), ...sectTrees((x, z) => this.hf.at(x, z)), ...townTrees((x, z) => this.hf.at(x, z)), ...this.wayside.shade], [...this.wayside.clear, ...sectView, ...FEATURE_CLEAR, ...CLOISTER_CLEAR, ...LAIR_CLEAR, ...this.wilds.clear]);
+    this.flora = new Flora(this.hf, grown, wild, [...this.isleTrees(), ...palaceTrees(), ...sectTrees(SECT, (x, z) => this.hf.at(x, z)), ...townTrees((x, z) => this.hf.at(x, z)), ...this.wayside.shade], [...this.wayside.clear, ...sectView(SECT), ...FEATURE_CLEAR, ...CLOISTER_CLEAR, ...LAIR_CLEAR, ...this.wilds.clear]);
     // What the title looks out over; the rest follows while it shows.
     this.flora.grow(SECT.x, SECT.z, 450, 1500);
     const waters = makeWaters();
@@ -246,7 +261,10 @@ export class World {
       }),
       soon(Promise.all([kit('skyhalls'), kit('skycourt')]), ([halls, court]) => {
         if (halls && court) this.skyland.raise(halls, court);
-        if (court) this.sectland.furnish(court);
+        if (court) {
+          this.finery = court;
+          for (const s of this.grounds.values()) s.furnish(court);
+        }
         if (court) p.lairs(court);
       }),
       soon(Promise.all([kit('springs'), kit('crags')]), ([k, rocks]) => k && this.features.raise(k, rocks)),
@@ -404,51 +422,119 @@ export class World {
   }
 
   private sectGrounds(portal: Model | null, kit: Kit | null) {
-    const s = new Site(SECT.x, SECT.h, SECT.z);
-    s.at(GATE[0], 0, GATE[1], GATE[2], () => {
-      gate(s, 8, SECT_PAL, !!portal);
-      for (const q of [-1, 1]) lion(s, q * 8.6, 2.2, 0);
-    });
-    if (portal) this.place('sectgate', portal, SECT.x + GATE[0], SECT.h + SECTGATE_SINK, SECT.z + GATE[1], GATE[2], 700);
-    this.addSite(s, 900);
-    this.heart = new THREE.Group();
-    const hb = new Builder();
-    const jade = { c: '#0c8f88', c2: '#7dffe4', kind: 7 };
-    hb.add(crystal(1), { ...jade, s: [0.62, 1.75, 0.62] });
-    // Lesser points lean out from the root of the great one.
-    for (let i = 0; i < 5; i++) {
-      const a = i * 1.257 + 0.3;
-      const k = 0.55 + (i % 3) * 0.14;
-      hb.add(crystal(i + 2), { ...jade, s: [0.27, k, 0.27], p: [Math.cos(a) * 0.5, -0.72 + k * 0.3, Math.sin(a) * 0.5], r: [Math.sin(a) * 0.5, i, -Math.cos(a) * 0.5] });
-    }
-    for (let i = 0; i < 6; i++) hb.add(crystal(i + 9), { ...jade, s: [0.09, 0.24, 0.09], p: [Math.cos((i * TAU) / 6) * 1.5, -0.3 + (i % 2) * 0.7, Math.sin((i * TAU) / 6) * 1.5], r: [0.2, i, 0.15] });
-    this.heart.add(new THREE.Mesh(hb.build(), propMat));
-    this.heartShell = new THREE.Mesh(new THREE.SphereGeometry(9, 28, 14, 0, TAU, 0, Math.PI / 2), qiMat('#7ff0d8', { opacity: 0, edge: 3 }));
-    this.heartShell.visible = false;
-    this.heartShell.position.y = -3;
-    this.heart.add(this.heartShell);
-    this.heart.position.set(SECT.x + HEART[0], SECT.h + 3.5, SECT.z + HEART[1]);
-    this.heart.visible = false;
-    this.group.add(this.heart);
-
-    this.sectland = new Sectland(this, kit);
+    this.found = (at) => new Sectland(this, at, kit, portal, this.finery);
+    this.sectland = this.found(SECT);
+    this.skyseat = new SkySeat(this, kit);
+    this.grounds.set(spotKey(SECT), this.sectland);
     this.dream();
   }
 
   /** The sect as it may one day be: what the title shows. */
   dream() {
-    this.setSect(true, Object.fromEntries(Object.keys(PLOTS).map((id) => [id, 3])));
+    this.sectland.set(true, Object.fromEntries(Object.keys(PLOTS).map((id) => [id, 3])));
   }
 
-  /** Stands the halls the sect has raised. With `show` a new one rises out of the ground. */
+  /** Stands the halls the hero's own sect has raised. With `show` a new one rises out of the ground. */
   setSect(founded: boolean, levels: Record<string, number>, broken: Record<string, unknown> = {}, show = false) {
-    this.heart.visible = founded;
     return this.sectland.set(founded, levels, broken, show);
+  }
+
+  /** The hero's sect stands here from now on: demons, disciples and the way home all go by this. Without a place, by the old foundations. */
+  moveHome(at: Ground | null) {
+    const to = at ?? SECT;
+    this.mine = at;
+    Object.assign(HOME, { x: to.x, z: to.z, h: to.h });
+    this.sectland = this.settle(to);
+  }
+  /** The ground of a sect, levelled and cleared if nobody has settled there before. */
+  settle(at: Ground) {
+    const key = spotKey(at);
+    let g = this.grounds.get(key);
+    if (!g) {
+      this.shape(at, true);
+      g = this.found({ x: at.x, z: at.z, h: at.h });
+      this.grounds.set(key, g);
+    }
+    return g;
+  }
+  /** Shows where every sect stands and what it has raised. Ground that nobody holds any more goes back to the wild. The hero's own sect tells for itself how it stands. */
+  neighbours(lands: { at: Ground | null; name: string; lv: Record<string, number>; broken: Record<string, unknown>; palace?: boolean }[]) {
+    this.skyseat.hold(lands.find((q) => q.palace)?.name ?? null);
+    const mine = this.mine && spotKey(this.mine);
+    const held = new Set([spotKey(SECT)]);
+    if (mine) held.add(mine);
+    for (const q of lands) {
+      if (!q.at) continue;
+      held.add(spotKey(q.at));
+      if (spotKey(q.at) === mine) continue;
+      const g = this.settle(q.at);
+      g.style(q.name);
+      g.show(true, q.lv, q.broken);
+    }
+    for (const [key, g] of [...this.grounds]) {
+      if (held.has(key)) continue;
+      g.leave();
+      this.grounds.delete(key);
+      this.shape(g.at, false);
+    }
+    // The old foundations lie bare again as soon as nobody builds on them.
+    if (mine !== spotKey(SECT) && !lands.some((q) => q.at && spotKey(q.at) === spotKey(SECT))) this.grounds.get(spotKey(SECT))?.show(false, {}, {});
+  }
+  /** Changes the land itself: its height, its paint, its woods, and where feet and eyes find it. */
+  private shape(at: Ground, on: boolean) {
+    const p = this.hf.lay(at, on);
+    if (!p) return;
+    this.fresh.push(p);
+    const r = SECT.r + RIMLAND;
+    this.terrain.heed(this.hf, at.x, at.z, r);
+    this.flora.lay(at.x, at.z, r, on ? [[at.x, at.z, SECT.r], ...sectView(at)] : null, on ? sectTrees(at, (x, z) => this.hf.at(x, z)) : []);
+    this.shaped?.(at, on);
+  }
+  /** Pieces of land that the graphics card has not seen yet. */
+  readonly fresh: Patch[] = [];
+  /** Told when the land has changed, for herbs and beasts that stood there. */
+  shaped: ((at: Ground, on: boolean) => void) | null = null;
+  /** The sect ground round a spot, if there is one. */
+  landAt(x: number, z: number, r = 100) {
+    for (const g of this.grounds.values()) if (Math.abs(g.at.x - x) < r && Math.abs(g.at.z - z) < r) return g;
+    return null;
+  }
+  /** Why no sect can stand here, or how high its ground would lie and how uneven the land is: metres it has to be raised or cut on average. */
+  survey(x: number, z: number): { why: string } | { at: Ground; rough: number } {
+    const { hf } = this;
+    if (Math.hypot(x - SECT.x, z - SECT.z) < 70) return { at: { x: SECT.x, z: SECT.z, h: SECT.h }, rough: 0 };
+    [x, z] = [Math.round(x / 2) * 2, Math.round(z / 2) * 2];
+    if (Math.max(Math.abs(x), Math.abs(z)) > HALF - 140) return { why: 'The world ends here' };
+    const no = barred(x, z, [...this.grounds.values()].filter((g) => g.at !== SECT && spotKey(g.at) !== (this.mine && spotKey(this.mine))).map((g) => g.at));
+    if (no) return { why: no };
+    if (BOSSES.some((q) => Math.hypot(q.x - x, q.z - z) < 150)) return { why: 'A great beast lives here' };
+    // The sect that is about to move still stands there, and its ground is not what the land is like.
+    if (this.mine && Math.hypot(this.mine.x - x, this.mine.z - z) < SECT.r + RIMLAND + 70) return { why: 'The sect stands here already' };
+    const all: number[] = [];
+    let [wet, road, hot] = [false, false, false];
+    for (let j = -11; j <= 11; j++) for (let i = -11; i <= 11; i++) {
+      const [px, pz] = [x + i * 6, z + j * 6];
+      if (i * i + j * j > 122) continue;
+      const y = hf.at(px, pz);
+      all.push(y);
+      if (hf.waterAt(px, pz) || y < 21) wet = true;
+      if (hf.lavaAt(px, pz) !== null || hf.heatAt(px, pz) > 0.02) hot = true;
+      if (i * i + j * j < 90 && hf.vergeAt(px, pz) < 5) road = true;
+    }
+    if (hot) return { why: 'The ground burns here' };
+    if (wet) return { why: 'Water stands here' };
+    if (road) return { why: 'A road runs through here' };
+    const h = all.reduce((p, q) => p + q, 0) / all.length;
+    const most = Math.max(...all.map((y) => Math.abs(y - h)));
+    if (most > 46) return { why: 'The land is too steep here' };
+    for (const s of this.wallsAt.within(x, z, SECT.r + 20)) if (Math.hypot(s.x - x, s.z - z) < SECT.r + 14 && s.y0 < h + 40) return { why: 'Something stands here already' };
+    for (const s of this.floorsAt.within(x, z, SECT.r + 20)) if (Math.hypot(s.x - x, s.z - z) < SECT.r + 14 && s.y < h + 40) return { why: 'Something stands here already' };
+    return { at: { x, z, h: Math.round(h * 10) / 10 }, rough: all.reduce((p, y) => p + Math.abs(y - h), 0) / all.length };
   }
 
   plotPos(id: string, out = new THREE.Vector3()) {
     const [x, z] = PLOTS[id];
-    return out.set(SECT.x + x, SECT.h, SECT.z + z);
+    return out.set(HOME.x + x, HOME.h, HOME.z + z);
   }
 
   /** What the old heartland is known for, apart from the pieces that `beyond` brings later. */
@@ -683,7 +769,8 @@ export class World {
       this.onWater = this.onLava = false;
     };
     for (const p of this.floorsAt.at(x, z)) test(p);
-    for (const p of this.sectland.floors.at(x, z)) test(p);
+    const sect = this.landAt(x, z);
+    if (sect) for (const p of sect.floors.at(x, z)) test(p);
     return g;
   }
 
@@ -750,7 +837,8 @@ export class World {
       p.z = s.z - lx * n + lz * c;
     };
     for (const s of this.wallsAt.at(p.x, p.z)) push(s);
-    for (const s of this.sectland.walls.at(p.x, p.z)) push(s);
+    const sect = this.landAt(p.x, p.z);
+    if (sect) for (const s of sect.walls.at(p.x, p.z)) push(s);
     // The rock under a floating isle: a ceiling to whoever comes from below, a wall to whoever comes from the side.
     for (const q of ISLES) {
       if (p.y > q.top + (q.grand ? 76 : 2) || p.y < q.top - (q.grand ? 190 : q.r * 1.2)) continue;
@@ -781,18 +869,24 @@ export class World {
     const out: Solid[] = [];
     const near = (s: Solid) => Math.hypot(s.x - p.x, s.z - p.z) < r + s.hw + s.hd && out.push(s);
     for (const s of this.wallsAt.within(p.x, p.z, r)) near(s);
-    for (const s of this.sectland.walls.within(p.x, p.z, r)) near(s);
+    const sect = this.landAt(p.x, p.z, 110 + r);
+    if (sect) for (const s of sect.walls.within(p.x, p.z, r)) near(s);
     return out;
   }
 
   zoneName(x: number, z: number, y: number) {
     const isle = isleUnder(x, y, z, 10);
     if (isle) return isle.name ?? 'Sky Isle';
-    if (Math.hypot(x - VILLAGE.x, z - VILLAGE.z) < 80) return 'Jade Hollow';
-    if (Math.hypot(x - SECT.x, z - SECT.z) < 90) return 'Cloudrest Terrace';
-    if (Math.hypot(x - TOWN.x, z - TOWN.z) < 112) return 'Cloudharbour';
-    if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 60) return 'Mirror Lake';
+    const town = haven(x, z);
+    if (town) return town.name;
+    const sect = this.landAt(x, z, 90);
+    if (sect && Math.hypot(x - sect.at.x, z - sect.at.z) < 90 && Math.abs(y - sect.at.h) < 60) return sect.at === SECT ? 'Cloudrest Terrace' : sect.title;
     if (y < 20 && this.hf.at(x, z) < 6) return 'Sea of Clouds';
+    return this.region(x, z);
+  }
+  /** The land a spot belongs to, whatever has been built there. */
+  region(x: number, z: number) {
+    if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 60) return 'Mirror Lake';
     const b = this.hf.biomeAt(x, z);
     return ZONES.find((q) => q.id === b)?.name ?? 'Azure Plain';
   }
@@ -800,7 +894,6 @@ export class World {
   /** How strongly each land with weather of its own is felt where the player is. */
   readonly felt: Record<string, number> = {};
   private near: { l: Lamp; d: number }[] = [];
-  private crystalLamp: Lamp = { x: SECT.x + HEART[0], y: SECT.h + 4.2, z: SECT.z + HEART[1], r: 19, c: TEAL };
   /** A light held up for a picture, as on a stage: where, how far it reaches, its colour. */
   key: Lamp | null = null;
   /** Give the shaders the nearest lamps, each fading out before another takes its place. By day only those in rooms burn, and pearls. */
@@ -815,8 +908,12 @@ export class World {
       if (d < reach) near.push({ l, d });
     };
     this.lamps.forEach(add);
-    for (const m of this.sectland.built.values()) m.lamps.forEach(add);
-    if (this.heart.visible) add(this.crystalLamp);
+    const sect = this.landAt(at.x, at.z, 190);
+    if (sect) {
+      for (const m of sect.built.values()) m.lamps.forEach(add);
+      if (sect.heart.group.visible) add(sect.heart.lamp);
+    }
+    add(this.skyseat.heart.lamp);
     near.sort((a, b) => a.d - b.d);
     const { key } = this;
     const most = key ? LAMPS - 1 : LAMPS;
@@ -890,14 +987,20 @@ export class World {
     this.places.update(dt, cam, this.fineR, this.sky.time);
     this.life.update(dt, cam);
     this.skyland.update(cam);
+    this.skyseat.update(cam.position, t);
     this.features.update();
     this.seacourt.update(cam.position);
     this.cloister.update(dt);
     this.wilds.update(dt);
     // The lights of the north: over the ice every clear night, and seen from the mountains before it.
     this.sky.aurora = Math.max(this.felt.aurora ?? 0, (this.felt.roof ?? 0) * 0.9, 0.62 * smooth(120, -1100, focus.z));
-    this.heart.children[0].rotation.y = t * 0.5;
-    this.heart.children[0].position.y = Math.sin(t * 1.3) * 0.18;
+    // The paving is drawn round the nearest sects, and halls go up as one comes near.
+    const courts = [...this.grounds.values()].sort((p, q) => Math.hypot(p.at.x - focus.x, p.at.z - focus.z) - Math.hypot(q.at.x - focus.x, q.at.z - focus.z));
+    U.uCourts.value.forEach((v, i) => (courts[i] ? v.set(courts[i].at.x + HEART[0], courts[i].at.z + HEART[1]) : v.set(1e5, 1e5)));
+    for (const g of courts) {
+      g.tend(focus);
+      g.heart.turn(t);
+    }
     this.riftFx.forEach((m, i) => {
       m.quaternion.copy(cam.quaternion);
       m.rotateZ(t * (i ? -0.3 : 0.2));

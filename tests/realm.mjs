@@ -61,6 +61,12 @@ class Player {
   key(k) {
     return this.page.keyboard.press(k, { delay: 40 });
   }
+  /** One stroke with the left button. */
+  async click() {
+    await this.page.mouse.down();
+    await wait(60);
+    await this.page.mouse.up();
+  }
   until(f, a, ms = 6000) {
     return this.page.waitForFunction(f, a, { timeout: ms, polling: 50 }).then(() => true, () => false);
   }
@@ -135,11 +141,131 @@ try {
   ok('and they see each other', (await both((p) => p.until(() => game.realm.fellows.list[0]?.human))).every(Boolean));
   ok('nothing is kept in the browser but a key', await wei.run(() => !localStorage['ninefold-sky-save'] && !JSON.stringify(localStorage).includes('long enough')));
 
+  part('Characters and weapons');
+  const seen = (p, look, arm) => p.until(([l, a]) => { const f = game.realm.fellows.list[0]; return f?.card.look === l && f.arms === a && f.human?.arm === a.slice(0, -1); }, [look, arm]);
+  ok('each carries what they grew up with', (await seen(lan, 0, 'sword1')) && (await seen(wei, 0, 'twin1')));
+  await wei.run(() => game.ui.panels.open('opts'));
+  await wei.page.click('[data-a=look][data-n="1"]');
+  await wei.key('Escape');
+  ok('whoever takes another shape is seen in it, with its weapon in hand', await seen(lan, 1, 'sabre1'));
+  await meet();
+  await wei.key('Digit1');
+  ok('an art of the sabre is seen as one', await lan.until(() => game.realm.fellows.list[0].form, null, 2500));
+  await lan.run(() => { const g = game; g.state.add('stone', 160, true); g.state.add('ore', 12, true); g.sect.make('fan1'); });
+  ok('a new weapon out of the forge is seen too', (await seen(wei, 0, 'fan1')) && (await lan.run(() => game.sect.carry('twin1') !== false)) && (await seen(wei, 0, 'twin1')));
+
   part('Words');
   const from = await lan.run(() => game.player.pos.toArray());
   await lan.say('Peace, <b>friend</b> wasd');
   ok('what one says the other reads, as plain text', await wei.until(() => document.querySelector('.chat ol').textContent.includes('Peace, <b>friend</b> wasd') && !document.querySelector('.chat ol b b')));
   ok('and writing moves nobody', await lan.run((q) => Math.hypot(game.player.pos.x - q[0], game.player.pos.z - q[2]) < 0.5 && !game.ui.society.writing, from));
+
+  part('Blood, and the hunt of Heaven');
+  const spot = await wei.run(() => {
+    const e = game.enemies;
+    for (let r = 130; r < 420; r += 20) for (let k = 0; k < 16; k++) {
+      const [x, z] = [60 + Math.cos(k * 0.39) * r, 420 + Math.sin(k * 0.39) * r];
+      if (e.flat(x, z) && !e.camps.some((c) => Math.hypot(c.x - x, c.z - z) < 90)) return [x, z];
+    }
+  });
+  /** The first deals so many blows, or goes on until the other one has fallen. */
+  const fight = async (p, q, n) => {
+    for (let i = 0; i < n && (await q.run(() => game.player.alive)); i++) {
+      if (i % 5 === 0) await p.run(() => {
+        const [f, me] = [game.realm.fellows.list[0]?.pos, game.player.pos];
+        if (!f) return;
+        if (me.distanceTo(f) > 3) me.set(f.x + 1.8, f.y, f.z);
+        game.player.yaw = game.cam.yaw = Math.atan2(f.x - me.x, f.z - me.z);
+      });
+      await p.page.mouse.down();
+      await wait(50);
+      await p.page.mouse.up();
+      await wait(230);
+    }
+  };
+  const health = (p) => p.run(() => game.state.s.hp / game.state.maxHp);
+  const has = (p) => p.run(() => ({ stone: game.state.count('stone'), level: game.state.level }));
+  await wei.key('KeyZ');
+  ok('Z bares the blade, but not against anybody in a town', await wei.until(() => game.realm.blood.intent && !game.realm.foes.length));
+  await wei.key('KeyZ');
+  await both((p) => p.run(([x, z]) => {
+    game.player.teleport(x, z);
+    game.state.add('stone', 500, true);
+    game.state.save();
+  }, [spot[0] + (p === wei ? 0 : 2.4), spot[1]]));
+  await wait(700);
+  await fight(wei, lan, 3);
+  ok('a sheathed blade hurts nobody', (await health(lan)) > 0.99);
+  await wei.key('KeyZ');
+  await wei.until(() => game.realm.foes.length === 1);
+  await fight(wei, lan, 3);
+  ok('a bared one does', (await health(lan)) < 0.99, await health(lan));
+  await wei.run(() => { game.player.cds.fill(0); game.player.spirit = game.state.maxSpirit; });
+  await lan.run(() => { game.state.s.hp = game.state.maxHp; });
+  await wei.key('Digit1');
+  ok('and so do the arts of the weapon', await lan.until(() => game.state.s.hp < game.state.maxHp * 0.99, null, 3000), await health(lan));
+  ok('whoever is struck may strike back, and cannot slip away', await lan.until(() => game.realm.foes.length === 1 && !game.travel('village')));
+  // Most of a long fight is left out.
+  const weaken = (p) => p.run(() => {
+    game.state.s.hp = Math.min(game.state.s.hp, game.state.maxHp * 0.12);
+  });
+  const rich = [await has(wei), await has(lan)];
+  await weaken(lan);
+  await fight(wei, lan, 40);
+  ok('the slain one learns whose blade it was', await lan.until(() => !game.player.alive && document.body.innerText.includes('Slain by Wei Long')));
+  ok('and a tenth of what they carried is gone', await lan.until((n) => game.state.count('stone') === n - Math.floor(n / 10), rich[1].stone), [rich, await has(lan)]);
+  ok('it goes to the killer, with the guilt', await wei.until((n) => game.state.count('stone') === n && game.realm.me.sin === 1, rich[0].stone + Math.floor(rich[1].stone / 10)), [rich, await has(wei)]);
+  ok('they rise again, and Heaven shields them', (await lan.until(() => game.player.alive && game.realm.me.shield, null, 15000)) && (await wei.until(() => !game.realm.foes.length)));
+  // The next murder is one too many. The killer stands a realm above the other by now.
+  await wei.run(() => {
+    game.state.s.realm = 2;
+    game.state.s.stage = 1;
+    game.state.save();
+  });
+  const killer = [...realm.souls.values()].find((s) => s.name === 'Wei Long');
+  const victim = [...realm.souls.values()].find((s) => s.name === 'Lan Yue');
+  await wait(400);
+  killer.sin = 2;
+  victim.shield = 0;
+  realm.show(victim.id);
+  await lan.run(([x, z]) => {
+    game.player.teleport(x + 2.4, z);
+    game.state.s.hp = game.state.maxHp;
+  }, spot);
+  await wei.run(([x, z]) => game.player.teleport(x, z), spot);
+  await wei.until(() => game.realm.foes.length === 1);
+  await wait(500);
+  await weaken(lan);
+  await fight(wei, lan, 40);
+  ok('too many murders, and Heaven hunts the killer', (await wei.until(() => !!game.realm.blood.mine)) && killer.mark?.left > 590_000, killer);
+  ok('everybody sees where they are, and for how long', await lan.until(() => game.realm.blood.marks.size === 1 && /Heaven hunts Wei Long/.test(document.body.innerText) && !!document.querySelector('.mark.hunted')));
+  ok('and no waystone takes them away', await wei.run(() => !game.travel('village')));
+  await lan.until(() => game.player.alive, null, 15000);
+  const [prey, hunter] = [await has(wei), await has(lan)];
+  await lan.run(() => {
+    game.state.s.hp = game.state.maxHp;
+    const q = [...game.realm.blood.marks.values()][0].pos;
+    game.player.teleport(q.x + 2, q.z);
+  });
+  ok('the hunted one is fair game without any baring', await lan.until(() => !game.realm.blood.intent && game.realm.foes.length === 1));
+  await wait(500);
+  await weaken(wei);
+  await fight(lan, wei, 40);
+  ok('whoever slays them takes all they carried', (await lan.until((n) => game.state.count('stone') === n, prey.stone + hunter.stone)) && (await wei.until(() => game.state.count('stone') === 0)), [prey, hunter, await has(wei), await has(lan)]);
+  ok('and their realm, if it is the higher one', (await lan.until((n) => game.state.level === n, prey.level)) && (await wei.until((n) => game.state.level === n, hunter.level)) && prey.level > hunter.level, [prey, hunter, await has(wei), await has(lan)]);
+  ok('the hunt is over, and the guilt with it', (await both((p) => p.until(() => !game.realm.blood.marks.size && !game.realm.me.sin))).every(Boolean));
+  await wei.until(() => game.player.alive, null, 15000);
+  // They make their peace, back in the village.
+  await both((p) => p.run((d) => {
+    const { blood } = game.realm;
+    blood.bare(false, true);
+    blood.anger.clear();
+    blood.struck = blood.last.at = -1e9;
+    game.state.s.hp = game.state.maxHp;
+    game.travel('village');
+  }, 0));
+  await both((p) => p.until(() => game.realm.fellows.list.length === 1 && !document.querySelector('.fade.on')));
+  await wait(1500);
 
   part('Teams and pendants');
   await speak();
@@ -229,7 +355,8 @@ try {
     game.state.add('bamboo', 60, true);
     game.player.teleport(at.x + d, at.z + 4, at.y + 3);
   }, p === wei ? 2 : 4));
-  await wei.until(() => /heart|sect/i.test(game.context()?.label ?? ''));
+  // The key counts from the moment the words stand on the screen.
+  await wei.until(() => /join a sect/.test(document.querySelector('.hud').innerText));
   await wei.key('KeyE');
   await wei.page.waitForSelector('.own input');
   await wei.page.fill('.own input', 'Azure Peak Sect');
@@ -274,6 +401,68 @@ try {
   // The disciples have gone on working in between.
   const now = await goods();
   ok('after loading the page again everything is where it was', now[0] === had[0] && now[1] >= had[1] && now[2] >= had[2], [had, now]);
+
+  part('War between sects, and the Sky Palace');
+  await lan.run(() => game.realm.send({ t: 'sect', k: 'leave' }));
+  await lan.until(() => !game.state.s.sect.founded);
+  // A place in the wild, looked for with the page, the eyes and the feet.
+  await lan.run(() => {
+    game.state.add('stone', 2000, true);
+    game.state.add('bamboo', 60, true);
+    game.state.add('ore', 60, true);
+  });
+  await lan.key('KeyT');
+  await lan.page.click('[data-a=seek]');
+  ok('one looks for a place of one\'s own', await lan.until(() => game.survey.on && !document.querySelector('.survey').classList.contains('off')));
+  await lan.run(() => game.player.teleport(60, 420));
+  ok('a village is no place for a sect', await lan.until(() => /town/.test(game.survey.site.why)), await lan.run(() => game.survey.site));
+  await lan.run(() => game.player.teleport(210, -28));
+  ok('level land is', await lan.until(() => !game.survey.site.why && game.survey.site.at && /Found a sect here/.test(document.querySelector('.hud').innerText)), await lan.run(() => game.survey.site));
+  const before2 = await lan.run(() => [game.state.count('stone'), game.survey.site.cost.stone]);
+  await lan.key('KeyE');
+  await lan.page.fill('.own input', 'Crimson Lotus');
+  await lan.page.click('[data-a=found]');
+  ok('and there the new sect rises, for what it costs', await lan.until((want) => game.state.s.sect.name === 'Crimson Lotus' && game.state.s.sect.at.x === 210 && Math.abs(game.state.count('stone') - want) < 40, before2[0] - before2[1]), [before2, await lan.run(() => game.state.count('stone'))]);
+  ok('the other sees it on the levelled ground', await wei.until(() => game.realm.lands.length === 2 && Math.abs(game.world.hf.at(230, -10) - game.realm.lands.find((q) => q.at.x === 210).at.h) < 0.6), await wei.run(() => [game.realm.lands, game.world.hf.at(230, -10)]));
+  for (const q of realm.sects.values()) q.born -= 1e9;
+  await wei.run(() => {
+    game.player.teleport(-150, 98.5);
+    game.state.add('stone', 500, true);
+  });
+  await wei.key('KeyT');
+  await wei.page.click('[data-a=page][data-v=war]');
+  await wei.page.click('[data-v^="war:"]');
+  await wei.page.click('[data-v^="war:"]');
+  ok('war is declared in two clicks', (await both((p) => p.until(() => game.realm.wars.mine?.s === 'muster'))).every(Boolean));
+  await wei.run(() => game.ui.panels.close());
+  await wait(200);
+  await wei.key('KeyG');
+  ok('one key leads to the camp before their gate', await wei.until(() => Math.hypot(game.player.pos.x - 210, game.player.pos.z + 28) < 130));
+  const war = [...realm.wars.all.values()][0];
+  war.until = realm.now();
+  ok('then it begins', (await both((p) => p.until(() => game.realm.wars.mine?.s === 'battle'))).every(Boolean));
+  await wei.run(() => {
+    game.player.teleport(214, -15);
+    game.realm.wars.face();
+  });
+  await wait(600);
+  for (let i = 0; i < 8; i++) {
+    await wei.click();
+    await wait(260);
+  }
+  ok('a sword finds the heart of the other sect', war.hp < 0.995, war.hp);
+  ok('and both see it weaken', (await both((p) => p.until(() => game.realm.wars.mine?.hp < 1))).every(Boolean));
+  war.hp = 0.004;
+  for (let i = 0; i < 6 && realm.wars.all.size; i++) {
+    await wei.click();
+    await wait(260);
+  }
+  ok('until it breaks', !realm.wars.all.size && (await both((p) => p.until(() => !game.realm.wars.mine))).every(Boolean));
+  await wei.run(() => game.player.teleport(560, -345, 485));
+  for (const q of realm.sects.values()) if (q.name === 'Azure Peak Sect') q.renown = 900;
+  ok('the strongest sect may claim the Sky Palace', await wei.until(() => /Claim the Sky Palace/.test(document.querySelector('.hud').innerText), null, 14000));
+  await wei.key('KeyE');
+  ok('and lives there from now on, for all to see', (await both((p) => p.until(() => game.realm.lands.some((q) => q.palace && q.name === 'Azure Peak Sect')))).every(Boolean));
   ok('no errors in either window', !errors.length, errors);
 } catch (e) {
   bad++;

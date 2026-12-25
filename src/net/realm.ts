@@ -2,14 +2,19 @@ import * as THREE from 'three';
 import { bus, type Save } from '../core/state';
 import { fmt } from '../core/math';
 import { ITEMS, PENDANT, REALMS } from '../data/content';
+import type { Land } from '../data/sects';
+import type { Fray } from '../data/war';
 import type { Game } from '../game';
+import type { Ground } from '../world/layout';
 import { DAY_LENGTH } from '../world/sky';
+import { Blood } from './blood';
+import { Wars } from './war';
 import { Duel } from './duel';
 import { Fellows } from './fellow';
 import { Herd } from './herd';
 
 /** Goes up together with the same number in server/realm.mjs. */
-const PROTO = 1;
+const PROTO = 4;
 const TOKEN = 'ninefold-realm-token';
 /** What was played last, by the number of the soul: it counts if the realm could not be told in time. */
 const COPY = 'ninefold-soul-';
@@ -21,12 +26,21 @@ export interface Card {
   name: string;
   female: boolean;
   look: number;
+  /** The weapon they carry, or nothing if it is still the one they grew up with. */
+  arm: string;
   level: number;
   wins: number;
   sect: { id: number; name: string; rank: Rank } | null;
   dao: { id: number; name: string } | null;
   master: { id: number; name: string } | null;
   away: boolean;
+  /** Murders Heaven has not forgiven yet, and all players ever slain. */
+  sin: number;
+  kills: number;
+  /** Hunted by Heaven. Struck first a moment ago, so anybody may strike them. Slain a moment ago, so nobody may. */
+  hunted: boolean;
+  wild: boolean;
+  shield: boolean;
 }
 export interface Kin {
   id: number;
@@ -41,6 +55,10 @@ export interface Kin {
 export interface SectDoc {
   id: number;
   name: string;
+  at: Ground | null;
+  might: number;
+  glory: number;
+  palace: boolean;
   notice: string;
   renown: number;
   wins: number;
@@ -54,10 +72,10 @@ export interface SectDoc {
   all: Kin[];
   asks: Kin[];
 }
-export interface SectRow { id: number; name: string; renown: number; notice: string; n: number; halls: number; master: string; asked: boolean }
+export interface SectRow { id: number; name: string; renown: number; might: number; palace: boolean; notice: string; n: number; halls: number; master: string; asked: boolean }
 export interface StallRow { id: number; item: string; n: number; price: number; mine: boolean; who: string }
 export interface TopRow { id: number; name: string; level: number; wins: number; sect: string; on: boolean }
-export interface Top { path: TopRow[]; duel: TopRow[]; sects: { name: string; renown: number; n: number }[] }
+export interface Top { path: TopRow[]; duel: TopRow[]; sects: { name: string; renown: number; might: number; palace: boolean; n: number }[] }
 export interface Said { c: 'world' | 'near' | 'team' | 'sect' | 'to' | 'news'; from?: number; name?: string; x: string; to?: number; toName?: string; tone?: string }
 export type AskKind = 'team' | 'sect' | 'dao' | 'pupil' | 'master' | 'spar';
 export interface Offer { id: number; k: AskKind; from: number; name: string; sect: string; until: number }
@@ -72,15 +90,18 @@ interface In {
   cards: Card[];
   said: Said[];
   sect: SectDoc | null;
+  lands: Land[];
+  wars: Fray[];
   shut: number[];
   rain: number;
   rift: RiftNow | null;
   pupils: string[];
+  fate: number;
 }
 
 /** Why the realm would not let somebody in, in words for them. */
 export const WHY: Record<string, string> = {
-  away: 'The realm cannot be reached. Is its server running?', old: 'The realm has moved on since this page was opened. Reload the page.', token: 'The realm does not know you any more. Enter with your name and password.',
+  away: 'The realm cannot be reached. Is its server running?', old: 'This page and the realm are not of the same age. Reload the page. If that does not help, the server of the realm has to be started again.', token: 'The realm does not know you any more. Enter with your name and password.',
   wait: 'Too many wrong passwords. Wait a minute and try again.', name: 'A name has 2 to 18 letters or numbers.', short: 'The password needs at least 6 characters.', taken: 'Somebody already walks under that name.',
   unknown: 'Nobody in the realm bears that name.', word: 'That is not the password of this cultivator.', error: 'The realm stumbled. Try once more.', gone: 'This life has ended.', elsewhere: 'You have entered the realm from another window.',
 };
@@ -96,13 +117,17 @@ export class Realm {
   state: 'alone' | 'gate' | 'in' | 'lost' | 'over' = 'gate';
   /** Why the kept key did not open the gate. */
   shut = '';
-  me: Card = { id: 0, name: '', female: false, look: 0, level: 0, wins: 0, sect: null, dao: null, master: null, away: false };
+  me: Card = { id: 0, name: '', female: false, look: 0, arm: '', level: 0, wins: 0, sect: null, dao: null, master: null, away: false, sin: 0, kills: 0, hunted: false, wild: false, shield: false };
   /** Everybody who is in the world just now, except this player. */
   people = new Map<number, Card>();
   fellows: Fellows;
   herd: Herd;
   duel: Duel | null = null;
+  blood: Blood;
+  wars: Wars;
   sect: SectDoc | null = null;
+  /** Every sect there is, and where it stands. */
+  lands: Land[] = [];
   team: { lead: number; all: { id: number; name: string; level: number; on: boolean }[] } = { lead: 0, all: [] };
   mates = new Map<number, Mate>();
   dots = new Map<number, [number, number]>();
@@ -135,6 +160,8 @@ export class Realm {
   constructor(private g: Game) {
     this.fellows = new Fellows(g);
     this.herd = new Herd(g);
+    this.blood = new Blood(g);
+    this.wars = new Wars(g);
     const q = new URLSearchParams(location.search);
     if (q.has('solo') && (q.has('debug') || import.meta.env.DEV)) this.state = 'alone';
     document.addEventListener('visibilitychange', () => this.rest());
@@ -160,6 +187,10 @@ export class Realm {
   }
   get raining() {
     return this.on && this.now < this.rainTo;
+  }
+  /** Other players whom the hero's blows can find: the one in a duel, or those one fights in earnest. */
+  get foes() {
+    return this.duel ? [this.duel.rival.beast] : this.blood.foes;
   }
   get known() {
     return !!store.get(TOKEN);
@@ -252,6 +283,8 @@ export class Realm {
     this.rainTo = m.now + m.rain;
     this.pupils = m.pupils;
     this.sect = m.sect;
+    this.lands = m.lands;
+    this.wars.told(m.wars);
     this.offers = [];
     this.team = { lead: 0, all: [] };
     this.mates.clear();
@@ -262,9 +295,11 @@ export class Realm {
     this.ver++;
     this.send({ t: 'away', on: true });
     if (!again) return;
-    // Somebody played on elsewhere while this window was cut off: theirs is the later story.
+    // Somebody played on elsewhere while this window was cut off, or the realm itself has settled something: theirs is the later story.
+    if (m.fate !== this.g.state.s.fate) return this.reload();
     if (m.save && m.save.t > this.sent + 1500 && m.save.t > this.gone) return this.reload();
     this.g.sect.hear(m.sect, '');
+    this.g.sect.around();
     this.g.state.save();
     this.rest();
     bus.emit('toast', 'You are back among the others', 'good');
@@ -274,7 +309,7 @@ export class Realm {
     let save: Save | null = m.save;
     try {
       const here = JSON.parse(store.get(COPY + m.me.id) ?? 'null') as Save | null;
-      if (here && (!save || here.t > save.t + 1500)) save = here;
+      if (here && (here.fate ?? 0) === m.fate && (!save || here.t > save.t + 1500)) save = here;
     } catch { /* a damaged copy is no copy */ }
     this.sent = save?.t ?? 0;
     this.g.state.adopt(save, m.me.female, m.me.look);
@@ -292,7 +327,10 @@ export class Realm {
   ready() {
     const q = this.queue;
     this.queue = null;
-    if (this.on) this.g.sect.hear(this.sect, '');
+    if (this.on) {
+      this.g.sect.hear(this.sect, '');
+      this.g.sect.around();
+    }
     for (const m of q ?? []) this.hear(m);
   }
   /** Forgets who this was. The next one through the gate is somebody else. */
@@ -330,6 +368,8 @@ export class Realm {
     this.dots.clear();
     this.mates.clear();
     this.duel?.stop();
+    this.blood.clear();
+    this.wars.clear();
     this.ver++;
   }
   private async again() {
@@ -365,6 +405,7 @@ export class Realm {
     this.send({ t: 'p', p: null });
     this.herd.none();
     this.fellows.clear();
+    this.blood.clear();
     this.rest();
   }
   say(c: Said['c'], x: string, to?: number) {
@@ -380,8 +421,15 @@ export class Realm {
   }
   /** Out of the bag first: the realm sends it back if nothing comes of it. */
   give(to: number, item: string, n: number) {
-    if (!this.g.state.pay({ [item]: n })) return;
+    if (this.held() || !this.g.state.pay({ [item]: n })) return;
     this.send({ t: 'give', to, item, n });
+  }
+  /** Whoever Heaven hunts cannot bring their goods to safety. */
+  held() {
+    if (!this.blood.mine) return false;
+    bus.emit('toast', 'Heaven holds what you carry until the hunt is over', 'warn');
+    this.g.audio.play('deny');
+    return true;
   }
   card(id: number) {
     return id === this.me.id ? this.me : this.people.get(id);
@@ -398,6 +446,8 @@ export class Realm {
     if (!this.on || !g.started) return;
     this.fellows.update(dt);
     this.duel?.update(dt);
+    this.wars.update();
+    this.blood.update(dt);
     this.herd.update(dt);
     if (this.offers.some((o) => o.until < performance.now())) {
       this.offers = this.offers.filter((o) => o.until >= performance.now());
@@ -510,11 +560,29 @@ export class Realm {
         else if (m.k === 'hit') this.duel?.struck(m.a);
         else this.duel?.end(!!m.won, m.why);
         return;
+      case 'blow':
+        this.ver--;
+        return this.blood.hear(m);
+      case 'fate':
+        return this.blood.fate(m);
+      case 'doom':
+        return this.blood.doom(m);
+      case 'marks':
+        this.ver--;
+        return this.blood.told(m.l);
       case 'sect':
         this.sect = m.s;
         return g.sect.hear(m.s, m.did);
+      case 'lands':
+        this.lands = m.l;
+        return g.sect.around();
       case 'war':
         return g.invasion.hear(m);
+      case 'wars':
+        this.ver--;
+        return this.wars.told(m.l);
+      case 'siege':
+        return this.wars.hear(m);
       case 'rift':
         return this.herd.rift.hear(m.r);
       case 'rain':

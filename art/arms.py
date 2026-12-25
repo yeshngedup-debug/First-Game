@@ -14,61 +14,14 @@ import bpy
 from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kit import DRAFT, ball, box, finish_set, paint, put, shape, tube
+from forge import K, bar, bob, sheet, slat, tuft, turned  # noqa: E402
+from kit import DRAFT, ball, box, finish_set, paint, put, shape  # noqa: E402
 
 OUT = sys.argv[sys.argv.index('--') + 1]
 SIZE = 512 if DRAFT else 1024
 bpy.ops.wm.read_factory_settings(use_empty=True)
 V, PI = Vector, math.pi
-# Sculpted six times over, so the brush strokes in kit.py suit them.
-K = 6
 rng = random.Random(5)
-
-
-def bar(kind, pts, rad, sides=6, flat=1.0, up=V((0, 1, 0))):
-    tube(kind, [V(p) * K for p in pts], [r * K for r in rad], sides, flat, None, up)
-
-
-def slat(kind, c, size, turn=0.0, about=(0, 0, 0), w=0.0006, top=(1, 1)):
-    """A flat stick, turned in its own plane round a point."""
-    m = Matrix.Translation(V(about) * K) @ Matrix.Rotation(turn, 4, 'Y') @ Matrix.Translation(-V(about) * K)
-    box(kind, V(c) * K, tuple(s * K for s in size), top, w * K, m)
-
-
-def sheet(kind, rows, thick):
-    """A thin sheet through rows of points, closed at the back `thick` further along y."""
-    bm = bmesh.new()
-    a = [[bm.verts.new(V(p) * K) for p in r] for r in rows]
-    b = [[bm.verts.new((V(p) + V((0, thick, 0))) * K) for p in r] for r in rows]
-    for g, turned in ((a, False), (b, True)):
-        for r, s in zip(g, g[1:]):
-            for i in range(len(r) - 1):
-                f = (r[i], r[i + 1], s[i + 1], s[i])
-                bm.faces.new(f[::-1] if turned else f)
-    n = len(rows[0]) - 1
-    for j in range(len(rows) - 1):
-        for i in (0, n):
-            bm.faces.new((a[j][i], a[j + 1][i], b[j + 1][i], b[j][i]))
-    for i in range(n):
-        for j in (0, len(rows) - 1):
-            bm.faces.new((a[j][i], a[j][i + 1], b[j][i + 1], b[j][i]))
-    put(kind, bm)
-
-
-def turned(kind, path, sides=8):
-    """Something round about the long axis."""
-    bar(kind, [(0, 0, z) for z, _ in path], [r for _, r in path], sides)
-
-
-def tuft(kind, z, rows, n, r, seed):
-    """Hair or silk hanging round the long axis: a soft bell with single locks standing out of it."""
-    bar(kind, [(0, 0, z - d) for d, _ in rows], [q for _, q in rows], 12)
-    q, c = random.Random(seed), rows
-    for i in range(n):
-        a = i * math.tau / n + q.uniform(-.1, .1)
-        d = V((math.cos(a), math.sin(a), 0))
-        pts = [d * (w * q.uniform(.90, 1.10)) + V((0, 0, z - h * (1 + .16 * q.random() * (h > .05)))) for h, w in c]
-        bar(kind, pts, [r * k for k in (.6, 1, 1, .8, .15)][:len(pts) - 1] + [r * .08], 4, 1, d.cross(V((0, 0, 1))))
 
 
 # The fan ----------------------------------------------------------------------
@@ -132,14 +85,6 @@ def fan():
             bar('twig', [V(lay(a0 + (a1 - a0) * t, r0 + (r1 - r0) * t)) for t in (0, .35, .7, 1)], [.0016, .0013, .0010, .0006], 4, .4)
     bar('gold', [(0, -.013, PIN), (0, .013, PIN)], [.0044, .0044], 9, 1, V((1, 0, 0)))
     bob(PIN - .010)
-
-
-def bob(z):
-    """A jade bead and a silk tassel on a cord."""
-    bar('cord', [(0, 0, z), (0, 0, z - .040)], [.0016, .0016], 5)
-    ball('jade', V((0, 0, z - .046)) * K, .0085 * K, (1, 1, .9), 2)
-    turned('gold', [(z - .054, .0035), (z - .056, .0062), (z - .066, .0062), (z - .068, .0040)])
-    tuft('silk', z - .066, [(0, .0050), (.012, .0072), (.045, .0078), (.080, .0088)], 9, .0022, 3)
 
 
 def shut():

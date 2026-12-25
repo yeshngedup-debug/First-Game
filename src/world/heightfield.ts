@@ -1,5 +1,5 @@
 import { clamp, hash2, inRows, lerp, noise2, Rng, smooth } from '../core/math';
-import { BAYS, bench, CLIFF, FAR_LANDS, FLATS, FLOWS, HALF, LAKE, LAVAS, LINKS, MESA, NINEFIRES, onSlope, PADDIES, PADS, PLOTS, poolsWide, RAVINES, reaches, RIM, type Road, SECT, SIZE, SLOPE, TOWN, VILLAGE, VOLCANO, WALKS, type Water, WATERS, YARDS, zone, ZONES } from './layout';
+import { BAYS, bench, CLIFF, FAR_LANDS, FLATS, FLOWS, HALF, type Ground, LAKE, LAVAS, LINKS, MESA, NINEFIRES, onSlope, PADDIES, PADS, PLOTS, poolsWide, RAVINES, reaches, RIM, RIMLAND, type Road, SECT, SIZE, SLOPE, TOWN, VILLAGE, VOLCANO, WALKS, type Water, WATERS, YARDS, zone, ZONES } from './layout';
 import { rangesAt } from './ranges';
 import { RESTS, ROADS } from './roads';
 import { builtOver, QUAY, stream, under } from './towns';
@@ -17,7 +17,7 @@ const [FROST, EMBER, MARSH, SUN, SAND, GHOST, BLADE, JADE, ABYSS, AURORA] = (['f
 type RGB = [number, number, number];
 const hex = (h: string): RGB => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const NEVER = 1e9;
-interface Ground {
+interface Look {
   /** Two shades of what grows there. */
   grass: [string, string];
   rock: string;
@@ -31,7 +31,7 @@ interface Ground {
   /** What it is made of beside turf: leaf litter, dirt, sand, snow; ash, mud, pebbles. The last says how much its rock lies in layers rather than blocks. */
   soil: [number, number, number, number, number, number, number, number];
 }
-const LAND: Record<Biome, Ground> = {
+const LAND: Record<Biome, Look> = {
   plain: { grass: ['#7a9854', '#9bab62'], rock: '#8d8b7c', tread: '#b0976b', lush: 1, snow: 540, scroll: 1, soil: [0.1, 0, 0, 0, 0, 0, 0, 0] },
   bamboo: { grass: ['#587f45', '#7b9a4c'], rock: '#7d8474', tread: '#8f7d58', lush: 0.75, snow: 420, scroll: 0.8, soil: [0.8, 0, 0, 0, 0, 0, 0, 0] },
   maple: { grass: ['#b98a45', '#cf6f3a'], rock: '#97806b', tread: '#a5805a', lush: 1, snow: 420, scroll: 0.35, soil: [0.9, 0, 0, 0, 0, 0, 0, 0.2] },
@@ -160,6 +160,22 @@ export interface Bare extends Omit<Raw, 'coast'> {
   wide: Uint8Array;
   pool: Uint8Array;
   heat: Uint8Array;
+  /** Where sects stand, and the columns to paint if not all of them. */
+  grounds: [number, number][];
+  cols?: [number, number];
+}
+/** A piece of the land that has changed since it was made, for the graphics card: its first column and row, and how many there are of each. */
+export interface Patch {
+  i: number;
+  j: number;
+  w: number;
+  d: number;
+  h: Float32Array;
+  path: Uint8Array;
+  color: Uint8Array;
+  data: Uint8Array;
+  soilA: Uint8Array;
+  soilB: Uint8Array;
 }
 export interface Painted {
   j0: number;
@@ -472,7 +488,8 @@ function field(x: number, z: number, y: number, n2: number): [RGB, number] | nul
 }
 
 function paint(b: Bare, ranges: Float32Array): Painted {
-  const { j0, j1, h, zone: zones, zoneW, biome, way, wide: wides, pool, heat } = b;
+  const { j0, j1, h, zone: zones, zoneW, biome, way, wide: wides, pool, heat, grounds } = b;
+  const [c0, c1] = b.cols ?? [0, N];
   const rows = j1 - j0;
   const color = new Uint8Array(rows * N * 4);
   const data = new Uint8Array(rows * N * 4);
@@ -525,7 +542,7 @@ function paint(b: Bare, ranges: Float32Array): Painted {
     const z = (j0 + j) * CELL - HALF;
     const fz = clamp((z + HALF) / (SIZE / F) - 0.5, 0, F - 1.001);
     const fj = (fz | 0) * F;
-    for (let i = 0; i < N; i++) {
+    for (let i = c0; i < c1; i++) {
       const k = j * N + i;
       const o = k * 4;
       const hk = k + SIDE * N;
@@ -620,7 +637,8 @@ function paint(b: Bare, ranges: Float32Array): Painted {
       mix(PATH, smooth(8, -8, vd) * 0.66 * (1 - steep) * (1 - shore * 0.6));
       lay(1, smooth(8, -8, vd) * 0.8 * (1 - shore));
       // Round the halls of the sect the turf is worn through.
-      const yard = len(x - SECT.x, z - SECT.z) < 72 ? yards(x - SECT.x, z - SECT.z, n1 + n2 * 0.6) : null;
+      let yard: [number, number] | null = null;
+      for (const [gx, gz] of grounds) if (len(x - gx, z - gz) < 72) yard = yards(x - gx, z - gz, n1 + n2 * 0.6);
       if (yard) {
         mix(EARTH, yard[0] * yard[1]);
         lay(1, yard[0] * yard[1]);
@@ -708,7 +726,7 @@ export class Heightfield {
   color = new Uint8Array(0);
   /** normal.x, normal.z, grass density, ambient occlusion. */
   data = new Uint8Array(0);
-  /** How much of each kind of soil lies here, in the order of Ground.soil. Whatever is left over is turf. */
+  /** How much of each kind of soil lies here, in the order of Look.soil. Whatever is left over is turf. */
   soilA = new Uint8Array(0);
   soilB = new Uint8Array(0);
   biome = new Uint8Array(N * N);
@@ -734,6 +752,9 @@ export class Heightfield {
    * outside its verge, and a height weighed from every stretch near by with the sum of the weights.
    */
   private notes: (Float32Array | undefined)[] = new Array(TILES * TILES);
+  /** What the painter wants to know of the mountains, and the land as it was under every sect that has settled since. */
+  private ranges: Float32Array = new Float32Array(0);
+  private laid = new Map<string, { h: Float32Array; path: Uint8Array; way: Uint8Array }>();
   private edge = new Float32Array(COAST * COAST);
 
   /** Without a `plan` the land has the roads it should; art/roads.mjs asks for bare land to lay them on. */
@@ -790,7 +811,7 @@ export class Heightfield {
         progress(0.6 + k * 0.4);
       });
     }
-    this.zone = this.zoneW = new Uint8Array(0);
+    this.ranges = ranges;
     this.notes = [];
     this.edge = new Float32Array(0);
     progress(1);
@@ -806,7 +827,78 @@ export class Heightfield {
     const wide = new Uint8Array(rows * N);
     for (let k = 0, o = j0 * N * 4 + 3; k < wide.length; k++, o += 4) wide[k] = this.path[o];
     const cut = (a: Uint8Array) => a.slice(j0 * N, j1 * N);
-    return { j0, j1, h, wide, zone: cut(this.zone), zoneW: cut(this.zoneW), biome: cut(this.biome), way: cut(this.way), pool: cut(this.pool), heat: cut(this.heat) };
+    return { j0, j1, h, wide, zone: cut(this.zone), zoneW: cut(this.zoneW), biome: cut(this.biome), way: cut(this.way), pool: cut(this.pool), heat: cut(this.heat), grounds: [[SECT.x, SECT.z], ...[...this.laid.keys()].map((k): [number, number] => [Number(k.split(' ')[0]), Number(k.split(' ')[1])])] };
+  }
+
+  /**
+   * Levels the ground for a sect, with its walks and its trodden yards, or gives it back to the wild as it was. What has to go to the
+   * graphics card comes back. No two sects stand nearer to each other than `RIMLAND` allows, so no two pieces overlap.
+   */
+  lay(g: Ground, on = true): Patch | null {
+    const id = `${g.x} ${g.z}`;
+    const was = this.laid.get(id);
+    if (on === !!was) return null;
+    const R = SECT.r + RIMLAND;
+    // The painter looks a few cells past what it paints, and soil is kept for every second cell.
+    const cells = Math.ceil((R + 18) / CELL);
+    const [ci, cj] = [Math.round((g.x + HALF) / CELL), Math.round((g.z + HALF) / CELL)];
+    const even = (v: number) => clamp(v & ~1, 0, N);
+    const [i, j, i1, j1] = [even(ci - cells), even(cj - cells), even(ci + cells + 1), even(cj + cells + 1)];
+    const [w, d] = [i1 - i, j1 - j];
+    /** Takes a window out of a grid with `n` numbers to a cell, or puts one back. */
+    const take = <T extends Float32Array | Uint8Array>(from: T, n = 1, across = N, [a, b, wide, deep]: [number, number, number, number] = [i, j, w, d]) => {
+      const out = new (from.constructor as new (l: number) => T)(wide * deep * n);
+      for (let q = 0; q < deep; q++) out.set(from.subarray(((b + q) * across + a) * n, ((b + q) * across + a + wide) * n), q * wide * n);
+      return out;
+    };
+    const put = (to: Float32Array | Uint8Array, from: Float32Array | Uint8Array, n = 1) => {
+      for (let q = 0; q < d; q++) to.set(from.subarray(q * w * n, (q + 1) * w * n), ((j + q) * N + i) * n);
+    };
+    if (was) {
+      put(this.h, was.h);
+      put(this.path, was.path, 4);
+      put(this.way, was.way);
+      this.laid.delete(id);
+    } else {
+      this.laid.set(id, { h: take(this.h), path: take(this.path, 4), way: take(this.way) });
+      this.round(g.x, g.z, R, (k, x, z) => (this.h[k] = lerp(this.h[k], g.h, smooth(R, SECT.r + 2, len(x - g.x, z - g.z)))));
+      this.walk(g);
+    }
+    const { color, data, soilA, soilB } = paint({ ...this.strip(j, j1), cols: [i, i1] }, this.ranges);
+    const mine = take(data, 4, N, [i, 0, w, d]);
+    put(this.data, mine, 4);
+    const half: [number, number, number, number] = [i / 2, 0, w / 2, d / 2];
+    return { i, j, w, d, h: take(this.h), path: take(this.path, 4), color: take(color, 4, N, [i, 0, w, d]), data: mine, soilA: take(soilA, 4, SOIL_N, half), soilB: take(soilB, 4, SOIL_N, half) };
+  }
+  /** Notes the walks between the halls of a sect, for the ground and the grass to draw them by. */
+  private walk(g: Ground) {
+    const { path, way } = this;
+    const wide = 1.15;
+    for (const pts of Object.values(WALKS)) {
+      const line = curve(pts.map(([x, z]): Road['pts'][number] => [g.x + x, g.z + z]), 1.5);
+      for (let s = 0; s < line.length - 1; s++) {
+        const [ax, az] = line[s];
+        const [dx, dz] = [line[s + 1][0] - ax, line[s + 1][1] - az];
+        const ll = dx * dx + dz * dz || 1;
+        this.round(ax + dx / 2, az + dz / 2, 16, (k, x, z) => {
+          const t = clamp(((x - ax) * dx + (z - az) * dz) / ll);
+          const [ox, oz] = [ax + dx * t - x, az + dz * t - z];
+          const d = len(ox, oz);
+          const o = k * 4;
+          if (d > 16 || d - wide >= way[k] / 4 - path[o + 3] / 63.75) return;
+          const far = d > 8 ? 8 / d : 1;
+          way[k] = d * 4;
+          path[o] = ((ox * far) / 8 + 1) * 127.5 + 0.5;
+          path[o + 1] = ((oz * far) / 8 + 1) * 127.5 + 0.5;
+          path[o + 2] = Math.min(255, d * 31.875);
+          path[o + 3] = wide * 63.75;
+        });
+      }
+    }
+  }
+  /** Whether a sect has levelled the ground somewhere. */
+  isLaid(g: Ground) {
+    return this.laid.has(`${g.x} ${g.z}`);
   }
 
   /** Runs `f` over every cell within `R` metres of a point. */

@@ -31,7 +31,8 @@ export class FarWoods {
     uFrom: { value: 400 },
     uFrame: { value: this.size },
   };
-  private waiting: number[][] | null = [];
+  private waiting: [string, number[]][] | null = [];
+  private yards = new Map<string, THREE.Mesh>();
   private quad = new THREE.PlaneGeometry(2, 2);
   private mat = (() => {
     const m = new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide });
@@ -144,14 +145,23 @@ export class FarWoods {
     this.u.tLie.value = lie;
     const all = this.waiting ?? [];
     this.waiting = null;
-    for (const q of all) this.add(q);
+    for (const [key, q] of all) this.add(key, q);
   }
 
-  /** A yard of trees: x, y, z, size, shape, how much taller than wide, and a number for its tint. */
-  add(list: number[]) {
+  /** A yard of trees: x, y, z, size, shape, how much taller than wide, and a number for its tint. It takes the place of what stood in that yard before. */
+  add(key: string, list: number[]) {
     if (this.waiting) {
-      this.waiting.push(list);
+      this.waiting = [...this.waiting.filter(([k]) => k !== key), [key, list]];
       return;
+    }
+    const old = this.yards.get(key);
+    if (old) {
+      // Shared corners belong to all yards, and are not let go with one of them.
+      old.removeFromParent();
+      old.geometry.setIndex(null);
+      for (const k of ['position', 'normal', 'uv']) old.geometry.deleteAttribute(k);
+      old.geometry.dispose();
+      this.yards.delete(key);
     }
     const spot: number[] = [];
     const look: number[] = [];
@@ -179,5 +189,6 @@ export class FarWoods {
     m.receiveShadow = true;
     m.matrixAutoUpdate = false;
     this.group.add(m);
+    this.yards.set(key, m);
   }
 }

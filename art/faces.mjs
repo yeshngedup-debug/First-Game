@@ -1,4 +1,4 @@
-// Photographs the game's own people for its pages: each companion's head and shoulders, each hero in meditation, and the sword.
+// Photographs the game's own people for its pages: each companion's head and shoulders, each hero in meditation, and every weapon.
 //   npm run build && node art/faces.mjs [built folder] [names...]      writes src/assets/faces/*.webp
 import { mkdir, writeFile } from 'node:fs/promises';
 import { launch, ORIGIN } from '../tests/offline.mjs';
@@ -39,7 +39,7 @@ const STUDIO = async (names) => {
     const k = 1 - 1 / (des * (peak - np) + 1);
     return q.map((v) => v * (1 - k) + np * k);
   };
-  const shoot = (only, cam, W, H, gain) => {
+  const shoot = (only, cam, W, H, gain, floor = 1e9) => {
     const k = 2, w = W * k, h = H * k;
     const rt = new RT(w, h, { type: g.lens.main.texture.type, samples: 4 });
     const hid = [];
@@ -75,7 +75,8 @@ const STUDIO = async (names) => {
     for (let j = 0; j < h; j++)
       for (let i = 0; i < w; i++) {
         const a = (j * w + i) * 4, b = ((h - 1 - j) * w + i) * 4;
-        const al = clamp(half(px[a + 3]));
+        // Sleeves that hang into the ground are not seen in the game either.
+        const al = clamp(half(px[a + 3])) * clamp((floor * k - (h - 1 - j)) / 6);
         if (al <= 0.003) continue;
         const q = tone([0, 1, 2].map((n) => (Math.max(0, half(px[a + n])) / al) * gain)).map((v) => { v = clamp(v); return v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055; });
         const l = q[0] * 0.299 + q[1] * 0.587 + q[2] * 0.114;
@@ -126,19 +127,14 @@ const STUDIO = async (names) => {
     out[id] = shoot(p.human.group, cam, 480, 564, 1.12);
     p.human.group.visible = false;
   }
-  for (const [n, id] of ['cloud', 'night', 'blade'].entries()) {
-    if (!want(`sit-${id}`)) continue;
-    P.setLook(false, n);
-    const yaw = sunny - 0.35;
-    pose(P.human, yaw, 'sit', 4);
-    out[`sit-${id}`] = sitting(P.human, yaw);
-  }
-  if (want('sit-sister')) {
-    P.setLook(true, 0);
-    const yaw = sunny - 0.35;
-    pose(P.human, yaw, 'sit', 4);
-    out['sit-sister'] = sitting(P.human, yaw);
-  }
+  for (const [female, all] of [[false, ['cloud', 'night', 'blade', 'tiger']], [true, ['sister', 'ember', 'moon', 'falcon']]])
+    for (const [n, id] of all.entries()) {
+      if (!want(`sit-${id}`)) continue;
+      P.setLook(female, n, 'sword1');
+      const yaw = sunny - 0.35;
+      pose(P.human, yaw, 'sit', 4);
+      out[`sit-${id}`] = sitting(P.human, yaw);
+    }
   function sitting(human, yaw) {
     human.weapon.visible = false;
     // The scabbard would cut the figure in two.
@@ -147,7 +143,8 @@ const STUDIO = async (names) => {
     human.group.updateMatrixWorld(true);
     const cam = new Cam(18, 1, 0.1, 60);
     aim(cam, yaw, 0, spot.clone().add(new V(0, 0.6, 0)), 5.9);
-    const url = shoot(human.group, cam, 800, 904, 1.12);
+    const low = spot.clone().add(new V(Math.sin(yaw) * 0.62, 0.15, Math.cos(yaw) * 0.62)).project(cam);
+    const url = shoot(human.group, cam, 800, 904, 1.12, (0.5 - low.y * 0.5) * 904);
     human.weapon.visible = true;
     B.sheath?.scale.setScalar(1);
     // Where the body's gates fall on the page, in the units of the drawing over it.
@@ -155,22 +152,43 @@ const STUDIO = async (names) => {
     out.gates = Object.fromEntries(Object.keys(B).filter((b) => !/tip|toe|foot|skirt|robe|hair|cape|sash|hem/i.test(b)).map((b) => [b, at(B[b])]));
     return url;
   }
-  if (want('sword')) {
-    P.setLook(false, 0);
-    P.human.setSword(3);
+  // Each weapon by itself: long ones aslant, so that they fill the page; the others upright.
+  const LONG = { sword: 0.34, sabre: 0.34, spear: 0.4, twin: 0.34, flute: 0.4, bow: 0.12, fist: 0, fan: 0 };
+  for (const arm of Object.keys(LONG)) for (const n of [1, 2, 3]) {
+    const id = `${arm}${n}`;
+    if (!want(`arm-${id}`)) continue;
+    P.setLook(false, 0, id);
     const w = P.human.weapon;
     P.human.draw(true);
     S.attach(w);
     w.position.copy(spot).add(new V(0, 1.2, 0));
-    w.quaternion.identity();
-    w.rotation.set(0, sunny + 0.5, 0);
+    w.scale.setScalar(1);
+    w.rotation.set(0, sunny + (arm === 'fist' ? 0.7 : 0.18), 0);
     w.updateMatrixWorld(true);
-    const cam = new Cam(16, 1, 0.1, 60);
-    const mid = spot.clone().add(new V(0, 1.62, 0));
-    cam.position.copy(mid).add(new V(Math.sin(sunny) * 5.6, 0.1, Math.cos(sunny) * 5.6));
-    cam.up.set(Math.cos(sunny) * 0.72, 0.7, -Math.sin(sunny) * 0.72);
+    // What the light of qi and the arrow would cover is left out.
+    for (const o of w.children) if (o.renderOrder === 7) o.visible = false;
+    const lo = new V(1e9, 1e9, 1e9), hi = new V(-1e9, -1e9, -1e9), q = new V();
+    const right = new V(Math.cos(sunny), 0, -Math.sin(sunny)), tilt = LONG[arm];
+    const X = right.clone().multiplyScalar(Math.cos(tilt)).add(new V(0, Math.sin(tilt), 0)), Y = right.clone().multiplyScalar(-Math.sin(tilt)).add(new V(0, Math.cos(tilt), 0));
+    w.traverse((o) => {
+      if (!o.isMesh || !o.visible) return;
+      const p = o.geometry.attributes.position;
+      for (let i = 0; i < p.count; i += 3) {
+        q.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld).sub(spot);
+        const v = new V(q.dot(X), q.dot(Y), 0);
+        lo.min(v);
+        hi.max(v);
+      }
+    });
+    const W = 260, H = 420, high = Math.max(hi.y - lo.y, (hi.x - lo.x) * (H / W)) * 1.06, far = 9;
+    const mid = spot.clone().addScaledVector(X, (lo.x + hi.x) / 2).addScaledVector(Y, (lo.y + hi.y) / 2).add(new V(Math.sin(sunny), 0, Math.cos(sunny)).multiplyScalar(0));
+    const cam = new Cam((Math.atan(high / 2 / far) * 360) / Math.PI, 1, 0.1, 60);
+    cam.up.copy(Y);
+    cam.position.copy(mid).add(new V(Math.sin(sunny) * far, 0, Math.cos(sunny) * far));
     cam.lookAt(mid);
-    out.sword = shoot(w, cam, 640, 640, 1.2);
+    out[`arm-${id}`] = shoot(w, cam, W, H, 1.25);
+    w.removeFromParent();
+    P.human.group.add(w);
   }
   return out;
 };

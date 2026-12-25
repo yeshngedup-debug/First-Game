@@ -4,7 +4,7 @@ import { clamp, rnd, TAU } from '../core/math';
 import { BUILDINGS, REALMS, STAGES } from '../data/content';
 import type { Game } from '../game';
 import { isleUnder } from '../world/isles';
-import { GATE, SECT, SHRINES } from '../world/layout';
+import { GATE, HOME, SHRINES } from '../world/layout';
 import type { Enemy } from './enemies';
 
 const A = new THREE.Vector3();
@@ -29,6 +29,7 @@ export class Meditation {
     if (SHRINES.some((s) => Math.hypot(s.x - p.x, s.z - p.z) < 15)) out.push(['Waystone', 0.5]);
     if (g.sect.inside(p) && g.state.lv('pavilion')) out.push(['Pavilion', g.state.lv('pavilion') * 0.6]);
     const isle = isleUnder(p.x, p.y, p.z);
+    if (isle?.grand && g.realm.lands.some((q) => q.palace && q.id === g.realm.me.sect?.id)) out.push(['Seat of your sect', 1.5]);
     if (isle) out.push(isle.grand ? ['Ninth heaven', 1.8] : isle.r > 60 ? ['Isle of immortals', 1.4] : ['Sky isle', 0.8]);
     out.push(...g.wonders.qi());
     const c = g.partners.companion;
@@ -196,10 +197,22 @@ export class Tribulation {
     s.realm++;
     s.stage = 0;
     s.qi = 0;
-    s.hp = g.state.maxHp;
+    this.glory(true);
+    bus.emit('banner', REALMS[s.realm].name, REALMS[s.realm].unlock, 'gold');
+    g.state.save();
+  }
+  /** Somebody stands higher than a moment ago, through their own strength or another's. `realm`: a whole new realm. */
+  glory(realm: boolean) {
+    const { g } = this;
+    const s = g.state.s;
+    if (this.active) {
+      this.active = false;
+      g.sky.stormTarget = 0;
+    }
+    s.hp = g.player.alive ? g.state.maxHp : 0;
     const p = g.player;
     p.spirit = g.state.maxSpirit;
-    p.syncSword();
+    p.suit();
     const c = REALMS[s.realm].color;
     g.vfx.beam(p.pos, c, 5, 120, 3.2);
     for (let i = 0; i < 4; i++) g.later(i * 0.24, () => g.vfx.ring(A.copy(p.pos).setY(p.pos.y + 0.3), c, 9 + i * 5, 1));
@@ -207,9 +220,7 @@ export class Tribulation {
     g.audio.play('realm');
     g.shake = 0.8;
     g.slow = 0.7;
-    bus.emit('banner', REALMS[s.realm].name, REALMS[s.realm].unlock, 'gold');
-    bus.emit('realm', s.realm);
-    g.state.save();
+    if (realm) bus.emit('realm', s.realm);
   }
 }
 
@@ -259,10 +270,10 @@ export class Invasion {
   update(dt: number) {
     const { g } = this;
     const s = g.state.s;
-    if (!s.sect.founded) return;
+    if (!g.sect.at) return;
     const online = g.realm.on;
     const { pack } = this;
-    const present = online ? !!pack : Math.hypot(g.player.pos.x - SECT.x, g.player.pos.z - SECT.z) < 170;
+    const present = online ? !!pack : Math.hypot(g.player.pos.x - HOME.x, g.player.pos.z - HOME.z) < 170;
     if (this.state === 'calm') {
       if (online) {
         // The realm blows the horns. Here the time only runs down on the page.
@@ -289,9 +300,7 @@ export class Invasion {
     }
     // Fighting.
     const heart = g.sect.heart;
-    g.world.heartShell.visible = true;
-    const u = (g.world.heartShell.material as THREE.ShaderMaterial).uniforms.uO;
-    u.value = 0.25 + 0.75 * (heart.hp / heart.max);
+    g.world.sectland.heart.guard(heart.hp / heart.max);
     if (online && !present) {
       // A wave that was left standing comes once more to whoever returns.
       if (this.foes.length || this.queue.length) this.wave = Math.max(0, this.wave - 1);
@@ -368,7 +377,7 @@ export class Invasion {
       [-66, 40],
       [52, -52],
     ].map(([x, z]) => {
-      const q = new THREE.Vector3(SECT.x + x, 0, SECT.z + z);
+      const q = new THREE.Vector3(HOME.x + x, 0, HOME.z + z);
       q.y = g.world.hf.at(q.x, q.z);
       return q;
     });
@@ -407,7 +416,7 @@ export class Invasion {
     this.queue = [];
     this.foes = [];
     g.sky.doomTarget = 0;
-    g.world.heartShell.visible = false;
+    g.world.sectland.heart.guard(null);
     g.sect.heart.reset();
   }
   /** The realm has decided how it went for the sect. */
@@ -510,7 +519,7 @@ export class Invasion {
     this.state = 'calm';
     this.queue = [];
     g.sky.doomTarget = 0;
-    g.world.heartShell.visible = false;
+    g.world.sectland.heart.guard(null);
     for (const f of this.foes) f.banish();
     this.foes = [];
     s.nextInvasion = 540;

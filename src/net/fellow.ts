@@ -1,14 +1,19 @@
 import * as THREE from 'three';
 import { clamp, damp, Facing, lerp, rnd, smooth, TAU } from '../core/math';
 import { REALMS } from '../data/content';
-import { EDGE, turnOf } from '../entities/blows';
+import { artsOf, CHAINS, FORMS, type Blow } from '../data/arts';
+import { heroOf } from '../data/heroes';
+import { weaponOf } from '../data/weapons';
 import { Humanoid, type ActName } from '../entities/humanoid';
+import { turnOf } from '../entities/styles';
 import type { Game } from '../game';
 import { ArtFx, type Blade } from '../systems/artfx';
 import { VIOLET } from '../systems/arts';
-import { ART_GLOW, BROTHERS, COMBO, FORMS, nearLens, SISTER, type Actor } from '../systems/player';
+import { Aura } from '../systems/aura';
+import type { Enemy } from '../systems/enemies';
+import { ART_GLOW, lookOf, nearLens, type Actor } from '../systems/player';
+import type { Ward, Wielder } from '../systems/schools';
 import { StrokeFx } from '../systems/strokefx';
-import { Trail } from '../systems/trail';
 import { el } from '../ui/ui';
 import * as P from './pose';
 import type { Card } from './realm';
@@ -27,7 +32,7 @@ let guest: ArtFx | null = null;
 interface Cue { t: number; f: () => void }
 
 /** Another player, as their own computer says they stand and move. */
-export class Fellow implements Actor {
+export class Fellow implements Actor, Wielder {
   pos = new THREE.Vector3();
   vel = new THREE.Vector3();
   radius = 0.4;
@@ -46,11 +51,13 @@ export class Fellow implements Actor {
   private turn = -1;
   private next: { at: number; name: ActName; dur: number; aim: number } | null = null;
   private act: { name: ActName; t: number; dur: number } | null = null;
+  /** The art being made, if it is one. */
+  private form: (typeof FORMS)[string] | null = null;
+  private aim = -1;
   private cues: Cue[] = [];
   private facing = new Facing();
   private bank = 0;
-  private trail: Trail | null = null;
-  private wake: Trail | null = null;
+  private aura: Aura | null = null;
   private swords: THREE.Mesh[] = [];
   private swim = { lie: 0, ph: Math.random(), quick: 0 };
   private ringK = 0;
@@ -74,6 +81,40 @@ export class Fellow implements Actor {
   get away() {
     return !!this.card?.away;
   }
+  /** What they carry. */
+  get arms() {
+    const c = this.card;
+    return c?.arm || `${heroOf(!!c?.female, c?.look ?? 0).arm}1`;
+  }
+
+  // As the schools of fighting see whoever wields a weapon -------------------------
+  readonly real = false;
+  get hue() {
+    return weaponOf(this.arms).hue || this.realm.color;
+  }
+  get down() {
+    return this.mode === 'ground' || this.mode === 'sit';
+  }
+  /** The enemy it was meant for stands about where they aimed. */
+  goal(range: number): Enemy | null {
+    if (this.aim < 0 || this.aim > range + 4) return null;
+    return this.g.enemies.pick(this.pos, this.yaw, this.aim + 4);
+  }
+  spot(far: number) {
+    const d = this.aim > 0 ? this.aim : far;
+    const at = this.pos.clone();
+    at.x += Math.sin(this.yaw) * d;
+    at.z += Math.cos(this.yaw) * d;
+    at.y = this.g.world.ground(at.x, at.z, this.pos.y + 3);
+    return at;
+  }
+  /** Good that reaches further than the one who does it also reaches whoever watches, if they belong together. */
+  bless(kind: Ward | 'heal', much: number, within: number) {
+    const { realm, player } = this.g;
+    if (within && this.far < within && (realm.mate(this.id) || realm.me.dao?.id === this.id)) player.bless(kind, much);
+  }
+  dash() {}
+  blink() {}
   get gone() {
     return !!(this.flags & P.GONE);
   }
@@ -128,6 +169,7 @@ export class Fellow implements Actor {
     this.speed = lerp(a.p[P.SPEED], b.p[P.SPEED], Math.min(1, k));
     this.vy = lerp(a.p[P.VY], b.p[P.VY], Math.min(1, k));
     this.hp = b.p[P.HP];
+    if (b.p[P.FLAGS] & ~this.flags & P.SLAIN) this.fall();
     this.flags = b.p[P.FLAGS];
     this.alive = this.mode !== 'dead';
     if (this.next && now >= this.next.at) this.begin(this.next, (now - this.next.at) / this.next.dur);
@@ -135,40 +177,49 @@ export class Fellow implements Actor {
     if (this.act?.name === 'guard' && !P.ACTS[b.p[P.ACT]]) this.act = null;
   }
 
+  /** Slain by another player: red light goes up from where they fell. */
+  private fall() {
+    if (this.far > 130) return;
+    const { vfx } = this.g;
+    vfx.beam(this.pos, '#ff3a2c', 1.5, 30, 1.6);
+    vfx.ring(B.copy(this.pos).setY(this.pos.y + 0.25), '#ff6a52', 6, 0.7);
+    vfx.burst(B.setY(this.pos.y + 1), '#ff7a5a', { n: 46, speed: 7, up: 5, size: 0.32, life: 1.2 });
+    this.sound('die', 60);
+  }
+
   // The body ----------------------------------------------------------------------
   dress() {
     const c = this.card;
     if (this.human || !c) return;
     const { g } = this;
-    this.human = new Humanoid(c.female ? SISTER : BROTHERS[c.look] ?? BROTHERS[0]);
-    this.trail = new Trail(15, this.realm.color, 0.9, true);
-    this.wake = new Trail(26, this.realm.color, 0.5);
+    this.worn = `${c.female}${c.look}`;
+    this.human = new Humanoid(lookOf(c.female, c.look), this.arms);
     this.level();
-    g.scene.add(this.human.group, this.trail.mesh, this.wake.mesh);
+    g.scene.add(this.human.group);
   }
   strip() {
     if (!this.human) return;
     this.human.group.removeFromParent();
     this.human.rig.dispose();
-    for (const t of [this.trail!, this.wake!]) {
-      t.mesh.removeFromParent();
-      t.mesh.geometry.dispose();
-      (t.mesh.material as THREE.Material).dispose();
-    }
+    this.aura?.dispose();
     this.swords.forEach((m) => {
       m.removeFromParent();
       (m.material as THREE.Material).dispose();
     });
     this.swords = [];
-    this.human = this.trail = this.wake = null;
+    this.human = this.aura = null;
     this.cues = [];
   }
-  /** A new realm brings a better sword and another light. */
+  private worn = '';
+  /** Another weapon, or a new realm and with it another light. Whoever has become somebody else altogether is dressed anew. */
   level() {
-    const c = this.realm.color;
-    this.human?.setSword((this.card?.level ?? 0) >> 2);
-    this.trail?.color(c);
-    this.wake?.color(c);
+    const { human, g, card: c } = this;
+    if (!human || !c) return;
+    if (this.worn !== `${c.female}${c.look}`) return this.strip();
+    human.setArm(this.arms);
+    this.aura?.dispose();
+    this.aura = new Aura(g, human, this.hue, 0.85);
+    if (human.arm) g.schools.ready(human.arm);
   }
 
   draw(dt: number) {
@@ -182,7 +233,7 @@ export class Fellow implements Actor {
       // Point down until there is ground.
       if (this.act.name === 'stoop') this.act.t = Math.min(this.act.t, 0.98);
       while (this.cues.length && this.act.t >= this.cues[0].t) this.cues.shift()!.f();
-      if (this.act.t >= 1) this.act = null;
+      if (this.act.t >= 1) this.act = this.form = null;
     }
     const fly = this.mode === 'fly', swim = this.mode === 'swim';
     human.draw(!!(this.flags & P.DRAWN) || (!!this.act && this.act.name.startsWith('slash')));
@@ -201,7 +252,7 @@ export class Fellow implements Actor {
     if (fly && dt > 0) this.bank = damp(this.bank, clamp((-Math.atan2(Math.sin(yaw - was), Math.cos(yaw - was)) / dt) * 0.32, -0.6, 0.6), 4, dt);
     else this.bank = damp(this.bank, 0, 8, dt);
     const pitch = fly ? clamp(-this.vel.y / Math.max(20, this.speed), -0.6, 0.6) * 0.75 : swim ? s.lie * clamp(Math.atan2(-this.vel.y, Math.max(0.9, Math.hypot(this.vel.x, this.vel.z))), -1.2, 1.2) : 0;
-    q.rotation.set(damp(q.rotation.x, pitch, 6, dt), yaw + turnOf(this.act?.name, this.act?.t ?? 0), this.bank);
+    q.rotation.set(damp(q.rotation.x, pitch, 6, dt), yaw + turnOf(human.arm ?? 'sword', this.act?.name, this.act?.t ?? 0), this.bank);
     if (swim) {
       // Turned about the middle of the body, not the feet.
       A.set(0, 0.95, 0).applyEuler(q.rotation);
@@ -210,11 +261,8 @@ export class Fellow implements Actor {
       q.position.z -= A.z;
     }
     q.updateMatrixWorld(true);
-    const edge = this.act && EDGE[this.act.name];
-    human.tip.getWorldPosition(B);
-    human.weapon.localToWorld(A.set(0, 0.22, 0));
-    this.trail!.update(dt, A, B, edge ? smooth(edge[0], edge[0] + 0.05, this.act!.t) * smooth(edge[1], edge[1] - 0.06, this.act!.t) : 0);
-    this.wake!.update(dt, human.mount.localToWorld(A.set(-0.06, 0.1, 0)), human.mount.localToWorld(B.set(0.06, 0.1, 0)), fly && !this.gone ? clamp(this.speed / 20) : 0);
+    const { form } = this;
+    this.aura!.update(dt, { name: this.act?.name, t: this.act?.t ?? 1, at: form?.at, held: form?.from === 'blade' || form?.from === 'hand', ride: fly && !this.gone ? this.speed : 0 });
     human.rig.fade(g.ui.talking ? 0 : nearLens(g, this.pos));
     human.rig.setOutline(this.far < 34);
     this.lasting(dt);
@@ -243,6 +291,7 @@ export class Fellow implements Actor {
       const [a, r] = [rnd.range(0, TAU), rnd.range(1.2, 2.6)];
       g.vfx.mote(this.pos.x + Math.cos(a) * r, this.pos.y + rnd.range(0.2, 1.9), this.pos.z + Math.sin(a) * r, this.realm.color, 0.16, 1.3, 0.4);
     }
+    if (this.flags & P.WRATH && this.alive && !this.gone && rnd.chance(dt * 16)) g.realm.blood.ember(this.pos);
     if (!(this.flags & P.STORM)) return;
     // Heaven has its eye on them.
     this.bolt -= dt;
@@ -264,11 +313,25 @@ export class Fellow implements Actor {
     this.next = null;
     this.act = { name: n.name, t: clamp(t, 0, 0.9), dur: n.dur };
     this.cues = [];
+    this.form = null;
+    this.aim = n.aim;
     if (!this.human || this.far > 110) return;
-    const blow = COMBO.find((c) => c.act === n.name);
-    const art = Object.keys(FORMS).find((id) => FORMS[id].act === n.name && Math.abs(FORMS[id].dur - n.dur) < 0.05);
-    if (blow) this.cues = [{ t: blow.hit, f: () => this.cut(blow) }];
-    else if (art) this.show(art, n.aim);
+    const { schools } = this.g;
+    const arm = this.human.arm ?? 'sword';
+    this.aura!.shine(this.hue);
+    const blow: Blow | undefined = CHAINS[arm].find((c) => c.act === n.name);
+    // The movement a body comes down with after a stoop is also that of an art, only quicker.
+    const no = artsOf(arm).findIndex((k) => FORMS[k.id].act === n.name && Math.abs(FORMS[k.id].dur - n.dur) < 0.05);
+    if (blow) {
+      this.cues = blow.hits.map((at, i) => ({ t: at, f: () => (blow.way === 'shot' ? schools.loose(this, blow, i) : schools.cut(this, blow, i)) }));
+      if (blow.way !== 'shot' && this.far < 18) schools.swish(this, blow);
+    } else if (no >= 0) {
+      const { id } = artsOf(arm)[no];
+      this.form = FORMS[id];
+      this.aura!.shine(ART_GLOW[id] ?? this.hue);
+      if (no < 6 && arm !== 'sword') this.own(id);
+      else this.show(id, n.aim);
+    }
     else if (n.name === 'plant') {
       // Down out of the air, point first.
       const { stroke } = this.g.vfx;
@@ -290,27 +353,17 @@ export class Fellow implements Actor {
   private floor(out: THREE.Vector3) {
     return out.copy(this.pos).setY(this.g.world.ground(this.pos.x, this.pos.z, this.pos.y + 0.6));
   }
-  private cut(c: (typeof COMBO)[number]) {
+  /** An art that belongs to their weapon. */
+  private own(id: string) {
     const { g } = this;
-    const col = this.realm.color;
-    A.copy(this.pos).setY(this.pos.y + 1.05);
-    this.sound('swing', 16);
-    if (c.act === 'slash5') {
-      const dir = B.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)).clone();
-      const from = this.pos.clone().addScaledVector(dir, 0.9).setY(this.pos.y + 1.22);
-      g.arts.fx.streak(from, from.clone().addScaledVector(dir, 6), col, 0.34, 0.3);
-      return;
-    }
-    g.vfx.arc(A, this.yaw, c.roll, col, c.r, c.dir, 0.3);
-    if (c.act === 'slash4') g.vfx.arc(A, this.yaw + Math.PI, -c.roll, col, c.r, c.dir, 0.34);
-    if (c.act === 'slash3') {
-      B.set(this.pos.x + Math.sin(this.yaw) * 1.8, this.pos.y + 0.15, this.pos.z + Math.cos(this.yaw) * 1.8);
-      g.vfx.ring(B, col, 3, 0.4);
-      if (this.mode === 'ground') {
-        B.y = g.world.ground(B.x, B.z, this.pos.y + 0.8);
-        g.vfx.stroke.crater(B, 3.1, col, 1.5);
-      }
-    }
+    const { stroke } = g.vfx;
+    const { from, at } = FORMS[id];
+    const wait = Math.max(0.1, (at - this.act!.t) * this.act!.dur);
+    const { base, tip, weapon, rig } = this.human!;
+    if (wait > 0.2) stroke.gather(this.hue, from === 'heart' ? 2.4 : 1.7, wait, (p) =>
+      from === 'heart' ? p.copy(this.pos).setY(this.pos.y + 1.2) : from === 'blade' ? weapon.localToWorld(p.set(0, lerp(base.position.y, tip.position.y, 0.65), 0)) : from === 'hand' ? weapon.localToWorld(p.set(0, 0, 0)) : rig.bones.handL.localToWorld(p.set(0, -0.08, 0)));
+    this.sound('gather', 24);
+    this.cues = g.schools.art(this, id);
   }
   /** One of the arts, as those who stand by see it: all of its light, and none of its harm. */
   private show(id: string, aim: number) {
@@ -318,7 +371,7 @@ export class Fellow implements Actor {
     const { stroke } = g.vfx;
     const { fx } = g.arts;
     const form = FORMS[id];
-    const c = ART_GLOW[id] ?? this.realm.color;
+    const c = ART_GLOW[id] ?? this.hue;
     const { cues } = this;
     const dur = this.act!.dur;
     const dir = () => B.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
@@ -445,12 +498,7 @@ export class Fellows {
   }
   /** Those a beast could go for. */
   get prey(): Actor[] {
-    return this.list.filter((f) => f.alive && !f.away && !f.gone && !this.apart(f));
-  }
-  /** Cloudrest Terrace is a different place for every sect: whoever belongs to another is not seen there. */
-  apart(f: Fellow) {
-    const { sect, realm } = this.g;
-    return (sect.inside(f.pos) || sect.inside(this.g.player.pos)) && (f.card?.sect?.id ?? 0) !== (realm.me.sect?.id ?? 0);
+    return this.list.filter((f) => f.alive && !f.away && !f.gone);
   }
   hear(m: { l: number[][]; out: number[] }) {
     const now = performance.now() / 1000;
@@ -485,13 +533,13 @@ export class Fellows {
     let best: Fellow | null = null;
     for (const f of this.map.values()) {
       const d = f.pos.distanceTo(p);
-      if (d < r && f.human && f.alive && !this.apart(f) && !f.gone) [best, r] = [f, d];
+      if (d < r && f.human && f.alive && !f.gone) [best, r] = [f, d];
     }
     return best;
   }
   /** Somebody who lies there and cannot get up alone. */
   fallen(p: THREE.Vector3) {
-    return this.list.find((f) => !f.alive && f.human && f.pos.distanceTo(p) < 3.2 && !this.apart(f)) ?? null;
+    return this.list.find((f) => !f.alive && !(f.flags & P.SLAIN) && f.human && f.pos.distanceTo(p) < 3.2) ?? null;
   }
   update(dt: number) {
     const now = performance.now() / 1000;
@@ -502,7 +550,7 @@ export class Fellows {
       f.far = f.pos.distanceTo(me);
     }
     this.due -= dt;
-    const seen = [...this.map.values()].filter((f) => f.far < REACH && f.card && !this.apart(f)).sort((a, b) => a.far - b.far).slice(0, CROWD[g.quality] ?? 11);
+    const seen = [...this.map.values()].filter((f) => f.far < REACH && f.card).sort((a, b) => a.far - b.far).slice(0, CROWD[g.quality] ?? 11);
     for (const f of this.map.values()) if (f.human && !seen.includes(f)) f.strip();
     // One body at a time is put together, so that a crowd coming near never holds up the picture.
     if (this.due <= 0) {
@@ -577,7 +625,12 @@ export class Fellows {
     for (const f of this.map.values()) {
       const c = f.card;
       const close = c && (realm.me.dao?.id === f.id ? 2 : realm.mate(f.id) ? 1 : c.sect && c.sect.id === realm.me.sect?.id ? 3 : 0);
-      const at = c && f.human && !f.gone && f.far < (close ? 140 : 46) && !ui.talking ? ui.project(f.crown()) : null;
+      // Whoever is out for blood is known from afar, and says so in red.
+      const hunted = realm.blood.marks.has(f.id);
+      const war = realm.wars.foe(f);
+      const red = hunted || war || !!c?.wild || !!(f.flags & P.WRATH);
+      const wide = close || red ? 140 : 46;
+      const at = c && f.human && !f.gone && f.far < wide && !ui.talking ? ui.project(f.crown()) : null;
       if (!at || !c) {
         if (f.tag) f.tag.style.display = 'none';
         continue;
@@ -587,17 +640,18 @@ export class Fellows {
         ui.hud.prepend(f.tag);
       }
       const { tag } = f;
-      const say = `${c.name}|${c.sect?.name ?? ''}|${close}|${c.away}|${c.level}`;
+      const note = hunted ? 'Hunted by Heaven' : c.away ? 'resting' : c.shield ? 'shielded by Heaven' : c.sin ? `Blood guilt ${c.sin}` : (c.sect?.name ?? '');
+      const say = `${c.name}|${note}|${close}|${c.away}|${c.level}|${red}`;
       if (tag.dataset.v !== say) {
         tag.dataset.v = say;
-        tag.className = `soul ${['', 'team', 'dao', 'kin'][close || 0]} ${c.away ? 'away' : ''}`;
+        tag.className = `soul ${['', 'team', 'dao', 'kin'][close || 0]} ${c.away ? 'away' : ''} ${red ? 'red' : ''}`;
         tag.children[0].textContent = c.name;
-        tag.children[1].textContent = c.away ? 'resting' : (c.sect?.name ?? '');
+        tag.children[1].textContent = note;
         tag.style.setProperty('--c', f.realm.color);
       }
       tag.style.display = '';
       tag.style.transform = `translate(${at.x.toFixed(1)}px,${at.y.toFixed(1)}px) translate(-50%,-100%)`;
-      tag.style.opacity = String(clamp(((close ? 140 : 46) - f.far) / 8));
+      tag.style.opacity = String(clamp((wide - f.far) / 8));
       const bar = f.hp < 0.995 || realm.duel?.id === f.id;
       (tag.children[2] as HTMLElement).style.display = bar ? '' : 'none';
       if (bar) (tag.children[2].firstChild as HTMLElement).style.transform = `scaleX(${clamp(f.hp).toFixed(3)})`;

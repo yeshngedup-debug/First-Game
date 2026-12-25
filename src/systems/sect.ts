@@ -1,26 +1,33 @@
 import * as THREE from 'three';
 import { bus } from '../core/state';
 import { clamp, dampAngle, Facing, rnd, TAU } from '../core/math';
-import { BUILDINGS, hpFor, JOBS, MAX_BUILDING, RECIPES, type Cost } from '../data/content';
+import { BUILDINGS, hpFor, JOBS, MAX_BUILDING, REALMS, RECIPES, type Cost } from '../data/content';
+import { weaponOf } from '../data/weapons';
 import { Humanoid, type Act } from '../entities/humanoid';
 import type { Game } from '../game';
-import { HEART, PLOTS, SECT } from '../world/layout';
+import { HEART, HOME, PLOTS, SECT } from '../world/layout';
 import { posts, type Post, type Work } from '../world/sectland';
+import { isCloudrest } from '../data/sects';
 import type { SectDoc } from '../net/realm';
+import type { Ground } from '../world/layout';
+import type { Site } from './survey';
 import { nearLens, type Actor } from './player';
 
-export const FOUND_COST: Cost = { stone: 60 };
 const A = new THREE.Vector3();
 
 /** The crystal at the centre of the sect. */
 class Heart implements Actor {
-  pos: THREE.Vector3;
+  pos = new THREE.Vector3();
   radius = 1.6;
   alive = true;
   hp = 1;
   max = 1;
   constructor(private g: Game) {
-    this.pos = new THREE.Vector3(SECT.x + HEART[0], SECT.h + 0.6, SECT.z + HEART[1]);
+    this.move();
+  }
+  /** The sect stands somewhere else now. */
+  move() {
+    this.pos.set(HOME.x + HEART[0], HOME.h + 0.6, HOME.z + HEART[1]);
   }
   reset() {
     this.max = this.hp = hpFor(this.g.state.level) * 5 * (1 + this.g.state.lv('ward') * 0.5);
@@ -92,14 +99,14 @@ class Disciple implements Actor {
     taken.add(key(to));
     this.stuck = 0;
     if (settled) {
-      this.pos.set(to.x, SECT.h, to.z);
-      this.pos.y = this.g.world.ground(to.x, to.z, SECT.h + 2.4);
+      this.pos.set(to.x, HOME.h, to.z);
+      this.pos.y = this.g.world.ground(to.x, to.z, HOME.h + 2.4);
       this.yaw = to.turn;
       this.trail = [];
       return;
     }
     // Out by the walk he came, round the heart, and in by the other.
-    const [hx, hz] = [SECT.x + HEART[0], SECT.z + HEART[1]];
+    const [hx, hz] = [HOME.x + HEART[0], HOME.z + HEART[1]];
     const out = Math.hypot(this.pos.x - hx, this.pos.z - hz) < 20 ? [] : [...(old?.way ?? [])].reverse();
     const last = out[out.length - 1] ?? [this.pos.x, this.pos.z];
     const first = to.way[0] ?? [to.x, to.z];
@@ -222,9 +229,35 @@ export class Sect {
   }
   /** Stands the sect as this journey has left it. Until then the title shows it at its height. */
   settle() {
+    this.stand();
+    this.around();
+  }
+  /** Puts up the sect's own halls where it stands. Without a place of its own nothing is put up. */
+  private stand(show = false) {
+    const { world } = this.g;
     const { founded, lv, broken, name } = this.s;
-    this.g.world.sectland.style(name || 'Cloudrest Sect');
-    this.g.world.setSect(founded, lv, broken);
+    world.moveHome(this.at);
+    this.heart.move();
+    this.people.forEach((p) => p.leave());
+    if (!this.at) return;
+    world.sectland.style(name || 'Cloudrest Sect');
+    world.setSect(founded, lv, broken, show);
+  }
+  /** Where the sect stands. Null for whoever has none, and for a sect that is still looking for a place. */
+  get at(): Ground | null {
+    return this.s.founded ? this.s.at : null;
+  }
+  /** The levels of all its halls together: so much has to be carried when it moves. */
+  get weight() {
+    return Object.values(this.s.lv).reduce((a, b) => a + b, 0);
+  }
+  /** The place in words. */
+  get place() {
+    return this.at ? (isCloudrest(this.at) ? 'Cloudrest Terrace' : this.g.world.region(this.at.x, this.at.z)) : '';
+  }
+  /** The other sects have built, moved or gone. */
+  around() {
+    if (this.g.started) this.g.world.neighbours(this.g.realm.lands);
   }
   get s() {
     return this.g.state.s.sect;
@@ -243,26 +276,31 @@ export class Sect {
     return Math.min(this.s.jobs.guard ?? 0, this.people.length);
   }
   inside(p: THREE.Vector3) {
-    return Math.hypot(p.x - SECT.x, p.z - SECT.z) < SECT.r + 8 && Math.abs(p.y - SECT.h) < 30;
+    return !!this.at && Math.hypot(p.x - HOME.x, p.z - HOME.z) < SECT.r + 8 && Math.abs(p.y - HOME.h) < 30;
   }
 
   /** The realm says how the sect stands. `did` is what has just happened to it. */
   hear(doc: SectDoc | null, did: string) {
     const { g } = this;
     const { s } = g.state;
-    const had = this.s.founded, was = JSON.stringify([had, this.s.name, this.s.lv, this.s.broken]);
+    const had = this.s.founded, was = JSON.stringify([had, this.s.name, this.s.lv, this.s.broken]), place = JSON.stringify(this.at);
     if (doc) {
-      Object.assign(this.s, { founded: true, name: doc.name, lv: { ...doc.lv }, broken: { ...doc.broken }, disciples: doc.disciples, jobs: { ...doc.jobs }, renown: doc.renown });
+      Object.assign(this.s, { founded: true, name: doc.name, lv: { ...doc.lv }, broken: { ...doc.broken }, disciples: doc.disciples, jobs: { ...doc.jobs }, renown: doc.renown, at: doc.at });
       s.invasions = doc.wins;
       s.nextInvasion = doc.next;
     } else {
-      Object.assign(this.s, { founded: false, name: '', lv: {}, broken: {}, disciples: 0, jobs: {}, renown: 0 });
+      Object.assign(this.s, { founded: false, name: '', lv: {}, broken: {}, disciples: 0, jobs: {}, renown: 0, at: null });
       g.invasion.quiet();
     }
     // At the title the terrace is shown at its height, whoever is looking.
     if (!g.started) return;
     const now = JSON.stringify([this.s.founded, this.s.name, this.s.lv, this.s.broken]);
-    if (now !== was) {
+    if (JSON.stringify(this.at) !== place) {
+      this.stand(!!did && !!doc);
+      this.heart.reset();
+      // Whatever stood on the old ground goes, unless somebody else has it now.
+      this.around();
+    } else if (now !== was && this.at) {
       if (this.s.name) g.world.sectland.style(this.s.name);
       g.world.setSect(this.s.founded, this.s.lv, this.s.broken, !!did);
       if (!had || !doc) this.heart.reset();
@@ -271,10 +309,14 @@ export class Sect {
     const hall = BUILDINGS.find((b) => b.id === id);
     if (did === 'found') {
       this.raise('hall');
-      bus.emit('banner', this.s.name, 'A new sect rises on Cloudrest Terrace', 'good');
+      bus.emit('banner', this.s.name, `A new sect rises: ${this.place}`, 'good');
+      g.audio.play('gong');
+    } else if (did === 'settle' && doc) {
+      this.raise('hall');
+      bus.emit('banner', doc.name, `The sect stands here now: ${this.place}`, 'good');
       g.audio.play('gong');
     } else if (doc && !had) {
-      bus.emit('banner', doc.name, 'You are one of us now. Cloudrest Terrace is your home', 'good');
+      bus.emit('banner', doc.name, this.at ? `You are one of us now. Your home: ${this.place}` : 'You are one of us now', 'good');
       g.audio.play('gong');
     } else if (did === 'out') bus.emit('toast', 'You belong to no sect now', 'warn');
     else if (what === 'raise' && hall) {
@@ -301,22 +343,50 @@ export class Sect {
     return Object.entries(c).every(([i, n]) => this.store(i) >= n);
   }
 
-  found(name: string) {
+  /** Takes the whole sect to another place. The chest helps to pay. */
+  shift(site: Site) {
     const { g } = this;
-    if (this.s.founded || !g.state.pay(FOUND_COST)) return false;
+    if (!this.s.founded || site.why || !site.at) return false;
+    const { chest } = g.realm.sect ?? { chest: {} as Record<string, number> };
+    const paid = Object.fromEntries(Object.entries(site.cost).map(([i, n]) => [i, Math.max(0, n - (g.realm.on ? (chest[i] ?? 0) : 0))] as const).filter(([, n]) => n > 0));
+    if (!g.state.pay(paid)) {
+      g.audio.play('deny');
+      return false;
+    }
+    g.survey.stop();
     if (g.realm.on) {
-      g.realm.send({ t: 'sect', k: 'found', name });
+      g.realm.send({ t: 'sect', k: 'settle', at: site.at, rough: site.rough, paid });
       return true;
     }
+    this.s.at = site.at;
+    g.world.neighbours([]);
+    this.stand(true);
+    g.world.neighbours([]);
+    this.raise('hall');
+    this.heart.reset();
+    bus.emit('banner', this.s.name, `The sect stands here now: ${this.place}`, 'good');
+    bus.emit('sect', 'settle');
+    g.audio.play('gong');
+    g.state.save();
+    return true;
+  }
+  found(name: string, site: Site) {
+    const { g } = this;
+    if (this.s.founded || site.why || !site.at || !g.state.pay(site.cost)) return false;
+    g.survey.stop();
+    if (g.realm.on) {
+      g.realm.send({ t: 'sect', k: 'found', name, at: site.at, rough: site.rough, paid: site.cost });
+      return true;
+    }
+    this.s.at = site.at;
     this.s.founded = true;
     this.s.name = name;
     this.s.lv.hall = 1;
     g.state.s.nextInvasion = 420;
-    g.world.sectland.style(name);
-    g.world.setSect(true, this.s.lv, this.s.broken, true);
+    this.stand(true);
     this.raise('hall');
     this.heart.reset();
-    bus.emit('banner', name, 'A new sect rises on Cloudrest Terrace', 'good');
+    bus.emit('banner', name, `A new sect rises: ${this.place}`, 'good');
     bus.emit('sect', 'found');
     g.audio.play('gong');
     return true;
@@ -402,6 +472,36 @@ export class Sect {
     bus.emit('brew', id);
     return true;
   }
+  /** Why a weapon cannot be forged yet, or nothing. */
+  unforged(id: string) {
+    const { state } = this.g, w = weaponOf(id);
+    if (state.level < w.level) return `From ${REALMS[w.level >> 2].name} on`;
+    if (state.lv('forge') < w.hall) return `Sword Forge level ${w.hall}`;
+    return '';
+  }
+  /** Forges another weapon. A plain one takes no more than a fire and an anvil. */
+  make(id: string) {
+    const { g } = this, { s } = g.state, w = weaponOf(id);
+    if (s.arms.includes(id)) return this.carry(id);
+    if (this.unforged(id) || !g.state.pay(w.cost)) {
+      g.audio.play('deny');
+      return false;
+    }
+    s.arms.push(id);
+    g.audio.play('build');
+    bus.emit('toast', `${w.name} is yours`, 'good');
+    return this.carry(id);
+  }
+  /** Takes up a weapon that is owned already. */
+  carry(id: string) {
+    const { g } = this, { s } = g.state;
+    if (!s.arms.includes(id) || s.arm === id) return false;
+    s.arm = id;
+    g.player.rearm();
+    // The others should see it at once.
+    g.state.save();
+    return true;
+  }
   forgeCost(): Cost {
     const l = this.g.state.s.sword;
     return { stone: Math.round(30 * Math.pow(1.45, l)), ore: Math.round(4 + l * 3), ...(l >= 4 ? { core: 2 + l } : {}), ...(l >= 8 ? { ember: l - 6 } : {}) };
@@ -413,9 +513,9 @@ export class Sect {
       return false;
     }
     g.state.s.sword++;
-    g.player.syncSword();
+    g.player.suit();
     g.audio.play('build');
-    bus.emit('toast', `Your sword is now rank ${g.state.s.sword}`, 'good');
+    bus.emit('toast', `Your weapon is now rank ${g.state.s.sword}`, 'good');
     bus.emit('forge');
     return true;
   }
@@ -470,6 +570,10 @@ export class Sect {
     if (!this.s.founded) return;
     const { g } = this;
     this.produce(dt);
+    if (!this.at) {
+      for (const p of this.people) p.human.group.visible = false;
+      return;
+    }
     // In the shared world the realm sends new disciples.
     if (!g.realm.on) this.recruit -= dt * (1 + this.s.renown / 200);
     if (this.recruit <= 0) {
@@ -482,7 +586,7 @@ export class Sect {
         bus.emit('sect', 'disciple');
       }
     }
-    const d = Math.hypot(g.player.pos.x - SECT.x, g.player.pos.z - SECT.z);
+    const d = Math.hypot(g.player.pos.x - HOME.x, g.player.pos.z - HOME.z);
     this.near = this.near ? d < 210 : d < 180;
     const want = this.near ? Math.min(this.s.disciples, g.quality === 0 ? 4 : 8) : 0;
     while (this.people.length < want) this.people.push(new Disciple(g, this.people.length));

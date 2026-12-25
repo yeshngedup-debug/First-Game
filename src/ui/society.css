@@ -1,7 +1,7 @@
 /* Other people: chat, team, questions, names over heads, and their pages in the scroll. */
 
 /* What is said. The newest line lies at the bottom, older ones climb and fade. */
-.chat { position: absolute; left: 2rem; bottom: 1.7rem; width: 29rem; display: grid; gap: 0.5rem; }
+.chat { position: absolute; left: 2rem; bottom: 1.7rem; width: 26.5rem; display: grid; gap: 0.5rem; }
 .chat ol { list-style: none; padding: 0.4rem 0.5rem 0.2rem 0; max-height: 11.5rem; display: flex; flex-direction: column-reverse; gap: 0.16rem; overflow: hidden; font-size: 1.06rem; line-height: 1.3; -webkit-mask: linear-gradient(transparent, #000 1.6rem); mask: linear-gradient(transparent, #000 1.6rem); }
 .chat li { flex: none; transition: opacity 1.2s; overflow-wrap: anywhere; animation: slide 0.25s both; --c: #f1ead4; }
 .chat li.old { opacity: 0; }
@@ -115,3 +115,32 @@
 .pin .dot.team { --c: #7fc4ff; width: 1rem; height: 1rem; margin: -0.5rem; }
 .pin .dot.dao { --c: #ff9db4; width: 1rem; height: 1rem; margin: -0.5rem; }
 .pin .dot.rift { --c: #ff3b58; width: 1.2rem; height: 1.2rem; margin: -0.6rem; border-radius: 0.14rem; transform: rotate(45deg); animation: beat 0.9s infinite alternate; }
+
+/* Blood among players, and the hunt of the Heavenly Dao. */
+.soul.red { --n: #ff8a78; }
+.soul.red em { color: #ffb6a4; }
+.soul.red i { background: linear-gradient(#ff9a84, #c2301f); }
+.signs .doom { padding: 0.12rem 1.3rem; color: #ff9d8c; background: linear-gradient(90deg, transparent, rgb(40 6 4 / 0.66) 16% 84%, transparent); }
+.mark.hunted i { width: 1.3rem; height: 1.3rem; margin: -0.65rem; background: linear-gradient(135deg, #ffb09c, #d32414); box-shadow: 0 0 0 0.12rem #2c0705, 0 0 1.3rem rgba(255, 60, 40, 0.95); animation: beat 0.8s infinite alternate; }
+.mark.hunted.near:not(.edge) { display: none; }
+.mark.hunted span { top: 1.1rem; color: #ffc6b8; }
+.boss.blood .rail i { background: linear-gradient(90deg, #7c150f, #ff6048); }
+.boss.blood em { display: none; }
+.alarm.doom b { color: #ffc2b4; }
+.alarm.doom .rail i { background: linear-gradient(90deg, #8a120a, #ff5a42); }
+.banner.doom { --c: #d8311f; }
+.banner.doom.in { animation-duration: 7s; }
+.banner.doom.in b { animation-duration: 7s; color: #ffd9ce; text-shadow: 0 0 1.6rem rgba(190, 24, 10, 0.85), 0 0 0.2rem rgba(30, 4, 2, 0.95); }
+.banner.doom span { display: inline-block; max-width: 46rem; line-height: 1.4; text-wrap: balance; }
+.bared { position: absolute; left: 50%; bottom: 11.6rem; transform: translateX(-50%); display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 2.2rem; font-size: 1.12rem; white-space: nowrap; color: #ffb9aa; background: linear-gradient(90deg, transparent, rgb(60 8 5 / 0.72) 22% 78%, transparent); }
+.death.slain { background: radial-gradient(circle, rgba(40, 6, 4, 0.5), rgba(14, 4, 4, 0.93)); }
+.death.slain .hz { color: #ff8f7c; }
+.death p { min-height: 1.6rem; max-width: 44rem; margin: 0.6rem 0 0.3rem; font-size: 1.3rem; line-height: 1.4; color: #ffc9bb; text-wrap: balance; }
+.death:not(.slain) p { display: none; }
+.pick.blood { color: #ffb0a0; }
+.soulrow mark { background: none; color: #a5261a; font-weight: 600; }
+.pin .dot.hunted { --c: #e0281a; width: 1.4rem; height: 1.4rem; margin: -0.7rem; border-radius: 0.14rem; transform: rotate(45deg); animation: beat 0.7s infinite alternate; }
+/* Red on grass is hard to read: it lies on something dark. */
+.soul.red b, .soul.red em { padding: 0 0.9rem; background: linear-gradient(90deg, transparent, rgb(30 5 3 / 0.62) 18% 82%, transparent); }
+.banner.doom::before { content: ''; position: absolute; inset: -1.6rem 14% -1.4rem; z-index: -1; background: radial-gradient(ellipse, rgb(26 4 2 / 0.74), transparent 70%); }
+.banner.in:not(.off) ~ .mark.hunted { opacity: 1; }

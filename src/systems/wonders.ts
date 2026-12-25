@@ -328,6 +328,11 @@ export class Wonders {
   sail(id: string) {
     const { g } = this;
     const berth = PASSAGES.find((q) => q[0] === id);
+    const why = g.realm.blood.mine ? 'No captain takes somebody whom Heaven hunts' : g.realm.blood.hot ? 'Not in the middle of a fight' : '';
+    if (why) {
+      bus.emit('toast', why, 'warn');
+      return false;
+    }
     if (!berth || !g.state.pay({ stone: berth[1] })) return false;
     // In the shared world there is one sun for everybody, and it waits for nobody's voyage.
     if (!g.realm.on) g.sky.time = (g.sky.time + 0.4) % 1;

@@ -4,32 +4,16 @@ import type { ActName, AnimIn } from './humanoid';
 import { Drape } from './drape';
 import { BLOWS, type Blow } from './blows';
 import { GESTURES, type Gesture } from './gestures';
+import { PARTS, put, SIZE, type Arm, type Key, type Part, type Pose } from './parts';
 import type { Rig } from './rig';
+import { CARRY, JOINED, MOVES, RIDE, STANCE } from './styles';
+
+export type { Key } from './parts';
 
 /** How somebody carries themselves when nothing is happening. */
 export type Manner = 'scholar' | 'calm' | 'bold' | 'fell' | 'grace' | 'cool' | 'lithe' | 'free' | 'wild' | 'easy';
 /** Those who set one foot before the other. */
 const LIGHT_STEP: ReadonlySet<Manner> = new Set<Manner>(['grace', 'cool', 'lithe']);
-
-/**
- * A pose, as a flat list of numbers. Everything is seen from the person: y up, z ahead, and for hands and feet x is outward.
- * hips: offset, then pitch, turn, roll. Trunk and head: pitch, turn, roll.
- * feet: offset of the ankle from standing, then pitch (toes down), turn out, knee out.
- * hands: place of the wrist seen from the shoulder, in the chest's frame, then elbow out, pitch, roll.
- * blade: which way it points, seen from the whole person, and how firmly the wrist follows it.
- * For sculpted people only: palms: how far the hand is open, how far the palm is turned down or back, and how far it is bent back.
- * toes: how far they stay behind when the heel lifts. both: the left hand on the hilt below the right, and how much further along towards the point.
- */
-const PARTS = { hips: [0, 6], spine: [6, 3], chest: [9, 3], head: [12, 3], footL: [15, 6], footR: [21, 6], handL: [27, 6], handR: [33, 6], blade: [39, 4], palmL: [43, 3], palmR: [46, 3], toes: [49, 2], both: [51, 2] } as const;
-type Part = keyof typeof PARTS;
-const SIZE = 53;
-type Pose = Float32Array;
-export type Key = { t: number } & Partial<Record<Part, number[]>>;
-
-const put = (p: Pose, part: Part, ...v: number[]) => {
-  const o = PARTS[part][0];
-  for (let i = 0; i < v.length; i++) p[o + i] = v[i];
-};
 
 /** Keyed poses joined by curves that never overshoot, so a held pose stays held. */
 class Track {
@@ -178,8 +162,8 @@ const trunk = (k: Key, x: number) => {
 /** Lets the trunk go before the arms, and the arms before the blade. */
 const lead = (keys: Key[]) => keys.flatMap((k) => {
   if (k.t < 0.3 || k.t > 0.6) return [k];
-  const { t, hips, spine, chest, head, blade, ...rest } = k;
-  return [{ t: t - 0.045, hips }, { t: t - 0.03, spine }, { t: t - 0.015, chest, head }, { t, ...rest }, { t: t > 0.4 ? t + 0.03 : t, blade }] as Key[];
+  const { t, hips, spine, chest, head, blade, bladeL, ...rest } = k;
+  return [{ t: t - 0.045, hips }, { t: t - 0.03, spine }, { t: t - 0.015, chest, head }, { t, ...rest }, { t: t > 0.4 ? t + 0.03 : t, blade, bladeL }] as Key[];
 }).sort((a, b) => a.t - b.t);
 /** The leap comes down at an even pull, from the top of the jump until the knees have taken the weight. */
 const fall = (keys: Key[]) => {
@@ -230,6 +214,8 @@ const FINE = tracks({
     if (k.t === 0) k.handL = [0.3, -0.42, 0.08, 0.4];
   }).concat({ t: 0.13, handL: [0.42, -0.42, -0.04, 0.4] }).sort((a, b) => a.t - b.t),
 });
+/** The movements of every other weapon. */
+const OWN = Object.fromEntries(Object.entries(MOVES).map(([arm, moves]) => [arm, tracks(Object.fromEntries(Object.entries(moves!).map(([n, k]) => [n, /slash|sweep|press/.test(n) && arm !== 'bow' && k.length < 9 ? lead(k) : k])))])) as Partial<Record<Arm, Partial<Record<ActName, Track>>>>;
 // The knees go, then the hips, then the back meets the ground.
 const FALLING: Key[] = [
   { t: 0, palmL: [0.6, 0, 0], palmR: [0.6, 0, 0], hips: [0, -0.06, -0.03, -0.08, 0.1, 0], spine: [-0.1, 0.06, 0], chest: [-0.14, 0.08, 0], head: [0.16, 0, 0], handL: [0.24, -0.3, 0.18, 0.5, -0.3], handR: [0.24, -0.3, 0.16, 0.5, -0.3], footL: [0.03, 0, 0.1, 0, 0.1, 0.2], footR: [0.03, 0, -0.08, 0, 0.2, 0.2], blade: [-0.4, -0.3, 0.7, 0] },
@@ -312,17 +298,19 @@ const HILT = new THREE.Quaternion().setFromRotationMatrix(
   new THREE.Matrix4().makeBasis(new THREE.Vector3(0, Math.cos(LEAN), Math.sin(LEAN)), new THREE.Vector3(0, -Math.sin(LEAN), Math.cos(LEAN)), new THREE.Vector3(1, 0, 0)),
 );
 const UNHILT = HILT.clone().invert();
-/** Puts a weapon that is held at its origin into the right fist of a sculpted person. */
-export function grasp(weapon: THREE.Object3D, size = 1) {
+/** Puts a weapon that is held at its origin into the right fist of a sculpted person, or the left. */
+export function grasp(weapon: THREE.Object3D, size = 1, left = false) {
   weapon.quaternion.copy(HILT);
-  weapon.position.set(0, -HAFT, 0).applyQuaternion(HILT).add(FIST).multiplyScalar(size);
+  weapon.position.set(0, -HAFT, 0).applyQuaternion(HILT).add(FIST);
+  if (left) weapon.position.x -= 2 * FIST.x;
+  weapon.position.multiplyScalar(size);
 }
 
 const V = () => new THREE.Vector3();
 const [v1, v2, v3, pole, ax, ay, az, T, H] = [V(), V(), V(), V(), V(), V(), V(), V(), V()];
 const [q1, q2, q3, qh, qc] = [0, 0, 0, 0, 0].map(() => new THREE.Quaternion());
 // Kept apart for the arms of sculpted people.
-const [u1, u2, u3, reachV, hilt, aim] = [V(), V(), V(), V(), V(), V()];
+const [u1, u2, u3, reachV, hilt, aim, aimL] = [V(), V(), V(), V(), V(), V(), V()];
 const [g1, g2, g3, fore] = [0, 0, 0, 0].map(() => new THREE.Quaternion());
 const still = new THREE.Quaternion();
 const m4 = new THREE.Matrix4();
@@ -463,6 +451,8 @@ export class Stride {
   /** How much of its length each wide sleeve keeps. */
   private slips = [1, 1];
 
+  /** What they fight with, if that is one of the eight weapons of those who walk the path. */
+  wield: Arm | null = null;
   /** Sculpted people wear robes and hair that move by themselves. */
   private drape?: Drape;
 
@@ -476,6 +466,10 @@ export class Stride {
     rig.onReset = () => (this.fresh = true);
   }
 
+  /** The clock the body moves by. */
+  get time() {
+    return this.t;
+  }
   /** Blends from wherever the body is now to whatever is composed next, over `d` seconds. */
   private ease(d: number) {
     this.offT = 0;
@@ -551,7 +545,9 @@ export class Stride {
     if (act && a.mode !== 'dead' && a.mode !== 'sit') {
       const low = a.mode === 'ground' && (act.name.startsWith('slash') || act.name === 'dodge' || a.speed < (act.name === 'guard' ? 0.7 : 2.4));
       const turned = p[4];
-      (this.fine ? FINE : ACTS)[act.name].read(p, act.t, low);
+      ((this.wield && OWN[this.wield]?.[act.name]) || (this.fine ? FINE : ACTS)[act.name]).read(p, act.t, low);
+      // Two weapons in two hands do not share a hilt.
+      if (this.wield && !JOINED.has(this.wield)) p[51] = 0;
       // Above the waist only: the trunk makes up for hips that face elsewhere.
       if (!low) p[7] -= turned * 0.8;
       if (a.mode === 'swim') p[12] -= this.prone * 0.7;
@@ -723,7 +719,13 @@ export class Stride {
         const late = Math.cos(this.ph * TAU - 0.55) * (part === 'handL' ? -1 : 1), free = 1 - 0.5 * dash;
         const back = this.fine ? [0.15 + 0.035 * late * free, -0.375 + 0.045 * f * free + 0.012 * mid, -0.235 - 0.075 * dash + 0.135 * f * free, 0.15 + 0.2 * late * free, 0.05 - 0.22 * late * free, 0.08 * late] : [0.16, -0.35 + 0.02 * f, -0.33 + 0.05 * f, 0.3, 0.25, 0];
         const to = walk.map((x, j) => lerp(lerp(x, swing[j], arm), back[j], trail));
-        if (part === 'handR' && armed) {
+        const own = armed && this.wield && CARRY[this.wield];
+        if (own) {
+          const c = own(part === 'handR', f, run);
+          set(part, ...(c ? c[0] : to));
+          if (c) set(part === 'handR' ? 'blade' : 'bladeL', ...c[1]);
+          set('both', 0, 0);
+        } else if (part === 'handR' && armed) {
           // The blade rides low and behind.
           const c = [0.15, -0.44 + 0.02 * f, -0.06 + 0.07 * f - 0.16 * run, 0.3, 0, 0];
           if (this.fine) {
@@ -764,6 +766,8 @@ export class Stride {
     const m = this.manner;
     put(p, 'palmL', 0.5, 0.1, -0.12);
     put(p, 'palmR', 0.5, 0.1, -0.12);
+    const own = armed && this.wield && STANCE[this.wield];
+    if (own) return own(p, t, br);
     if (armed) {
       // On guard: side on, knees soft, the off hand holding a sword seal.
       const b = Math.sin(t * 2.3) * 0.008;
@@ -1020,6 +1024,11 @@ export class Stride {
     const k = clamp(speed / 30);
     const s = Math.sin(t * 1.7), s2 = Math.sin(t * 2.9 + 1);
     const bank = clamp(this.spin * 0.13, -0.36, 0.36);
+    const own = this.wield && RIDE[this.wield];
+    if (own) {
+      [this.bear[0], this.bear[1]] = own(p, t, k, bank, this.spin);
+      return;
+    }
     put(p, 'hips', 0.012 * s2, -0.05 - 0.05 * k + 0.012 * s, 0, 0.06 + 0.2 * k, -0.62, -bank * 0.6);
     put(p, 'spine', 0.03, 0.2, -bank * 0.3 + 0.015 * s2);
     put(p, 'chest', -0.03, 0.2, -0.01 * s2);
@@ -1146,11 +1155,11 @@ export class Stride {
       this.limb(B['uArm' + S], B['fArm' + S], this.arms, far, -1);
       const hand = B['hand' + S];
       turn(hand.quaternion, o[at + 4], 0, s * o[at + 5]);
-      const firm = i && armed ? clamp(o[42]) : 0;
+      const way = i ? 39 : 53, firm = armed ? clamp(o[way + 3]) : 0;
       if (firm > 0) {
         // Aim the blade, but bend the wrist no further than a wrist bends.
         q2.copy(qc).multiply(B['uArm' + S].quaternion).multiply(B['fArm' + S].quaternion).invert();
-        az.set(o[39], o[40], o[41]).normalize().applyQuaternion(q2);
+        az.set(o[way], o[way + 1], o[way + 2]).normalize().applyQuaternion(q2);
         const e = Math.asin(clamp(az.y, -1, 1)), lim = 1.12;
         if (Math.abs(e) > lim) {
           const flat = Math.hypot(az.x, az.z) || 1e-4, c = Math.cos(lim) / flat;
@@ -1243,9 +1252,10 @@ export class Stride {
         pole.x += s * o[at + 3] * 0.45;
         square(pole, u2);
         u3.copy(pole);
-        const firm = i && armed ? clamp(o[42]) : 0;
+        // What the hand holds, and which way that has to point. A left hand on the other's hilt only follows.
+        const way = i ? 39 : 53, firm = armed ? clamp(o[way + 3]) * (1 - join) : 0, line = i ? aim : aimL;
         let yaw = 0, held = 0, swung = 0;
-        if (firm > 0) aim.set(o[39], o[40], o[41]).normalize().applyQuaternion(g2.copy(qc).invert());
+        if (firm > 0) line.set(o[way], o[way + 1], o[way + 2]).normalize().applyQuaternion(g2.copy(qc).invert());
         // A forearm turns about a quarter each way; for more, the whole arm turns over from the shoulder.
         for (let k = firm > 0 ? 3 : 1; k > 0; k--) {
           if (k === 1) {
@@ -1263,7 +1273,7 @@ export class Stride {
           this.limb(uArm, fArm, this.arms, long * 0.996, -1);
           fore.copy(clav.quaternion).multiply(uArm.quaternion).multiply(fArm.quaternion);
           if (!firm) break;
-          v1.copy(aim).applyQuaternion(g2.copy(fore).invert());
+          v1.copy(line).applyQuaternion(g2.copy(fore).invert());
           const flat = Math.hypot(v1.x, v1.z);
           held = 1 - smooth(0.3, 0.85, flat);
           yaw = Math.atan2(v1.x, v1.z + 0.55 * held);
@@ -1317,7 +1327,7 @@ export class Stride {
       B['elb' + S].quaternion.slerpQuaternions(still, fArm.quaternion, 0.5);
       turn(B['twist' + S].quaternion, 0, twistOf(hand.quaternion) * 0.5, 0);
       // Fingers are modelled closed and open from there; round a hilt they stay closed.
-      const open = clamp(o[palm]) * (1 - (i && armed ? clamp(o[42]) : 0)) * (1 - join);
+      const open = clamp(o[palm]) * (1 - (armed ? clamp(o[i ? 42 : 56]) : 0)) * (1 - join);
       const bow = Math.sin(Math.min(1, open * 1.25) * Math.PI);
       turn(B['fing' + S].quaternion, 0, -s * 0.24 * bow, -s * 0.34 * bow);
       turn(B['tips' + S].quaternion, 0, 0, s * 1.35 * open);

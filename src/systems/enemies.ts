@@ -1469,11 +1469,10 @@ interface CampSpot {
 
 export class Enemies {
   list: Enemy[] = [];
-  /** The other one in a duel. */
-  rival: Enemy | null = null;
-  /** Everybody whom a blow of the hero's can find. */
+  /** Everybody whom a blow of the hero's can find, other players among them. */
   get all() {
-    return this.rival && !this.rival.dead ? [...this.list, this.rival] : this.list;
+    const { foes } = this.g.realm;
+    return foes.length ? [...this.list, ...foes.filter((f) => !f.dead)] : this.list;
   }
   camps: CampSpot[] = [];
   /** 0..1, eases the camera back near a boss. */
@@ -1617,7 +1616,7 @@ export class Enemies {
   /** A body that has not been needed for a while is given back, with everybody on the shelf who wears it. */
   private tidy(now: number) {
     const { g } = this;
-    const out = idleBody(now, (b) => this.list.some((e) => e.def.body === b) || g.wildlife.wears(b));
+    const out = idleBody(now, (b) => this.list.some((e) => e.def.body === b) || g.wildlife.wears(b) || g.schools.calls(b));
     if (!out) return;
     for (const [k, kept] of this.pool)
       if (kept.some((m) => m.body === out)) {
@@ -1625,6 +1624,7 @@ export class Enemies {
         this.pool.delete(k);
       }
     g.wildlife.forget(out);
+    g.vfx.spirits.forget(out);
     dropBody(out);
   }
 

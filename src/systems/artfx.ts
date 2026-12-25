@@ -231,7 +231,7 @@ export class ArtFx {
 
   private images: { shade: Shade; who: Humanoid; busy: boolean }[] = [];
   /** The shape of somebody who is no longer there. */
-  image(who: Humanoid, color: string, dur = 0.5) {
+  image(who: Humanoid, color: string, dur = 0.5, by?: THREE.Matrix4) {
     // A hero who changed looks needs new ones.
     for (const q of this.images.filter((s) => s.who !== who && !s.busy)) {
       q.shade.dispose();
@@ -239,18 +239,18 @@ export class ArtFx {
     }
     let q = this.images.find((s) => s.who === who && !s.busy);
     if (!q) {
-      if (this.images.length > 5) return;
+      if (this.images.length > 9) return;
       q = {
         who, busy: false,
         shade: new Shade(who, `varying vec3 vN, vW; varying float vH; uniform vec3 uC; uniform float uK, uTime; uniform sampler2D uDetail; void main(){
           float f = 1.0 - abs(dot(normalize(vN), normalize(cameraPosition - vW))); float n = texture2D(uDetail, vec2(vW.x + vW.z, vW.y * 0.7) * 0.8).r; float gone = smoothstep(uK * 1.3 - 0.25, uK * 1.3, n + 0.05);
-          float a = (0.16 + pow(f, 1.7) * 1.1) * gone * (1.0 - uK); if (a < 0.01) discard; gl_FragColor = vec4(mix(uC, vec3(1.0), pow(f, 4.0) * 0.7) * a * 1.2, a * 0.5); }`,
+          float a = min(1.0, 0.34 + pow(f, 1.6) * 1.1) * gone * (1.0 - uK * uK); if (a < 0.01) discard; gl_FragColor = vec4(mix(uC * (0.75 + 0.5 * n), vec3(1.0), pow(f, 3.4) * 0.8) * a * 1.15, a * 0.72); }`,
         { uC: { value: new THREE.Color() }, uK: { value: 0 }, uTime: U.uTime, uFoot: { value: 0 }, uTall: { value: 1 }, uDetail: U.uDetail }),
       };
       this.images.push(q);
     }
     q.busy = true;
-    q.shade.copy(who);
+    q.shade.copy(who, by);
     q.shade.u.uC.value.copy(this.v.col(color));
     const { shade } = q;
     this.v.group.add(shade.group);

@@ -4,7 +4,7 @@ import { clamp, damp, dampAngle, Facing, rnd } from '../core/math';
 import { AFF_BOND, AFF_COMPANION, ITEMS, PARTNERS, PENDANT, type PartnerDef } from '../data/content';
 import { Humanoid, type Act, type Mode } from '../entities/humanoid';
 import type { Game } from '../game';
-import { SECT } from '../world/layout';
+import { HOME } from '../world/layout';
 import { nearLens, type Actor } from './player';
 
 const A = new THREE.Vector3();
@@ -60,7 +60,7 @@ export class Partner implements Actor {
   goHome() {
     // Once bonded, a partner waits at the sect rather than the wilds.
     const [dx, dz] = HOMES[PARTNERS.indexOf(this.def)] ?? [16, 24];
-    const at = this.bond.bonded && this.g.state.s.sect.founded ? { x: SECT.x + dx, z: SECT.z + dz } : this.def;
+    const at = this.bond.bonded && this.g.state.s.sect.founded ? { x: HOME.x + dx, z: HOME.z + dz } : this.def;
     this.pos.set(at.x, this.g.world.ground(at.x, at.z, this.g.world.hf.at(at.x, at.z) + 2), at.z);
   }
   hurt(d: number, from?: THREE.Vector3) {
@@ -252,7 +252,7 @@ export class Partner implements Actor {
 export interface Choice {
   label: string;
   hint?: string;
-  tone?: 'gold' | 'rose' | 'dim';
+  tone?: 'gold' | 'rose' | 'dim' | 'blood';
   off?: boolean;
   act: () => void;
 }

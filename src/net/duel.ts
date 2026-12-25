@@ -2,31 +2,15 @@ import * as THREE from 'three';
 import { bus } from '../core/state';
 import { clamp, rnd, TAU } from '../core/math';
 import type { Game } from '../game';
-import type { Enemy } from '../systems/enemies';
+import { Foe } from './foe';
 
 const A = new THREE.Vector3();
-const B = new THREE.Vector3();
-/** What one plain cut takes, as a part of the whole. Both hold back to the same measure, whatever their realms. */
-const CUT = 0.032;
 
-/** The other one in a duel, seen as the hero's arts see a beast: whatever finds beasts finds them too. */
-class Rival {
-  kind = 'rival';
-  radius = 0.45;
-  scale = 1;
-  boss = null;
-  goal = null;
-  invader = false;
-  lent = false;
-  open = 0;
-  footing = 0;
-  thin = 0;
-  t = 0;
-  pace = 1;
-  st = 'chase';
-  maxHp = 1;
-  def = { body: 'cultivator', flying: false, demon: false, hp: 1, atk: 1 };
-  constructor(private g: Game, private duel: Duel) {}
+/** The other one in a duel. Both hold back to the same measure, whatever their realms. */
+class Rival extends Foe {
+  constructor(g: Game, private duel: Duel) {
+    super(g);
+  }
   get who() {
     return this.g.realm.fellows.map.get(this.duel.id);
   }
@@ -36,43 +20,13 @@ class Rival {
   get dead() {
     return this.duel.done || !this.who?.alive;
   }
-  get name() {
-    return this.who?.card?.name ?? '';
-  }
-  get lv() {
-    return this.who?.card?.level ?? 0;
-  }
-  get hp() {
-    return clamp(this.who?.hp ?? 1);
-  }
-  get top() {
-    return this.pos.y + 1.9;
-  }
-  center(out: THREE.Vector3) {
-    return out.copy(this.pos).setY(this.pos.y + 1.05);
-  }
-  room() {
-    return 0;
-  }
-  chill() {}
-  pull() {}
   turn() {
     this.g.realm.send({ t: 'spar', k: 'hit', a: [-1] });
   }
-  hurt(dmg: number, from: THREE.Vector3, crit = false, heavy = false, way?: THREE.Vector3) {
-    const { g, duel } = this;
-    if (this.dead || duel.wait > 0) return;
-    const part = Math.min(0.2, (dmg / g.state.atk) * CUT);
-    g.realm.send({ t: 'spar', k: 'hit', a: [Math.round(part * 1e4) / 1e4, Number(heavy) + 2 * Number(crit)] });
-    this.center(A);
-    B.copy(this.pos).sub(from).setY(0).normalize();
-    g.ui.number(A.clone().setY(this.top), `${Math.max(1, Math.round(part * 100))}%`, crit ? 'crit' : 'dmg');
-    g.audio.play(crit ? 'crit' : 'hit');
-    A.addScaledVector(B, -0.3);
-    if (way) B.add(way);
-    g.vfx.sparks(A, B.setY(B.y + 0.35), '#ffe0a0', { n: heavy ? 14 : 8, speed: 11, cone: 0.42, size: 0.022, life: 0.36 });
-    g.vfx.stroke.star(A, heavy ? 1.1 : 0.7, '#ffe0a0', 0.17);
-    this.who?.shake(B);
+  protected land(part: number, flags: number) {
+    if (this.duel.wait > 0) return 0;
+    this.g.realm.send({ t: 'spar', k: 'hit', a: [part, flags] });
+    return part;
   }
 }
 
@@ -95,7 +49,6 @@ export class Duel {
     this.r = m.r;
     this.wait = m.wait;
     this.rival = new Rival(g, this);
-    g.enemies.rival = this.rival as unknown as Enemy;
     g.player.sit(false);
     g.audio.play('gong');
     bus.emit('banner', `Duel with ${this.rival.name}`, 'Stay inside the ring of light. Nobody dies here.', 'gold');
@@ -105,7 +58,7 @@ export class Duel {
     const { g } = this;
     if (this.done || !Array.isArray(a) || !Number.isFinite(a[0])) return;
     const who = this.rival.who;
-    if (a[0] < 0) return g.player.stagger();
+    if (a[0] < 0) return who && g.player.stagger(who.pos);
     if (!who || this.wait > 0 || !g.player.alive) return;
     g.player.hurt(clamp(a[0], 0, 0.2) * g.state.maxHp, who.pos, true);
   }
@@ -157,8 +110,7 @@ export class Duel {
   stop() {
     const { g } = this;
     this.done = true;
-    g.enemies.rival = null;
-    if (g.player.lock === (this.rival as unknown as Enemy)) g.player.lock = null;
+    if (g.player.lock === this.rival.beast) g.player.lock = null;
     if (g.realm.duel === this) g.realm.duel = null;
   }
 }

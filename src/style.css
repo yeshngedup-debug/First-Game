@@ -49,12 +49,18 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .who p { font-size: 1.08rem; color: #ffd9a8; }
 .duo, .looks { display: grid; gap: 0.7rem; }
 .duo { grid-template-columns: 1fr 1fr; }
-.looks { grid-template-columns: repeat(3, 1fr); }
+.looks { grid-template-columns: repeat(4, 1fr); }
 .duo button, .looks button { position: relative; min-height: 3.5rem; font: 400 1.4rem 'Marcellus', serif; color: #f6e7c8; text-shadow: none; background: linear-gradient(#4a2a24, #28130f); border-radius: 0.3rem; box-shadow: inset 0 0 0 0.09rem rgba(220, 177, 97, 0.45), 0 0.3rem 0.8rem rgba(6, 14, 14, 0.4); transition: transform 0.18s, box-shadow 0.18s; }
-.looks button { min-height: 2.8rem; font-size: 1.12rem; }
+.looks button { min-height: 5rem; padding: 0.5rem 0 0.4rem; font-size: 1.12rem; display: grid; justify-items: center; align-content: center; gap: 0.3rem; }
+.looks .ic { width: 2.1rem; height: 2.1rem; stroke-width: 1.4; }
+.cast { display: grid; gap: 0.8rem; }
+.bio { min-height: 11.6rem; padding: 0.9rem 1.1rem 1rem; background: linear-gradient(rgba(30, 14, 10, 0.72), rgba(22, 10, 8, 0.5)); border-radius: 0.3rem; box-shadow: inset 0 0 0 0.07rem rgba(220, 177, 97, 0.34); }
+.bio b { font: 400 1.6rem/1.15 'Marcellus', serif; color: #f6dfa8; }
+.who .bio p { margin: 0.2rem 0 0.6rem; font-size: 1.12rem; color: #f3e6cf; }
+.bio small { display: block; margin-top: 0.34rem; font-size: 1.02rem; line-height: 1.32; color: #e2cfae; }
+.bio u { text-decoration: none; margin-right: 0.5rem; color: #ffc98a; }
 .duo button:hover, .looks button:hover, .duo .aim, .looks .aim { transform: translateY(-0.16rem); }
 .duo .sel, .looks .sel { color: #2a1a08; background: linear-gradient(#f3d791, #cb9a47); box-shadow: inset 0 0 0 0.09rem #fff0c4, 0 0.3rem 1rem rgba(6, 14, 14, 0.5); }
-.looks.rest { visibility: hidden; }
 .who .ways { margin-top: 0.5rem; }
 
 /* Playing ---------------------------------------------------------------------------------------- */
@@ -143,6 +149,12 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .t-heal { --hue: #b4f2a8; } .t-s0 { --hue: #a9e6ff; } .t-s1 { --hue: #c4f0d2; } .t-s2 { --hue: #bfeaff; } .t-s3 { --hue: #ffdc92; } .t-s4 { --hue: #ffae98; } .t-s5 { --hue: #a9c8ff; } .t-s6 { --hue: #c6b6ff; } .t-s7 { --hue: #ffd15c; } .t-s8 { --hue: #9fe8d8; } .t-s9 { --hue: #fff0c0; } .t-fly { --hue: #d9f7ff; }
 
 /* Breath under water: a string of bubbles that burst one after another. */
+.wards { position: absolute; left: 50%; bottom: 9.7rem; margin-left: -25rem; display: flex; gap: 0.5rem; }
+.wards span { display: flex; align-items: center; gap: 0.4rem; padding: 0.24rem 0.8rem 0.24rem 0.5rem; color: #ffe7b4; background: rgba(16, 28, 27, 0.66); border-radius: 1.2rem; box-shadow: inset 0 0 0 0.07rem rgba(255, 214, 130, 0.5); }
+.wards .off { display: none; }
+.wards .ic { width: 1.5rem; height: 1.5rem; }
+.wards b { min-width: 1.1rem; font: 400 1.3rem/1 'Marcellus', serif; font-variant-numeric: tabular-nums; }
+.wards small { font-size: 0.98rem; color: #efe3c6; }
 .lungs { position: absolute; left: 50%; bottom: 9.5rem; transform: translateX(-50%); display: flex; gap: 0.32rem; }
 .lungs i { width: 1.1rem; height: 1.1rem; border-radius: 50%; background: radial-gradient(circle at 34% 28%, #fff 0 9%, transparent 24%), radial-gradient(circle, rgba(150, 222, 255, 0.14) 42%, rgba(196, 242, 255, 0.9) 94%); box-shadow: 0 0 0 0.06rem rgba(8, 30, 40, 0.5), 0 0 0.55rem rgba(120, 214, 255, 0.5); transition: transform 0.2s, opacity 0.2s; animation: bob 2.2s infinite alternate ease-in-out; }
 .lungs i:nth-child(3n) { animation-delay: -0.8s; } .lungs i:nth-child(3n + 1) { animation-delay: -1.6s; }
@@ -215,6 +227,7 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .num { opacity: 0; font: 700 1.5rem/1 'Alegreya Sans', sans-serif; color: #fff7de; text-shadow: 0 0 0.2rem #10201f, 0 0.06rem 0.14rem #10201f; }
 .num.crit { font-family: 'Marcellus', serif; color: #ffd15e; }
 .num.hurt { color: #ff9580; }
+.num.mend { color: #9ff0a8; }
 .num.step { color: #b9ffe9; font: 400 1.7rem 'Marcellus', serif; white-space: nowrap; }
 .tag { width: 5rem; text-align: center; }
 .tag b { display: block; font-size: 0.98rem; white-space: nowrap; margin: 0 -3rem 0.1rem; font-weight: 500; }
@@ -382,7 +395,9 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 /* Path */
 .b-dao { display: grid; grid-template-columns: 26rem 1fr 1.06fr; gap: 2.8rem; padding-left: 0.8rem; }
 /* The body in meditation, seen through a moon gate. */
-.figure { --c: #9fe0c4; position: relative; align-self: center; aspect-ratio: 400 / 452; }
+.self { align-self: start; position: sticky; top: 0; }
+.self h4 { margin-top: 0.2rem; }
+.figure { --c: #9fe0c4; position: relative; width: 24rem; margin: 0.5rem auto 0; aspect-ratio: 400 / 452; }
 .figure::before { content: ''; position: absolute; left: 0; right: 0; top: 0; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle at 50% 62%, color-mix(in srgb, var(--c) 34%, #14241f), #101b19 58%, #0b1412); box-shadow: 0 0 0 0.22rem #b98f45, 0 0 0 0.5rem #26120e, 0 0 0 0.62rem #b98f45, 0 0.8rem 1.8rem 0.4rem rgba(50, 34, 8, 0.4), inset 0 0 3rem rgba(4, 10, 10, 0.8); }
 .figure svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .figure .aura { fill: none; stroke: var(--c); opacity: 0.4; transform-origin: 200px 200px; animation: spin 90s linear infinite; }
@@ -421,6 +436,7 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .holy .lit i { background: var(--c); border-color: #4a4128; box-shadow: 0 0 0.7rem var(--c); }
 .holy span { font-size: 0.98rem; line-height: 1.3; color: #5d5230; }
 .holy b { display: block; color: var(--ink); font-weight: 600; }
+.gift { margin: 0.7rem 0 0; font-size: 1.04rem; color: #37402f; }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.7rem 1.4rem; }
 .stats span { font-size: 1.02rem; color: #5d5230; }
 .stats b { display: block; color: var(--ink); font: 400 1.5rem/1.15 'Marcellus', serif; font-variant-numeric: tabular-nums; }
@@ -429,7 +445,7 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .art .pic { width: 2.5rem; height: 2.5rem; }
 .art .pic .ic { width: 1.5rem; height: 1.5rem; }
 .art b { font-size: 1.08rem; }
-.art b small { margin-left: 0.5rem; }
+.art b small { display: inline; margin-left: 0.7rem; white-space: nowrap; }
 .art p { font-size: 0.96rem; line-height: 1.12; margin: 0; }
 .art .cap { margin-left: auto; font-size: 1.05rem; }
 .art.shut { padding: 0.12rem 0; }
@@ -437,7 +453,25 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .art.shut .pic .ic { width: 0.95rem; height: 0.95rem; }
 
 /* Bag */
-.b-bag { display: grid; grid-template-columns: 1.7fr 1fr; gap: 3rem; overflow: visible; }
+.b-bag { display: grid; grid-template: auto 1fr / 1.7fr 1fr; gap: 0 3rem; overflow: visible; }
+.b-bag > .sub { grid-column: 1 / -1; }
+.rack { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.7rem 1.5rem; align-content: start; overflow: auto; padding: 0.3rem 0.5rem; }
+.rack section { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.4rem; }
+.rack h5 { grid-column: 1 / -1; font: 400 1.16rem 'Marcellus', serif; color: #5d5230; }
+.rack .cell { height: 14.4rem; padding: 0.4rem 0.1rem; overflow: hidden; }
+.rack .cell img { width: 100%; height: 13.4rem; object-fit: contain; filter: drop-shadow(0.12rem 0.3rem 0.2rem rgba(60, 40, 16, 0.4)); }
+/* The pictures lie aslant. On the rack the long ones stand upright, and fill it. */
+.rack .k-sword img, .rack .k-sabre img, .rack .k-twin img { transform: rotate(-19.5deg) scale(2.3); }
+.rack .k-spear img, .rack .k-flute img { transform: rotate(-22.9deg) scale(2.3); }
+.rack .k-bow img { transform: rotate(-6.9deg) scale(2.1); }
+.rack .none img, .rack .none .ic { filter: grayscale(0.85) contrast(0.8) brightness(1.08); opacity: 0.62; }
+.rack .worn::after { content: ''; position: absolute; left: 50%; bottom: 0.3rem; width: 0.7rem; height: 0.7rem; margin-left: -0.35rem; border-radius: 50%; background: var(--red); }
+.blade-of { gap: 0.55rem; padding-top: 0; }
+.blade-of .show { display: grid; place-items: center; width: 100%; height: 17rem; background: radial-gradient(closest-side, color-mix(in srgb, var(--c) 46%, transparent), transparent 92%); }
+.blade-of .show img { height: 17rem; filter: drop-shadow(0.3rem 0.7rem 0.4rem rgba(60, 40, 16, 0.4)); }
+.blade-of .show .ic { width: 9rem; height: 9rem; stroke-width: 0.8; }
+.blade-of .way { font-size: 1.06rem; color: #37402f; }
+.blade-of .cost { justify-content: center; }
 .cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.6rem, 1fr)); gap: 0.9rem; align-content: start; overflow: auto; padding: 0.5rem; }
 .cell { position: relative; display: grid; justify-items: center; align-content: center; gap: 0.5rem; height: 8.6rem; padding: 0.8rem 0.3rem 0.4rem; background: linear-gradient(rgba(255, 250, 230, 0.36), rgba(150, 120, 60, 0.14)); box-shadow: inset 0 0 0 0.07rem rgba(80, 60, 20, 0.34); border-radius: 0.2rem; transition: transform 0.14s, box-shadow 0.14s; }
 .cell > span:last-child { font-size: 1rem; line-height: 1.05; text-align: center; color: #37402f; min-height: 2.1rem; display: grid; align-content: center; }
@@ -578,3 +612,21 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .cursor { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 9; pointer-events: none; }
 .cursor::before { content: ''; position: absolute; width: 1.7rem; height: 1.7rem; margin: -0.85rem; border-radius: 50%; background: radial-gradient(circle at 36% 30%, #fff, #7fd4b2 45%, #22604c); box-shadow: 0 0 0 0.14rem #fffaea, 0 0.1rem 0.8rem rgba(4, 18, 18, 0.8); }
 .aim:not(.way):not(.pick) { outline: 0.18rem solid var(--gilt); outline-offset: 0.18rem; }
+/* Looking for a place where a sect can stand. */
+.survey { width: 100%; display: grid; justify-items: center; gap: 0.3rem; text-align: center; }
+.survey b { font: 400 1.5rem/1.2 'Marcellus', serif; color: #a9f7e2; }
+.survey.bad b { color: #ff9a86; }
+.survey > span { font-size: 1.06rem; }
+.survey .cost { justify-content: center; }
+.survey .cost .short { color: #ff9a86; }
+.survey em { font-style: normal; font-size: 1rem; display: inline-flex; gap: 0.45rem; align-items: center; opacity: 0.9; }
+.ground { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1.4rem; margin-bottom: 1.1rem; }
+.ground p { flex: 1 1 24rem; margin: 0; }
+/* Sects on the chart, and the page of wars. */
+.pin .dot.seat { border-radius: 0.14rem; width: 0.95rem; height: 0.95rem; margin: -0.47rem; background: #c9a24a; }
+.pin .dot.seat.mine { background: #2fc5a0; }
+.pin .dot.seat.war { background: #e2402c; animation: goal 1.2s infinite; }
+.zn.seat { top: 0.8rem; font-size: 1.05rem; color: #7a2418; }
+.zn.seat.up { top: auto; bottom: 0.8rem; }
+.land.wide .zn.seat { display: block; }
+.item.mine > div > b { color: #1c6b5a; }

@@ -43,6 +43,21 @@ export class MapArt {
       else if (s.deeds.includes(`heard:${w.id}`)) dot(w.x, w.z, 4.6, '#fff4d8');
     }
     for (const p of this.g.partners.list) dot(p.pos.x, p.pos.z, 7, p.def.color);
+    const { realm } = this.g;
+    if (realm.on) {
+      const { rift } = realm.herd;
+      if (rift.now) {
+        dot(rift.at.x, rift.at.z, 13, 'rgba(230,40,70,.45)');
+        gem(rift.at.x, rift.at.z, 8, '#ff3b58');
+      }
+      // Whoever is in sight is where they are seen, the rest where the realm last knew them.
+      for (const [id, far] of realm.dots) {
+        const p = realm.at(id);
+        const [x, z] = p ? [p.x, p.z] : far;
+        const dao = id === realm.me.dao?.id, team = realm.mate(id);
+        dot(x, z, dao || team ? 7.5 : 5.4, dao ? '#ff9db4' : team ? '#7fc4ff' : '#f6fff2');
+      }
+    }
     if (this.g.invasion.state !== 'calm') dot(SECT.x, SECT.z, 14, 'rgba(230,60,60,.6)');
   }
 

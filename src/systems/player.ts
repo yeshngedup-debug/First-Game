@@ -12,8 +12,9 @@ import { U } from '../world/materials';
 import { bathAt, spoutAt } from '../world/features';
 import { airAt, lidAt } from '../world/seacourt';
 import { windAt } from '../world/winds';
-import { EDGE, turnOf } from '../entities/blows';
+import { EDGE, turnOf, whirlOf } from '../entities/blows';
 import { VIOLET } from './arts';
+import * as P from '../net/pose';
 import type { Enemy } from './enemies';
 import { StrokeFx } from './strokefx';
 import { Trail } from './trail';
@@ -23,6 +24,8 @@ export interface Actor {
   pos: THREE.Vector3;
   radius: number;
   alive: boolean;
+  /** Another player, by number. What becomes of them is settled on their own computer. */
+  soul?: number;
   hurt(dmg: number, from: THREE.Vector3): void;
 }
 
@@ -33,26 +36,30 @@ export const nearLens = (g: Game, p: THREE.Vector3) => {
 };
 
 /** In the order of HEROES. The colours dress a stand-in if a sculpted file cannot be used. */
-const BROTHERS: Look[] = [
+export const BROTHERS: Look[] = [
   { female: false, robe: '#e9efe9', trim: '#2f7f7a', inner: '#2b4a52', hair: '#1c1a20', eye: '#3f8f86', style: 'knot', figure: 'cloud' },
   { female: false, robe: '#2c2d35', trim: '#a8863c', inner: '#e8e2d4', hair: '#1a171c', eye: '#8a5a34', style: 'long', figure: 'night' },
   { female: false, robe: '#dcdbe4', trim: '#2a2c38', inner: '#3b4350', hair: '#141822', eye: '#5f7fc4', style: 'tail', figure: 'blade' },
 ];
-const SISTER: Look = { female: true, robe: '#f1ece4', trim: '#b8455a', inner: '#5a2c3c', hair: '#211a1e', eye: '#a0584a', style: 'long', figure: 'sister' };
+export const SISTER: Look = { female: true, robe: '#f1ece4', trim: '#b8455a', inner: '#5a2c3c', hair: '#211a1e', eye: '#a0584a', style: 'long', figure: 'sister' };
 /** Five blows that lead into one another: two cuts, one all the way round, a lunge, and a leap that ends it. */
-const COMBO = [
+export const COMBO = [
   { act: 'slash1', dur: 0.38, hit: 0.34, mult: 1, roll: 0.25, dir: 1, r: 3 },
   { act: 'slash2', dur: 0.38, hit: 0.34, mult: 1.08, roll: -0.3, dir: -1, r: 3 },
   { act: 'slash4', dur: 0.54, hit: 0.44, mult: 1.3, roll: 0.05, dir: 1, r: 3.5 },
   { act: 'slash5', dur: 0.46, hit: 0.4, mult: 1.55, roll: 0, dir: 1, r: 3 },
   { act: 'slash3', dur: 0.62, hit: 0.5, mult: 2.4, roll: 1.35, dir: 1, r: 3.8 },
 ] as const;
+/** Seconds after the guard goes up in which a blow is turned back, and how short that gets when the guard is only being waved about. */
+const [WARD, HASTY] = [0.2, 0.09];
+/** From how high up a blow becomes a stoop, and how fast that comes down. */
+const [HIGH, STOOP] = [2.3, 40];
 /** How far the point of a lunge reaches. */
 const LANCE = 5.4;
 interface Mark { t: number; f: () => void }
 type Source = 'blade' | 'palm' | 'hand' | 'heart';
 /** How each art is made: the movement, how long it takes, when it is let go, where the qi gathers, and how far the eye steps back and looks up to see it. */
-const FORMS: Record<string, { act: ActName; dur: number; at: number; from: Source; stage: number; up: number }> = {
+export const FORMS: Record<string, { act: ActName; dur: number; at: number; from: Source; stage: number; up: number }> = {
   crescent: { act: 'sweep', dur: 0.62, at: 0.43, from: 'blade', stage: 0.6, up: 0.2 },
   rain: { act: 'summon', dur: 1.15, at: 0.69, from: 'blade', stage: 3, up: 2.6 },
   lotus: { act: 'bloom', dur: 0.95, at: 0.48, from: 'palm', stage: 1.6, up: 0.5 },
@@ -65,7 +72,7 @@ const FORMS: Record<string, { act: ActName; dur: number; at: number; from: Sourc
   heaven: { act: 'cleave', dur: 2, at: 0.69, from: 'blade', stage: 5.5, up: 4 },
 };
 /** Arts that shine in a colour of their own, whatever the realm. */
-const ART_GLOW: Record<string, string> = { lotus: '#a8e8ff', palm: '#ffcf6a', thunder: '#a8d4ff', sever: VIOLET, dharma: '#ffcf6a', domain: '#6fd6ff', heaven: '#ffbf4a' };
+export const ART_GLOW: Record<string, string> = { lotus: '#a8e8ff', palm: '#ffcf6a', thunder: '#a8d4ff', sever: VIOLET, dharma: '#ffcf6a', domain: '#6fd6ff', heaven: '#ffbf4a' };
 const A = new THREE.Vector3();
 const B = new THREE.Vector3();
 const C = new THREE.Vector3();
@@ -91,6 +98,8 @@ export class Player implements Actor {
   spirit = 80;
   human!: Humanoid;
   target: Enemy | null = null;
+  /** The one enemy the eye stays on, if the player wants it so. */
+  lock: Enemy | null = null;
   cds = SKILLS.map(() => 0);
   /** Seconds until space lets the next step through. */
   stepCd = 0;
@@ -145,6 +154,25 @@ export class Player implements Actor {
   private trail = new Trail(15, '#bff4ea', 0.95, true);
   private wake = new Trail(26, '#a8ecff', 0.6);
   private fireT = 0;
+  /** Seconds the guard has been up, or -1; since it last came down; how long a blow is turned; and until it may go up again. */
+  private wardT = -1;
+  private wardOld = 9;
+  private wardK = WARD;
+  private wardCd = 0;
+  /** For this long yet a blow answers the one just turned. */
+  private answer = 0;
+  private riposte = false;
+  /** 0 to 1 through the turn of a second leap. */
+  private whirl = 1;
+  /** Coming down point first: from where, onto whom, and how long it still hangs in the air. */
+  private stoopY = 0;
+  private prey: Enemy | null = null;
+  private hang = 0;
+  /** The way the last cut went. */
+  private cut = new THREE.Vector3();
+  /** How many movements there have been, and how far off the last art was meant to fall: others see the same by these. */
+  private turns = 0;
+  private aimD = -1;
 
   constructor(private g: Game) {
     this.setLook(g.state.s.female, g.state.s.look);
@@ -205,6 +233,7 @@ export class Player implements Actor {
   }
   private do(name: Act['name'], dur: number, marks: Mark[] = []) {
     this.release();
+    this.turns = (this.turns + 1) % 1000;
     this.act = { name, t: 0, dur, e: 0 };
     this.marks = marks.sort((a, b) => a.t - b.t);
     this.art = null;
@@ -234,6 +263,7 @@ export class Player implements Actor {
     const { yaw } = this;
     e.center(C);
     B.set(Math.cos(yaw) * Math.cos(roll) * dir, Math.sin(roll), -Math.sin(yaw) * Math.cos(roll) * dir);
+    this.cut.copy(B);
     this.g.vfx.stroke.gash(C, B, 0.8 + e.radius * 0.85, REALMS[this.g.state.s.realm].color);
   }
 
@@ -263,7 +293,7 @@ export class Player implements Actor {
     const reach = STEP[g.state.s.realm];
     let foe: Enemy | null = null;
     let best = 0.19;
-    if (!side) for (const e of g.enemies.list) {
+    if (!side) for (const e of g.enemies.all) {
       if (e.dead) continue;
       e.center(A).sub(cam.focus);
       const d = A.length();
@@ -400,7 +430,8 @@ export class Player implements Actor {
     bus.emit('sit', on);
   }
 
-  hurt(dmg: number, from: THREE.Vector3) {
+  /** `duel`: a blow of the other in a duel, which costs strength there and no life. */
+  hurt(dmg: number, from: THREE.Vector3, duel = false) {
     const { g } = this;
     if (!this.alive) return;
     if (this.iframe > 0) {
@@ -415,26 +446,218 @@ export class Player implements Actor {
       }
       return;
     }
+    const guarded = this.guarding;
+    if (guarded) {
+      dmg = this.meet(dmg, from);
+      if (!dmg) return;
+    }
     if (g.partners.shielded) dmg *= 0.7;
     if (g.state.blessed('blacktortoise')) dmg *= 0.9;
     const s = g.state.s;
-    s.hp -= dmg;
+    if (duel) g.realm.duel?.lose(dmg / g.state.maxHp);
+    else s.hp -= dmg;
     this.calm = 0;
     this.iframe = 0.25;
-    this.human.rig.fx.uFlash.value = 0.8;
-    g.audio.play('hurt');
-    g.shake = Math.max(g.shake, 0.32);
-    g.ui.number(A.copy(this.pos).setY(this.pos.y + 1.9), dmg < 9999 ? String(Math.ceil(dmg)) : fmt(dmg), 'hurt');
+    const { fx, jolt } = this.human.rig;
+    fx.uFlashC.value.set('#ff5a3c');
+    fx.uFlash.value = guarded ? 0.35 : 0.9;
+    A.copy(this.pos).sub(from);
+    jolt.hit(A.x, A.z, this.yaw, guarded ? 0.3 : clamp(0.36 + (dmg / g.state.maxHp) * 1.6, 0.36, 0.75));
+    if (!guarded) g.audio.play('hurt');
+    g.shake = Math.max(g.shake, guarded ? 0.16 : 0.32);
+    g.ui.number(A.copy(this.pos).setY(this.pos.y + 1.9), duel ? `${Math.max(1, Math.round((dmg / g.state.maxHp) * 100))}%` : dmg < 9999 ? String(Math.ceil(dmg)) : fmt(dmg), 'hurt');
     g.ui.hurt();
     if (this.mode === 'sit') this.sit(false);
     // Nobody is shaken out of an art.
-    if (dmg > g.state.maxHp * 0.16 && this.mode !== 'fly' && !this.art) {
+    if (!guarded && dmg > g.state.maxHp * 0.16 && this.mode !== 'fly' && !this.art && this.act?.name !== 'stoop') {
       this.do('hurt', 0.3);
       B.copy(this.pos).sub(from).setY(0).normalize();
       this.dashV.copy(B).multiplyScalar(6);
       this.dashT = 0.16;
     }
     if (s.hp <= 0) this.die();
+  }
+  get guarding() {
+    return this.wardT >= 0;
+  }
+  /** The other in a duel has turned the blow: off balance for a moment. */
+  stagger() {
+    const { rival } = this.g.enemies;
+    if (!this.alive || !rival) return;
+    this.lower();
+    this.do('hurt', 0.7);
+    this.dashV.copy(this.pos).sub(rival.pos).setY(0).normalize().multiplyScalar(6);
+    this.dashT = 0.16;
+    this.g.ui.number(A.copy(this.pos).setY(this.pos.y + 2.2), 'Turned away', 'hurt');
+  }
+  /** A greeting. Walking on ends it. */
+  salute(k: string) {
+    if (!this.alive || this.mode !== 'ground' || this.act) return;
+    if (k === 'cheer') this.do('raise', 1.4);
+    else this.do(k === 'wave' ? 'wave' : 'bow', k === 'wave' ? 2.2 : 2.4);
+    this.hitDone = true;
+  }
+  /** What the others are told about this body, in the order of net/pose.ts. */
+  pose() {
+    const { g, act, pos, human } = this;
+    const duel = g.realm.duel;
+    const flags = (human.drawn ? P.DRAWN : 0) | (g.tribulation.active ? P.STORM : 0) | (g.arts.giant ? P.DHARMA : 0) | (g.arts.slowing ? P.DOMAIN : 0) | (this.arrayT > 0 ? P.RING : 0)
+      | (this.gone > 0 ? P.GONE : 0) | (this.lie > 0.5 ? P.LYING : 0) | (this.quick > 0.5 ? P.QUICK : 0);
+    return [
+      pos.x, pos.y, pos.z, this.yaw % (Math.PI * 2), P.MODES.indexOf(this.alive ? this.mode : 'dead'), this.speed, this.vel.y, clamp(duel ? duel.hp : g.state.s.hp / g.state.maxHp),
+      act ? Math.max(0, P.ACTS.indexOf(act.name)) : 0, this.turns, act?.t ?? 0, act?.dur ?? 0, this.aimD, flags,
+    ].map(P.short);
+  }
+  /** Lets the blade sink again. */
+  private lower() {
+    this.wardT = -1;
+    this.wardOld = 0;
+    if (this.act?.name === 'guard') this.act = null;
+  }
+  /** A blow meets the blade. It is thrown back if the guard went up just before it, and mostly caught if not. Gives what still gets through. */
+  private meet(dmg: number, from: THREE.Vector3) {
+    const { g } = this;
+    D.copy(from).sub(this.pos).setY(0);
+    if (D.lengthSq() < 0.01) D.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    D.normalize();
+    const at = A.copy(this.pos).addScaledVector(D, 0.6).setY(this.pos.y + 1.25).clone();
+    this.calm = 0;
+    if (this.wardT <= this.wardK) {
+      this.yaw = Math.atan2(D.x, D.z);
+      this.lower();
+      this.do('parry', 0.4);
+      this.iframe = 0.4;
+      this.answer = 1.1;
+      // Whoever turns one blow well may turn the next as well.
+      this.wardOld = 9;
+      this.sure = true;
+      this.spirit = Math.min(g.state.maxSpirit, this.spirit + 14);
+      g.hitstop = Math.max(g.hitstop, 0.11);
+      g.slow = Math.max(g.slow, 0.45);
+      g.shake = Math.max(g.shake, 0.3);
+      g.cam.kick = Math.max(g.cam.kick, 0.7);
+      g.audio.play('parry');
+      // A glint and flying steel, and nothing that hides the two of them. Time runs slowly now, so this is longer than it looks.
+      g.vfx.stroke.star(at, 1.15, '#ffe6ac', 0.055);
+      g.vfx.warp(at, 2, 0.35, 0.12);
+      g.vfx.sparks(at, B.set(-D.z * 0.75 + D.x * 0.15, 0.7, D.x * 0.75 + D.z * 0.15), '#ffcf70', { n: 38, speed: 24, cone: 0.55, size: 0.03, life: 0.42 });
+      g.vfx.sparks(at, B.set(D.z * 0.6, -0.1, -D.x * 0.6), '#fff0c8', { n: 12, speed: 15, cone: 0.5, size: 0.022, life: 0.3 });
+      if (this.mode === 'ground') g.vfx.stroke.gust(C.copy(this.pos), 0.7, '#d9d2bd', 14);
+      g.ui.number(B.copy(this.pos).setY(this.pos.y + 2.2), 'Blow turned', 'step');
+      const e = g.enemies.all.find((q) => q.pos === from);
+      if (e) e.turn();
+      else {
+        // What was thrown goes back to where it came from.
+        const t = g.enemies.pick(this.pos, this.yaw, 44);
+        if (t && Math.abs(angleDelta(this.yaw, Math.atan2(t.pos.x - this.pos.x, t.pos.z - this.pos.z))) < 0.7) this.give(at, t);
+      }
+      return 0;
+    }
+    this.spirit -= 7 + (dmg / g.state.maxHp) * 90;
+    if (this.spirit < 0) {
+      this.spirit = 0;
+      this.lower();
+      this.wardCd = 1.2;
+      this.do('hurt', 0.5);
+      this.dashV.copy(D).multiplyScalar(-6);
+      this.dashT = 0.16;
+      g.audio.play('break');
+      g.ui.number(B.copy(this.pos).setY(this.pos.y + 2.2), 'Guard broken', 'hurt');
+      return dmg * 0.6;
+    }
+    this.dashV.copy(D).multiplyScalar(-4);
+    this.dashT = 0.09;
+    g.hitstop = Math.max(g.hitstop, 0.035);
+    g.audio.play('block');
+    g.vfx.stroke.star(at, 0.9, '#ffe6ac', 0.16);
+    g.vfx.sparks(at, B.set(D.x * -0.3, 0.8, D.z * -0.3), '#ffd98a', { n: 10, speed: 9, cone: 0.8, life: 0.34 });
+    return dmg * 0.2;
+  }
+  /** Sends something that was thrown at the hero back to whoever threw it. */
+  private give(from: THREE.Vector3, t: Enemy) {
+    const { g } = this;
+    const dir = t.center(new THREE.Vector3()).sub(from).normalize();
+    g.vfx.shot('orb', {
+      pos: from.clone().addScaledVector(dir, 0.5), dir, speed: 30, life: 2, color: '#ffd98a', size: 1.2,
+      step: (s, dt) => {
+        if (!t.dead) s.dir.lerp(C.copy(t.center(B)).sub(s.pos).normalize(), 1 - Math.exp(-10 * dt)).normalize();
+        const e = g.enemies.touch(s.pos, 0.6);
+        if (!e) return false;
+        this.strike(e, 1.6, true, s.dir);
+        return true;
+      },
+    });
+  }
+  /** Out of the air, point first. */
+  private stoop() {
+    const { g } = this;
+    this.do('stoop', 0.42);
+    this.hitDone = true;
+    this.queued = false;
+    this.whirl = 1;
+    this.stoopY = this.pos.y;
+    this.hang = 0.15;
+    this.prey = this.aimAt(13);
+    this.vel.set(this.vel.x * 0.3, 2.4, this.vel.z * 0.3);
+    this.iframe = Math.max(this.iframe, 0.2);
+    this.calm = 0;
+    this.mode = 'air';
+    this.glow = REALMS[g.state.s.realm].color;
+    this.trail.color(this.glow);
+    this.human.draw(true);
+    g.audio.play('heavy');
+  }
+  /** And into the ground. The higher it began, the harder it lands. */
+  private crash() {
+    const { g } = this;
+    const fell = clamp((this.stoopY - this.pos.y) / 13);
+    const col = this.glow;
+    this.do('plant', 0.86);
+    // The blade is in the earth already: only the getting up is left.
+    this.act!.e = 0.43;
+    this.vel.set(0, 0, 0);
+    this.prey = null;
+    const r = 3 + 1.8 * fell;
+    const at = this.pos.clone();
+    const { stroke } = g.vfx;
+    stroke.crater(at, r, col, 1.9);
+    stroke.gust(at, 1 + fell * 0.8, '#d9d2bd', 26);
+    g.vfx.ring(A.copy(at).setY(at.y + 0.15), col, r * 1.25, 0.45);
+    g.vfx.warp(A.setY(at.y + 0.6), r, 0.4 + 0.3 * fell, 0.4);
+    stroke.star(A, 1.8 + fell, col, 0.24);
+    g.vfx.sparks(A.setY(at.y + 0.2), B.set(0, 1, 0), col, { n: 26, speed: 13, cone: 0.9, life: 0.6 });
+    g.audio.play('slam');
+    let hits = 0;
+    for (const e of g.enemies.within(at, r)) {
+      this.strike(e, 1.6 + 2.2 * fell, true);
+      hits++;
+    }
+    g.hitstop = Math.max(g.hitstop, hits ? 0.1 : 0.03);
+    g.shake = Math.max(g.shake, 0.34 + 0.3 * fell);
+    g.cam.kick = Math.max(g.cam.kick, 0.7 + 0.3 * fell);
+    this.iframe = Math.max(this.iframe, 0.15);
+  }
+  /** The enemy nearest to the middle of the view, or on that side of it. */
+  private seek(side = 0) {
+    const { g } = this;
+    let best: Enemy | null = null, bs = Infinity;
+    for (const e of g.enemies.all) {
+      const d = e.pos.distanceTo(this.pos);
+      if (e.dead || d > 38 || (side && e === this.lock)) continue;
+      // To the right of the view is a falling angle.
+      const a = angleDelta(g.cam.yaw, Math.atan2(e.pos.x - this.pos.x, e.pos.z - this.pos.z));
+      if (side ? a * side > -0.02 : Math.abs(a) > 1.3 && d > 9) continue;
+      const s = Math.abs(a) * 9 + d * (side ? 0.3 : 0.7) + (e.st === 'idle' ? 8 : 0);
+      if (s < bs) [best, bs] = [e, s];
+    }
+    return best;
+  }
+  /** Looks to the next enemy on one side: 1 to the right, -1 to the left. */
+  shift(side: number) {
+    const e = this.lock && this.seek(side);
+    if (!e) return;
+    this.lock = e;
+    this.g.audio.play('ui');
   }
   /** Dragged along at so many metres a second. */
   haul(v: THREE.Vector3, dt: number) {
@@ -448,6 +671,8 @@ export class Player implements Actor {
   die() {
     const { g } = this;
     this.caught = 0;
+    this.wardT = -1;
+    this.lock = null;
     if (g.tribulation.active) {
       g.tribulation.fail();
       return;
@@ -456,7 +681,9 @@ export class Player implements Actor {
     g.state.s.hp = 0;
     this.alive = false;
     this.marks = [];
-    this.deadT = 3.4;
+    // With somebody near who could help, there is time to wait for a hand.
+    this.helped = g.realm.on && g.realm.fellows.list.some((f) => f.alive && !f.away && f.far < 60 && !g.realm.fellows.apart(f));
+    this.deadT = this.helped ? 16 : 3.4;
     this.act = null;
     this.mode = 'ground';
     this.breach = false;
@@ -464,7 +691,24 @@ export class Player implements Actor {
     this.arraySwords.forEach((m) => (m.visible = false));
     this.orbit.visible = false;
     g.audio.play('die');
-    g.ui.death(true);
+    g.ui.death(true, this.helped);
+  }
+  /** Lies there with others about, one of whom may help. */
+  helped = false;
+  /** Somebody has given the hero a hand. */
+  raised(name: string) {
+    const { g } = this;
+    if (this.alive) return;
+    g.state.s.hp = g.state.maxHp * 0.4;
+    this.spirit = Math.max(this.spirit, g.state.maxSpirit * 0.4);
+    this.alive = true;
+    this.iframe = 2;
+    this.vel.set(0, 0, 0);
+    g.ui.death(false);
+    g.vfx.beam(this.pos, '#9ff0c0', 1.4, 18, 1);
+    g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 0.6), '#9ff0c0', { n: 30, speed: 2.6, up: 2.6, grav: -0.8, size: 0.28, life: 1.2 });
+    g.audio.play('breath');
+    bus.emit('toast', `${name} has helped you up`, 'good');
   }
   /** From when on the Vermilion Bird will catch the next fall. */
   embers = 0;
@@ -515,6 +759,8 @@ export class Player implements Actor {
     this.pos.set(x, h, z);
     this.vel.set(0, 0, 0);
     this.mode = 'ground';
+    this.lock = null;
+    if (this.act?.name === 'stoop') this.act = null;
     this.sunk = this.breach = false;
     this.air = Math.min(200, this.lungs);
     this.safe.copy(this.pos);
@@ -523,18 +769,23 @@ export class Player implements Actor {
     this.g.vfx.burst(A.copy(this.pos).setY(h + 1), '#c9fff0', { n: 26, speed: 5 });
   }
 
+  /** Whoever is meant, within so many metres: the one being watched, or else the nearest in that direction. */
+  private foe(range: number, yaw = this.yaw) {
+    const l = this.lock;
+    return l && !l.dead && l.pos.distanceTo(this.pos) - l.radius < range ? l : this.g.enemies.pick(this.pos, yaw, range);
+  }
   private aimAt(range: number) {
-    const t = this.g.enemies.pick(this.pos, this.yaw, range);
+    const t = this.foe(range);
     if (t) this.yaw = Math.atan2(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
     return t;
   }
   /** Damage one enemy with crit, numbers and feedback. */
-  strike(e: Enemy, mult: number, heavy = false) {
+  strike(e: Enemy, mult: number, heavy = false, way?: THREE.Vector3) {
     const { g } = this;
     const crit = this.sure || rnd.chance(g.state.crit);
     const dmg = g.state.atk * mult * rnd.range(0.92, 1.08) * (crit ? 2 : 1);
     this.calm = 0;
-    e.hurt(dmg, this.pos, crit, heavy);
+    e.hurt(dmg, this.pos, crit, heavy, way);
     if (crit) {
       this.sure = false;
       g.hitstop = Math.max(g.hitstop, 0.07);
@@ -564,7 +815,7 @@ export class Player implements Actor {
   private bolt() {
     // In the air, or against something out of reach, the sword art flies on its own.
     const { g } = this;
-    const t = g.enemies.pick(this.pos, this.mode === 'fly' || this.mode === 'swim' ? g.cam.yaw : this.yaw, 42);
+    const t = this.foe(42, this.mode === 'fly' || this.mode === 'swim' ? g.cam.yaw : this.yaw);
     A.set(Math.sin(g.cam.yaw), -Math.tan(g.cam.pitch - 0.15), Math.cos(g.cam.yaw)).normalize();
     const from = this.pos.clone().setY(this.pos.y + 1.3);
     if (t) A.copy(t.center(B)).sub(from).normalize();
@@ -611,6 +862,7 @@ export class Player implements Actor {
     this.human.draw(true);
     const col = REALMS[g.state.s.realm].color;
     const t = this.aimAt(26);
+    this.aimD = t ? Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z) : -1;
     const { stroke } = g.vfx;
     const art = FORMS[k.id];
     const rest = art.at * art.dur;
@@ -654,7 +906,7 @@ export class Player implements Actor {
               if (hit.has(e)) continue;
               hit.add(e);
               this.gash(e, -0.42);
-              this.strike(e, 2.1, true);
+              this.strike(e, 2.1, true, this.cut);
             }
             return false;
           },
@@ -794,8 +1046,12 @@ export class Player implements Actor {
     this.do('dodge', 0.32);
     this.hitDone = true;
     g.audio.play('dodge');
-    A.copy(this.pos).setY(this.pos.y + 0.9);
-    g.vfx.burst(A, '#d8f6ee', { n: 14, speed: 2.4, size: 0.42, life: 0.4, spread: 0.6, grav: 0 });
+    // What stays behind: the shape of the body for a breath, and the dust it pushed off from.
+    g.arts.fx.image(this.human, REALMS[g.state.s.realm].color, 0.3);
+    if (this.mode === 'ground' && !g.world.onWater) {
+      const [dx, dz] = [Math.sin(this.yaw), Math.cos(this.yaw)];
+      for (let i = 0; i < 9; i++) g.vfx.puff(this.pos.x + rnd.range(-0.3, 0.3), this.pos.y + 0.12, this.pos.z + rnd.range(-0.3, 0.3), -dx * rnd.range(1, 4) + rnd.range(-1, 1), rnd.range(0.2, 1), -dz * rnd.range(1, 4) + rnd.range(-1, 1), '#cfc3a4', rnd.range(0.5, 0.9), rnd.range(0.4, 0.7), 3);
+    }
   }
 
   update(dt: number) {
@@ -809,6 +1065,10 @@ export class Player implements Actor {
     this.iframe = Math.max(0, this.iframe - dt);
     this.caught = Math.max(0, this.caught - dt);
     this.comboT = Math.max(0, this.comboT - dt);
+    this.wardOld += dt;
+    this.wardCd = Math.max(0, this.wardCd - dt);
+    this.answer = Math.max(0, this.answer - dt);
+    this.whirl = this.mode === 'air' ? Math.min(1, this.whirl + dt / 0.58) : 1;
     this.calm += dt;
     if (!this.alive) {
       this.deadT -= dt;
@@ -823,9 +1083,10 @@ export class Player implements Actor {
         this.pos.y = Math.max(h, this.pos.y + this.vel.y * dt);
         if (this.pos.y === h) this.vel.y = 0;
       }
+      this.human.rig.jolt.off();
       this.human.animate(dt, { mode: 'dead', speed: 0 });
       this.place(dt);
-      if (this.deadT <= 0) this.respawn();
+      if (this.deadT <= 0 || (this.helped && this.deadT < 14 && g.input.take('use'))) this.respawn();
       return;
     }
     // Recovery: quick once a fight has ended, and quickest up to the chin in hot water.
@@ -852,6 +1113,33 @@ export class Player implements Actor {
       this.keep -= dt;
       if (this.held && (this.keep > 0.29 - dt || this.keep <= 0)) this.step();
     }
+    if (input.take('lock')) {
+      this.lock = this.lock ? null : this.seek();
+      g.audio.play(this.lock ? 'ui' : 'deny');
+    }
+    if (this.lock && (this.lock.dead || this.lock.pos.distanceTo(this.pos) > 46 || !g.enemies.all.includes(this.lock))) {
+      // One is down: on to the next that is fighting.
+      const next = this.lock.dead ? g.enemies.pick(this.pos, g.cam.yaw, 20) : null;
+      this.lock = next && next.st !== 'idle' && next.st !== 'home' ? next : null;
+    }
+    // Guard: up at once, whatever else the blade was doing, short of an art.
+    const steady = (this.mode === 'ground' || this.mode === 'void') && !this.art && this.wardCd <= 0 && this.caught <= 0 && this.act?.name !== 'hurt';
+    const raised = steady && !this.guarding && input.take('guard');
+    if (this.guarding) {
+      this.wardT += dt;
+      if (!steady || this.act?.name !== 'guard' || (!input.held.has('guard') && this.wardT > WARD)) this.lower();
+    } else if (raised || (steady && input.held.has('guard') && !this.act && this.dashT <= 0)) {
+      // Held down all along, it comes up again by itself, but turns nothing: that takes a hand on the key at the right moment.
+      this.wardK = !raised ? -1 : this.wardOld < 0.4 ? HASTY : WARD;
+      this.wardT = 0;
+      this.do('guard', 1.6);
+      this.act!.loop = true;
+      this.hitDone = true;
+      this.queued = false;
+      this.human.draw(true);
+      this.calm = Math.min(this.calm, 1);
+      g.audio.play('swing');
+    }
     // A key pressed a moment too early waits until its turn comes.
     for (let i = 0; i < ARTS.length; i++) if (this.cds[i] <= 0 && input.take(ARTS[i])) this.cast(i);
     if (this.dodgeCd <= 0 && input.take('dodge')) this.dodge(mx, mz);
@@ -860,6 +1148,9 @@ export class Player implements Actor {
     const click = input.take('attack');
     const want = click || input.held.has('attack');
     const swinging = this.act && this.act.name.startsWith('slash');
+    if (this.act && mag > 0.2 && /^(bow|wave)$/.test(this.act.name)) this.act = null;
+    const loose = !this.act || /^(dodge|guard|parry|bow|wave)$/.test(this.act.name);
+    const flier = this.foe(12)?.def.flying;
     this.fireT = Math.max(0, this.fireT - dt);
     if (this.mode === 'fly' || this.mode === 'swim') {
       if (want && this.fireT <= 0) {
@@ -867,11 +1158,13 @@ export class Player implements Actor {
         this.bolt();
         this.fireT = this.mode === 'swim' ? 0.36 : 0.3;
       }
-    } else if (want) {
+    } else if (click && !this.art && !flier && (this.mode === 'air' || this.mode === 'glide') && this.act?.name !== 'stoop' && this.pos.y - world.ground(this.pos.x, this.pos.z, this.pos.y + 0.1, this.wade) > HIGH) this.stoop();
+    else if (want && this.act?.name !== 'stoop') {
       // One click is one blow. Holding the button keeps them coming.
       if (swinging) this.queued ||= click || this.act!.t > 0.5;
-      else if ((!this.act || this.act.name === 'dodge') && this.mode !== 'sit') {
-        const t = g.enemies.pick(this.pos, this.yaw, 20);
+      else if (loose && (click || !this.guarding) && this.mode !== 'sit') {
+        if (this.guarding) this.lower();
+        const t = this.foe(20);
         const reach = t ? Math.abs(t.pos.y - this.pos.y) : 0;
         if (t && reach > 2.4 && !this.canStep) {
           if (this.fireT <= 0) {
@@ -881,13 +1174,19 @@ export class Player implements Actor {
             this.fireT = 0.32;
           }
         } else {
-          this.combo = this.comboT > 0 ? (this.combo + 1) % COMBO.length : 0;
+          // Whoever has just turned a blow answers it with the point.
+          this.riposte = this.answer > 0;
+          this.combo = this.riposte ? 3 : this.comboT > 0 ? (this.combo + 1) % COMBO.length : 0;
+          this.answer = 0;
           this.swing();
         }
       }
     }
     if (this.act) {
       this.act.e += dt;
+      if (this.act.loop) this.act.e %= this.act.dur;
+      // Point down until there is ground.
+      if (this.act.name === 'stoop') this.act.e = this.mode === 'air' ? Math.min(this.act.e, this.act.dur * 0.98) : this.act.dur;
       this.act.t = clamp(this.act.e / this.act.dur);
       if (this.act.name.startsWith('slash') && !this.hitDone) {
         const c = COMBO[this.combo];
@@ -992,11 +1291,14 @@ export class Player implements Actor {
       g.vfx.paint(this.orbit, REALMS[s.realm].color, t);
       if (this.arrayT <= 0) this.arraySwords.forEach((m) => (m.visible = false));
     }
-    this.target = g.enemies.pick(this.pos, this.aloft ? g.cam.yaw : this.yaw, this.aloft ? 42 : this.canStep ? 24 : 18);
+    this.target = this.lock ?? g.enemies.pick(this.pos, this.aloft ? g.cam.yaw : this.yaw, this.aloft ? 42 : this.canStep ? 24 : 18);
 
     // Standing on nothing looks like standing.
     const hover = this.mode === 'void';
-    this.human.animate(dt, { mode: this.mode === 'void' ? 'ground' : this.mode, speed: this.speed, vy: hover ? 0 : this.vel.y, act: this.act, ground: hover ? this.level : this.under, swim: { lie: this.lie, ph: this.stroke, quick: this.quick } });
+    const { jolt } = this.human.rig;
+    jolt.off();
+    this.human.animate(dt, { mode: this.mode === 'void' ? 'ground' : this.mode, speed: this.speed, vy: hover ? 0 : this.vel.y, whirl: this.whirl, act: this.act, ground: hover ? this.level : this.under, swim: { lie: this.lie, ph: this.stroke, quick: this.quick } });
+    jolt.put(g.raw, 0);
     this.place(dt);
   }
 
@@ -1034,6 +1336,7 @@ export class Player implements Actor {
       if (this.mode === 'ground') g.vfx.stroke.gust(C.copy(this.pos), 0.8, '#d9d2bd', 16);
     }
     let hits = 0;
+    if (last) this.cut.set(0, -1, 0);
     if (this.canStep) {
       const e = this.distant && !this.distant.dead ? this.distant : null;
       const at = new THREE.Vector3();
@@ -1062,7 +1365,8 @@ export class Player implements Actor {
       } else if (a > 1.5 && !near && !round) continue;
       if (e === this.distant) continue;
       this.gash(e, point ? 0.1 : c.roll, c.dir);
-      this.strike(e, c.mult, last);
+      // The point goes in and on; an edge goes across.
+      this.strike(e, c.mult * (this.riposte ? 1.3 : 1), last || this.riposte, point ? dir : this.cut);
       hits++;
     }
     if (hits) {
@@ -1090,7 +1394,8 @@ export class Player implements Actor {
     // From Foundation Establishment on, such a runner does not break the surface of water, as long as the spirit lasts.
     this.wade = !(state.s.realm > 0 && this.sprint > 0.7 && this.spirit > 1);
     const top = (this.sprint > 0.7 ? 11.5 + state.s.realm * 1.2 : 6.6) * (this.wade ? 1 - 0.45 * clamp(this.wet / 1.3) : 1);
-    const slow = this.act && this.act.name !== 'dodge' && this.act.name !== 'hurt' ? 0.22 : 1;
+    const slow = this.guarding ? 0.4 : this.act && this.act.name !== 'dodge' && this.act.name !== 'hurt' ? 0.22 : 1;
+    const stoops = this.act?.name === 'stoop';
     if (this.mode === 'sit') mag = 0;
     const glide = this.mode === 'glide';
     const tx = mx * (glide ? 11 : top) * slow;
@@ -1098,7 +1403,7 @@ export class Player implements Actor {
     const k = grounded ? (mag > 0.1 ? 11 : 15) : glide ? 2.6 : 4;
     this.vel.x = damp(this.vel.x, tx, k, dt);
     this.vel.z = damp(this.vel.z, tz, k, dt);
-    if (mag > 0.12 && !this.act?.name.startsWith('slash')) this.yaw = dampAngle(this.yaw, Math.atan2(mx, mz), 13, dt);
+    this.look(mx, mz, mag, 13, dt);
     if (g.cam.talk && this.mode === 'ground') {
       // Face to face, and not nose to nose.
       g.cam.talk.getWorldPosition(A).sub(this.pos);
@@ -1107,7 +1412,7 @@ export class Player implements Actor {
       if (Math.hypot(A.x, A.z) < APART) [this.vel.x, this.vel.z] = [-Math.sin(to) * 1.2, -Math.cos(to) * 1.2];
     }
 
-    if (this.mode !== 'sit' && (grounded || this.jumps < 2) && input.take('jump')) {
+    if (this.mode !== 'sit' && !stoops && (grounded || this.jumps < 2) && input.take('jump')) {
       if (grounded) {
         this.vel.y = 9.6;
         this.mode = 'air';
@@ -1118,11 +1423,23 @@ export class Player implements Actor {
         this.mode = 'air';
         this.jumps = 2;
         g.audio.play('jump');
+        this.whirl = 0;
         g.vfx.ring(A.copy(this.pos), '#d8f6ee', 1.9, 0.4);
-        g.vfx.burst(this.pos, '#eafff8', { n: 10, speed: 2.5, size: 0.35, grav: 1 });
+        g.vfx.burst(this.pos, '#e4f2ee', { n: 9, speed: 2.8, up: 0.2, size: 0.5, life: 0.5, dust: true });
       }
     }
-    if (this.mode === 'air' || this.mode === 'glide') {
+    if (stoops) {
+      this.mode = 'air';
+      this.hang -= dt;
+      if (this.hang > 0) this.vel.y = damp(this.vel.y, 0, 14, dt);
+      else {
+        this.vel.y = -STOOP;
+        const t = this.prey && !this.prey.dead ? this.prey : null;
+        const [dx, dz] = t ? [t.pos.x - this.pos.x, t.pos.z - this.pos.z] : [0, 0];
+        const d = Math.hypot(dx, dz), v = d > 0.6 ? Math.min(26, d / Math.max(0.05, (this.pos.y - (t?.pos.y ?? 0)) / STOOP)) : 0;
+        [this.vel.x, this.vel.z] = d > 0.01 ? [(dx / d) * v, (dz / d) * v] : [0, 0];
+      }
+    } else if (this.mode === 'air' || this.mode === 'glide') {
       this.mode = input.held.has('jump') && this.vel.y < 0 && this.jumps >= 1 ? 'glide' : 'air';
       this.vel.y -= (this.mode === 'glide' ? 10 : 25) * dt;
       if (this.mode === 'glide') this.vel.y = Math.max(this.vel.y, -2.1);
@@ -1181,8 +1498,14 @@ export class Player implements Actor {
       this.pos.y += this.vel.y * dt;
       if (this.pos.y <= h) {
         this.pos.y = h;
-        if (this.wet > 0.15) this.splash(-this.vel.y * 0.6);
-        else if (this.vel.y < -16) {
+        const v = -this.vel.y;
+        if (this.wet > 0.15) this.splash(v * 0.6);
+        else if (!wet && v > 8 && v < 16) g.vfx.burst(A.copy(this.pos).setY(h), '#cfc3a4', { n: 7, speed: 2.6, up: 0.5, size: 0.55, life: 0.55, spread: 0.15, dust: true });
+        if (stoops && this.wet < 1.2) {
+          [this.mode, this.jumps] = ['ground', 0];
+          this.crash();
+        } else if (this.wet <= 0.15 && this.vel.y < -16) {
+          g.vfx.stroke.gust(A.copy(this.pos).setY(h), 0.9, '#d9d2bd', 16);
           g.vfx.ring(A.copy(this.pos).setY(h + 0.1), '#e9e2cc', 2.6, 0.4);
           g.shake = Math.max(g.shake, 0.2);
           g.audio.play('slam');
@@ -1216,7 +1539,7 @@ export class Player implements Actor {
       g.world.ripple(this.pos.x, this.pos.z, 0.55);
       g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 0.05), '#e6fbff', { n: 9, speed: 1.7, up: 1.7, size: 0.055, life: 0.4, grav: 1 });
     }
-    if (this.mode === 'ground' && this.speed > 8 && !this.wet && !wet && rnd.chance(dt * 14)) g.vfx.mote(this.pos.x, this.pos.y + 0.1, this.pos.z, '#d8ccaa', 0.4, 0.5, 0.5);
+    if (this.mode === 'ground' && this.speed > 8 && !this.wet && !wet && rnd.chance(dt * 14)) g.vfx.puff(this.pos.x + rnd.range(-0.15, 0.15), this.pos.y + 0.1, this.pos.z + rnd.range(-0.15, 0.15), this.vel.x * 0.12, rnd.range(0.3, 0.9), this.vel.z * 0.12, '#cfc3a4', rnd.range(0.45, 0.8), rnd.range(0.5, 0.9), 2.2);
   }
 
   /** Water thrown up by something that hits it `v` metres a second fast. */
@@ -1252,6 +1575,7 @@ export class Player implements Actor {
     g.state.s.hp -= g.state.maxHp * 0.09 * dt;
     if ((this.burn -= dt) < 0) {
       this.burn = 0.42;
+      this.human.rig.fx.uFlashC.value.set('#ff8a3c');
       this.human.rig.fx.uFlash.value = 0.55;
       g.audio.play('burn');
       g.ui.hurt();
@@ -1285,6 +1609,7 @@ export class Player implements Actor {
       this.calm = 0;
       g.audio.play('hurt');
       g.ui.hurt();
+      this.human.rig.fx.uFlashC.value.set('#a8e4ff');
       this.human.rig.fx.uFlash.value = 0.5;
       g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 1.4), '#dff6ff', { n: 12, speed: 0.8, up: 1, size: 0.1, life: 1.2, grav: -0.15, drag: 2 });
       if (g.state.s.hp <= 0) this.die();
@@ -1452,6 +1777,12 @@ export class Player implements Actor {
     return this.lie * clamp(Math.atan2(-this.vel.y, Math.max(0.9, Math.hypot(this.vel.x, this.vel.z))), -1.25, 1.25);
   }
 
+  /** Turns the way he goes, but keeps his face to the enemy while the guard is up. */
+  private look(mx: number, mz: number, mag: number, k: number, dt: number) {
+    const t = this.target;
+    if (this.guarding && t && t.pos.distanceTo(this.pos) < 14) this.yaw = dampAngle(this.yaw, Math.atan2(t.pos.x - this.pos.x, t.pos.z - this.pos.z), 13, dt);
+    else if (mag > 0.12 && this.act?.name !== 'stoop' && !this.act?.name.startsWith('slash')) this.yaw = dampAngle(this.yaw, Math.atan2(mx, mz), k, dt);
+  }
   /** On foot, on nothing. Space rises, the diving key sinks, and touching the ground is landing. */
   private hover(dt: number, mx: number, mz: number, mag: number) {
     const { g } = this;
@@ -1464,7 +1795,7 @@ export class Player implements Actor {
     this.vel.x = damp(this.vel.x, mx * top, 6, dt);
     this.vel.z = damp(this.vel.z, mz * top, 6, dt);
     this.vel.y = damp(this.vel.y, vy, 6, dt);
-    if (mag > 0.12 && !this.act?.name.startsWith('slash')) this.yaw = dampAngle(this.yaw, Math.atan2(mx, mz), 11, dt);
+    this.look(mx, mz, mag, 11, dt);
     if (this.dashT > 0) {
       this.dashT -= dt;
       this.pos.addScaledVector(this.dashV, dt);
@@ -1608,7 +1939,7 @@ export class Player implements Actor {
     q.visible = this.gone <= 0;
     q.rotation.order = 'YXZ';
     const pitch = fly ? clamp(-this.vel.y / Math.max(20, this.flySpeed), -0.6, 0.6) * 0.75 : swim ? this.tilt : 0;
-    q.rotation.set(lerp(q.rotation.x, pitch, 1 - Math.exp(-(swim ? 5 : 7) * dt)), this.facing.to(this.yaw, 26, 26, dt) + turnOf(this.act?.name, this.act?.t ?? 0), this.bank);
+    q.rotation.set(lerp(q.rotation.x, pitch, 1 - Math.exp(-(swim ? 5 : 7) * dt)), this.facing.to(this.yaw, 26, 26, dt) + turnOf(this.act?.name, this.act?.t ?? 0) + whirlOf(this.whirl), this.bank);
     this.afloat = damp(this.afloat, swim ? 1 : 0, 9, dt);
     if (this.afloat > 0.01) {
       // A swimmer turns about the middle of the body, not about the feet.
@@ -1686,6 +2017,11 @@ export class CamRig {
     this.stageT = sec;
   }
   private wide = 58;
+  /** In a fight the eye stands a little to the right of the hero, so that whoever is in front of him can be seen. */
+  private beside = 0;
+  /** How far the mouse has just been flicked, to look to another enemy. */
+  private flick = 0;
+  private flicked = 0;
   private hard = true;
   private shakeT = 0;
   /** When set, the camera frames a conversation partner instead. */
@@ -1740,7 +2076,20 @@ export class CamRig {
     const { g, cam } = this;
     const p = g.player;
     const i = g.input;
-    this.yaw -= i.lookX;
+    const watch = this.talk ? null : p.lock;
+    this.flicked -= dt;
+    if (watch) {
+      // The eye stays on one enemy. A flick to the side finds the next.
+      this.flick = damp(this.flick, 0, 9, dt) + i.lookX;
+      if (Math.abs(this.flick) > 0.42 && this.flicked <= 0) {
+        p.shift(Math.sign(this.flick));
+        [this.flick, this.flicked] = [0, 0.35];
+      }
+      const [dx, dz] = [watch.pos.x - p.pos.x, watch.pos.z - p.pos.z], d = Math.hypot(dx, dz);
+      if (d > 0.5) this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 7 * smooth(0.5, 3, d), dt);
+      const drop = Math.atan2(this.focus.y - watch.pos.y - watch.radius, Math.max(3, d));
+      this.pitch = damp(this.pitch, clamp(0.24 + drop * 0.5, -0.4, 0.9), 2.2, dt);
+    } else this.yaw -= i.lookX;
     this.pitch = clamp(this.pitch + i.lookY * 0.8, -0.72, 1.2);
     this.dist = clamp(this.dist + i.zoom * 0.7, 3.2, 14);
     const fly = p.aloft;
@@ -1749,7 +2098,7 @@ export class CamRig {
     const portrait = cam.aspect < 1;
     const swim = p.mode === 'swim';
     this.stageT -= dt;
-    const want = this.dist + (this.stageT > 0 ? this.stageK : 0) + (g.arts.giant ? 4 : 0) + (p.mode === 'fly' ? 2.4 : fly ? 1.4 : 0) + (p.mode === 'sit' ? -1.2 : 0) + (swim ? 0.6 : 0) + (portrait ? 1.2 : 0) + g.enemies.bossNear * 2.5;
+    const want = this.dist + (this.stageT > 0 ? this.stageK : 0) + (g.arts.giant ? 4 : 0) + (p.mode === 'fly' ? 2.4 : fly ? 1.4 : 0) + 1.1 * this.beside + (p.mode === 'sit' ? -1.2 : 0) + (swim ? 0.6 : 0) + (portrait ? 1.2 : 0) + g.enemies.bossNear * 2.5;
     this.d = this.hard ? want : damp(this.d, want, 3, dt);
     A.copy(p.pos).setY(p.pos.y + (p.mode === 'sit' ? 0.9 : swim ? 1.15 : 1.5));
     if (this.hard) this.focus.copy(A);
@@ -1785,6 +2134,14 @@ export class CamRig {
     let d = this.d;
     // Pull in rather than clip through a slope or a wall.
     const near = g.world.solidsNear(this.focus, this.d);
+    const fight = p.mode === 'ground' || p.mode === 'air' ? p.calm < 4 || !!p.lock : false;
+    this.beside = damp(this.beside, fight && !portrait && !this.hard ? 1 : 0, fight ? 2.6 : 1.4, dt);
+    // Aside, unless a wall is there.
+    let aside = 0.72 * this.beside;
+    while (aside > 0.05 && walled(near, this.focus.x - Math.cos(this.yaw) * aside, this.focus.y, this.focus.z + Math.sin(this.yaw) * aside)) aside -= 0.18;
+    aside = Math.max(0, aside);
+    this.focus.x -= Math.cos(this.yaw) * aside;
+    this.focus.z += Math.sin(this.yaw) * aside;
     const isles = ISLES.filter((q) => Math.abs(this.focus.y - q.top) < 220 && Math.hypot(this.focus.x - q.x, this.focus.z - q.z) < q.r * 1.15 + this.d);
     for (let k = 1; k <= 16; k++) {
       const q = (this.d * k) / 16;
@@ -1814,6 +2171,9 @@ export class CamRig {
     const room = Math.max(0, cam.position.distanceTo(this.focus) * 0.4 - 1.75);
     C.copy(this.focus).setY(this.focus.y + 0.25 + Math.min(this.up, room));
     cam.lookAt(C);
+    // It is only lent to the picture: what follows the hero stays with the hero.
+    this.focus.x += Math.cos(this.yaw) * aside;
+    this.focus.z -= Math.sin(this.yaw) * aside;
     const base = portrait ? 72 : 58;
     this.wide = damp(this.wide, base + clamp((p.speed - 7) / 40) * 20, this.hard ? 99 : 3, dt);
     this.punch = Math.max(0, this.punch - dt * 2.6);

@@ -203,7 +203,7 @@ type Pad = Extract<PadMsg, { t: 'b' }>['b'];
 /** Name, picture, caption, then where on the fan round the sword button: angle in degrees, distance and size in hundredths of the short side. */
 const PADS: [Pad, string, string, number, number, number][] = [
   ['attack', 'sword', 'Strike', 0, 0, 27], ['dodge', 'dodge', 'Dodge', 182, 25, 17], ['s0', 'crescent', '', 137, 26, 17], ['jump', 'jump', 'Jump', 92, 25, 17],
-  ['heal', 'pill', 'Heal', 177, 43, 14.5], ['s1', 'rain', '', 152, 44, 15.5], ['s2', 'array', '', 128, 45, 15.5], ['s3', 'palm', '', 105, 44, 15.5], ['fly', 'fly', 'Ride', 82, 43, 15.5],
+  ['guard', 'shield', 'Guard', 177, 43, 14.5], ['heal', 'pill', 'Heal', 165, 59, 13.5], ['s1', 'rain', '', 152, 44, 15.5], ['s2', 'array', '', 128, 45, 15.5], ['s3', 'palm', '', 105, 44, 15.5], ['fly', 'fly', 'Ride', 82, 43, 15.5],
 ];
 /** Ten arts do not fit under one thumb: four buttons show them page by page. */
 const SLOTS = ['s0', 's1', 's2', 's3'];

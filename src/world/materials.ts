@@ -516,7 +516,11 @@ function uberEdit(toon: boolean, leaf = false) {
         totalEmissiveRadiance += mix(kGem, vec3(1.0), 0.4) * pow(1.0 - cn, 3.6) * 0.8;
         if (cd < 4.2 && fract(sin(dot(floor(gl_FragCoord.xy * 0.5), vec2(12.9898, 78.233))) * 43758.5453) > smoothstep(1.4, 4.2, cd)) discard;
       }
-      totalEmissiveRadiance += uFlashC * uFlash;`,
+      if (uFlash > 0.0) {
+        // Struck: light runs along the edges of the body and lifts its own colours, so that the movement under it can still be read.
+        float fE = 1.0 - abs(dot(normal, normalize(vViewPosition)));
+        totalEmissiveRadiance += (uFlashC * (0.05 + 0.95 * fE * fE) + diffuseColor.rgb * uFlashC * 0.45) * uFlash;
+      }`,
     );
     if (toon) {
       s.fragmentShader = s.fragmentShader.replace(

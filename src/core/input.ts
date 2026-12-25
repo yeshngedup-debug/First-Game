@@ -3,7 +3,7 @@ import type { Act, Keys } from './keys';
 /** Radians the view turns for each step of the mouse, before the player's own setting. */
 const TURN = 0.0023;
 /** Presses that come a moment too early still count, for this many seconds. */
-const EARLY: Partial<Record<Act, number>> = { attack: 0.16, dodge: 0.16, jump: 0.14, s0: 0.2, s1: 0.2, s2: 0.2, s3: 0.2, s4: 0.2, s5: 0.2, s6: 0.2, s7: 0.2, s8: 0.2, s9: 0.2, fly: 0.2 };
+const EARLY: Partial<Record<Act, number>> = { attack: 0.16, dodge: 0.16, guard: 0.12, jump: 0.14, s0: 0.2, s1: 0.2, s2: 0.2, s3: 0.2, s4: 0.2, s5: 0.2, s6: 0.2, s7: 0.2, s8: 0.2, s9: 0.2, fly: 0.2 };
 
 /** Keyboard and mouse, or a phone in their place. The game only ever hears about actions. */
 export class Input {
@@ -91,7 +91,7 @@ export class Input {
     });
     addEventListener('keydown', (e) => {
       const t = e.target as HTMLElement;
-      if (t instanceof HTMLInputElement && t.type === 'text' && e.code !== 'Escape') return;
+      if (t instanceof HTMLInputElement && /^(text|password)$/.test(t.type) && e.code !== 'Escape') return;
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       this.mark('keys');
       const acts = this.keys.acts(e.code);

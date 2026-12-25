@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { load } from '../core/load';
 import { lay, sheet } from './lens';
 import { SKINS, U } from './materials';
+import { pressBook } from './press';
 
 const pics = import.meta.glob<string>('../assets/skins/*.webp', { eager: true, query: '?url', import: 'default' });
 /** Side of the pictures made by art/surfaces.py. */
@@ -31,35 +33,26 @@ function book(size: number, sharp: number) {
   });
 }
 
-/**
- * Loads the photographed surfaces into two books of pages on the graphics card, one page to a surface, `size` pixels square.
- * A page that cannot be read stays blank, and whatever wears it keeps its painted colour.
- */
-export async function loadSkins(renderer: THREE.WebGLRenderer, size: number, done: (part: number) => void = () => {}) {
-  const sharp = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  const books = [book(size, sharp), book(size, sharp)];
-  const blank = [new THREE.Vector4(0.5, 0.5, 0.5, 1), new THREE.Vector4(0.5, 0.5, 0.85, 0.5)];
+async function read(name: string) {
+  const url = pics[`../assets/skins/${name}.webp`];
+  if (!url) throw new Error('no such picture');
+  return load(url, 'blob');
+}
+/** The colours (0) or the leans (1) of all surfaces, drawn page by page. A page that cannot be read stays blank, and whatever wears it keeps its painted colour. */
+async function drawn(renderer: THREE.WebGLRenderer, b: 0 | 1, size: number, sharp: number, one: () => void) {
+  const to = book(size, sharp);
   // Smaller sizes of a page are drawn once, after the last page is in.
-  for (const b of books) b.texture.generateMipmaps = false;
-  const page = (b: number, k: number, mat: THREE.ShaderMaterial) => lay(renderer, mat, books[b], k);
-  for (let k = 0; k < SKINS.length; k++)
-    for (const b of [0, 1]) {
-      plain.uniforms.uInk.value = blank[b];
-      page(b, k, plain);
-    }
-  const todo = SKINS.flatMap((name, k) => [[name, k, 0], [name, k, 1]] as [string, number, number][]);
-  let had = 0;
-  const all = todo.length;
+  to.texture.generateMipmaps = false;
+  const page = (k: number, mat: THREE.ShaderMaterial) => lay(renderer, mat, to, k);
+  plain.uniforms.uInk.value = b ? new THREE.Vector4(0.5, 0.5, 0.85, 0.5) : new THREE.Vector4(0.5, 0.5, 0.5, 1);
+  for (let k = 0; k < SKINS.length; k++) page(k, plain);
+  const todo = [...SKINS.entries()];
   await Promise.all(
     Array.from({ length: 4 }, async () => {
       for (let q; (q = todo.shift()); ) {
-        const [name, k, b] = q;
+        const [k, name] = q;
         try {
-          const url = pics[`../assets/skins/${name}-${b ? 'd' : 'c'}.webp`];
-          if (!url) throw new Error('no such picture');
-          const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
-          if (!res.ok) throw new Error(`${res.status}`);
-          const map = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+          const map = await createImageBitmap(await read(`${name}-${b ? 'd' : 'c'}`), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
           const t = new THREE.Texture(map);
           t.generateMipmaps = false;
           t.minFilter = t.magFilter = THREE.NearestFilter;
@@ -67,28 +60,36 @@ export async function loadSkins(renderer: THREE.WebGLRenderer, size: number, don
           t.needsUpdate = true;
           u.tFrom.value = t;
           u.uEvery.value = FULL / size;
-          page(b, k, b ? form : tint);
+          page(k, b ? form : tint);
           t.dispose();
           map.close();
         } catch (e) {
           console.warn(`Surface ${name} was not used:`, e);
         }
-        done(++had / all);
+        one();
       }
     }),
   );
   // Drawing nothing into the first page is enough to have the smaller sizes made for all of them.
   const was = renderer.autoClear;
   renderer.autoClear = false;
-  for (const b of books) {
-    b.texture.generateMipmaps = true;
-    renderer.setRenderTarget(b, 0);
-    renderer.render(new THREE.Group(), new THREE.Camera());
-  }
+  to.texture.generateMipmaps = true;
+  renderer.setRenderTarget(to, 0);
+  renderer.render(new THREE.Group(), new THREE.Camera());
   renderer.autoClear = was;
   renderer.setRenderTarget(null);
+  return to.texture as THREE.Texture;
+}
+
+/** Loads the photographed surfaces into two books of pages on the graphics card, one page to a surface, `size` pixels square. */
+export async function loadSkins(renderer: THREE.WebGLRenderer, size: number, done: (part: number) => void = () => {}) {
+  const sharp = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  let had = 0;
+  const one = () => done(Math.min(1, ++had / (2 * SKINS.length)));
+  // The leans stay as they are: their four numbers have nothing to do with each other, and pressed they would make the ground blocky.
+  const [colours, leans] = await Promise.all([pressBook(SKINS.map((name) => () => read(`${name}-c`)), size, { holds: 'plain', turn: true, every: FULL / size, sharp }, one).then((t) => t ?? drawn(renderer, 0, size, sharp, one)), drawn(renderer, 1, size, sharp, one)]);
   const old = [U.uSkinC.value, U.uSkinD.value];
-  U.uSkinC.value = books[0].texture;
-  U.uSkinD.value = books[1].texture;
+  U.uSkinC.value = colours;
+  U.uSkinD.value = leans;
   old.forEach((t) => t.dispose());
 }

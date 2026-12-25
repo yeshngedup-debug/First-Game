@@ -40,7 +40,7 @@ console.log('A phone that opens the game');
 }
 
 console.log('From the title into the world, by keyboard alone');
-await page.goto(`${ORIGIN}/?debug`);
+await page.goto(`${ORIGIN}/?debug&solo`);
 await page.waitForSelector('.title', { timeout: 90000 });
 await run(() => { game.opts.quality = 0; game.applyOpts(); });
 await wait(300);
@@ -50,7 +50,8 @@ await run(() => document.activeElement?.blur());
 await key('Enter');
 ok('Enter begins', await until(() => !!document.querySelector('.who')));
 await key('Enter');
-ok('Enter again steps through the gate', await until(() => game.started, 8000));
+// The gate opens once the houses stand.
+ok('Enter again steps through the gate', await until(() => game.started, 60000));
 await until(() => game.input.enabled, 8000);
 await wait(400);
 
@@ -59,6 +60,8 @@ const at = () => run(() => ({ x: game.player.pos.x, y: game.player.pos.y, z: gam
 let locked = await run(() => !!document.pointerLockElement);
 if (!locked) { await page.mouse.click(700, 380); locked = await until(() => !!document.pointerLockElement, 3000); }
 ok('the mouse belongs to the view', locked);
+// Right after the gate the game meets everything for the first time and halts now and then. The walk is measured once it runs evenly.
+await run(() => Promise.race([new Promise((r) => setTimeout(r, 8000)), new Promise((r) => { let [n, was] = [0, performance.now()]; const f = (t) => { n = t - was < 50 ? n + 1 : 0; was = t; if (n > 30) r(); else requestAnimationFrame(f); }; requestAnimationFrame(f); })]));
 let a = await at();
 await hold('KeyW', 900);
 let b = await at();

@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { load } from '../core/load';
 import type { BoneDef } from '../entities/rig';
 import { GLSL_CLIFF, GLSL_LAMP, GLSL_SKIN, inject, page, patch, type Skinned } from './materials';
+import { picture } from './press';
 
 /** Where each model file lies. */
 export const MODELS = import.meta.glob<string>(['../assets/*.glb', '!../assets/{pine,bamboo,maple,blossom,snowpine,ginkgo}.glb'], { query: '?url', import: 'default', eager: true });
@@ -107,21 +109,45 @@ function grainOf(from: THREE.BufferGeometry, to: THREE.BufferGeometry) {
   }
 }
 
-/** A picture that the graphics card has taken need not stay unpacked in memory as well: a large one is 64 MB. */
-export function spend(t: THREE.Texture) {
-  t.onUpdate = () => {
-    if (t.image instanceof ImageBitmap) t.image.close();
-    t.onUpdate = null;
-  };
-  return t;
+interface Sheets {
+  textures?: { source?: number; extensions?: { EXT_texture_webp?: { source: number } } }[];
+  images?: { bufferView?: number; mimeType?: string }[];
+  bufferViews?: { byteOffset?: number; byteLength: number }[];
+  materials?: { normalTexture?: { index: number }; pbrMetallicRoughness?: { baseColorTexture?: { index: number } } }[];
+}
+interface Parcel {
+  file: ArrayBuffer;
+  /** Its pictures, already on their way through the press. */
+  pics: Promise<THREE.Texture>[];
+}
+/** Fetches a GLB and has its pictures pressed while the rest is unpacked. For `late` see `picture`. */
+async function send(url: string, late: boolean): Promise<Parcel> {
+  const file = await load(url, 'arraybuffer');
+  const size = new DataView(file).getUint32(12, true);
+  const { textures = [], images = [], materials = [], bufferViews = [] } = JSON.parse(new TextDecoder().decode(new Uint8Array(file, 20, size))) as Sheets;
+  const paint = new Set(materials.map((m) => m.pbrMetallicRoughness?.baseColorTexture?.index));
+  const lean = new Set(materials.map((m) => m.normalTexture?.index));
+  const pics = textures.map((t, i) => {
+    const pic = images[t.extensions?.EXT_texture_webp?.source ?? t.source!];
+    const { byteOffset = 0, byteLength } = bufferViews[pic.bufferView!];
+    const bytes = new Uint8Array(file, 28 + size + byteOffset, byteLength);
+    // The long head of a WebP file (VP8X) tells whether it has an outline.
+    const clear = bytes[15] === 88 && (bytes[20] & 16) > 0;
+    const made = picture(new Blob([bytes], { type: pic.mimeType }), paint.has(i) ? { holds: clear ? 'clear' : 'paint', sharp: 4 } : { holds: lean.has(i) ? 'lean' : 'plain' }, late);
+    made.catch(() => {});
+    return made;
+  });
+  return { file, pics };
 }
 /** Reads a GLB. */
-export async function unpack(file: ArrayBuffer): Promise<THREE.Group> {
-  const { scene } = await new GLTFLoader().parseAsync(file, '');
-  scene.traverse((o) => {
-    for (const m of [(o as THREE.Mesh).material ?? []].flat()) for (const v of Object.values(m)) if ((v as THREE.Texture | null)?.isTexture) spend(v as THREE.Texture);
+export async function unpack(url: string, late = false): Promise<THREE.Group> {
+  const { file, pics } = await send(url, late);
+  const loader = new GLTFLoader().register((parser) => {
+    // The loader would open pictures of this kind by itself before asking anybody.
+    for (const t of (parser.json as Sheets).textures ?? []) delete t.extensions;
+    return { name: 'pressed', loadTexture: (i: number) => pics[i] };
   });
-  return scene;
+  return (await loader.parseAsync(file, '')).scene;
 }
 
 /**
@@ -129,12 +155,10 @@ export async function unpack(file: ArrayBuffer): Promise<THREE.Group> {
  * Without a height it keeps the size and origin it was made with.
  * Gives null when the file is missing, broken or slow, so the caller can build its own shape instead.
  */
-export async function loadModel(url: string | undefined, height = 0, turn = 0): Promise<Model | null> {
+export async function loadModel(url: string | undefined, height = 0, turn = 0, late = false): Promise<Model | null> {
   if (!url) return null;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
-    if (!res.ok) throw new Error(`${res.status}`);
-    const scene = await unpack(await res.arrayBuffer());
+    const scene = await unpack(url, late);
     scene.updateMatrixWorld(true);
     const parts: THREE.BufferGeometry[] = [];
     const light: THREE.BufferGeometry[] = [];
@@ -181,7 +205,6 @@ export async function loadModel(url: string | undefined, height = 0, turn = 0): 
     }
     const from = src as THREE.MeshStandardMaterial | null;
     const map = from?.map ?? null;
-    if (map) map.anisotropy = 4;
     return { geo, far, mat: paintedMat(map, from?.color ?? new THREE.Color(1, 1, 1)) };
   } catch (e) {
     console.warn(`Model ${url} was not used:`, e);
@@ -212,12 +235,10 @@ export interface Kit {
 }
 
 /** Loads a set made by `finish_set` in art/kit.py. Copies of a shape are joined, so each piece is one draw. Null if the file is no good. */
-export async function loadKit(url: string | undefined, grit = false): Promise<Kit | null> {
+export async function loadKit(url: string | undefined, grit = false, late = false): Promise<Kit | null> {
   if (!url) return null;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
-    if (!res.ok) throw new Error(`${res.status}`);
-    const scene = await unpack(await res.arrayBuffer());
+    const scene = await unpack(url, late);
     scene.updateMatrixWorld(true);
     const parts = new Map<string, THREE.BufferGeometry[]>();
     const notes = new Map<string, Notes>();
@@ -270,7 +291,6 @@ export async function loadKit(url: string | undefined, grit = false): Promise<Ki
     const pieces = new Map<string, Piece>();
     for (const name of parts.keys()) if (!/_(far|lit)$/.test(name)) pieces.set(name, { geo: whole(name)!, far: whole(`${name}_far`), lit: whole(`${name}_lit`), notes: notes.get(name) ?? {} });
     if (!pieces.size) throw new Error('no shapes inside');
-    if (map) (map as THREE.Texture).anisotropy = 4;
     return { mat: paintedMat(map, new THREE.Color(1, 1, 1), grit), pieces };
   } catch (e) {
     console.warn(`Models ${url} were not used:`, e);
@@ -286,9 +306,7 @@ export async function loadKit(url: string | undefined, grit = false): Promise<Ki
 export async function loadCreature(url: string | undefined, needs: string[]): Promise<Creature | null> {
   if (!url) return null;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
-    if (!res.ok) throw new Error(`${res.status}`);
-    const scene = await unpack(await res.arrayBuffer());
+    const scene = await unpack(url);
     scene.updateMatrixWorld(true);
     const skins: THREE.SkinnedMesh[] = [];
     scene.traverse((o) => (o as THREE.SkinnedMesh).isSkinnedMesh && skins.push(o as THREE.SkinnedMesh));
@@ -369,7 +387,6 @@ export async function loadCreature(url: string | undefined, needs: string[]): Pr
     const sheet = scene.getObjectByName('face') as THREE.Mesh | undefined;
     const neck = at.get('head');
     const face = sheet?.isMesh && neck ? sheet.geometry.clone().applyMatrix4(sheet.matrixWorld).translate(-neck.x, -neck.y, -neck.z) : undefined;
-    map.anisotropy = 4;
     const more = mane ?? crown;
     return { geo, alpha: more ? mergeGeometries([geo, part(more)]) : geo, ink, bones, map, relief, stuff, face };
   } catch (e) {

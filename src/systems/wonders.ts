@@ -329,7 +329,8 @@ export class Wonders {
     const { g } = this;
     const berth = PASSAGES.find((q) => q[0] === id);
     if (!berth || !g.state.pay({ stone: berth[1] })) return false;
-    g.sky.time = (g.sky.time + 0.4) % 1;
+    // In the shared world there is one sun for everybody, and it waits for nobody's voyage.
+    if (!g.realm.on) g.sky.time = (g.sky.time + 0.4) % 1;
     const s = SHRINES.find((q) => q.id === id)!;
     g.player.sit(false);
     g.player.teleport(s.x + 2.6, s.z + 2.6, s.sky ? s.sky + 6 : 0);

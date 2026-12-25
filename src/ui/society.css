@@ -1,0 +1,117 @@
+/* Other people: chat, team, questions, names over heads, and their pages in the scroll. */
+
+/* What is said. The newest line lies at the bottom, older ones climb and fade. */
+.chat { position: absolute; left: 2rem; bottom: 1.7rem; width: 29rem; display: grid; gap: 0.5rem; }
+.chat ol { list-style: none; padding: 0.4rem 0.5rem 0.2rem 0; max-height: 11.5rem; display: flex; flex-direction: column-reverse; gap: 0.16rem; overflow: hidden; font-size: 1.06rem; line-height: 1.3; -webkit-mask: linear-gradient(transparent, #000 1.6rem); mask: linear-gradient(transparent, #000 1.6rem); }
+.chat li { flex: none; transition: opacity 1.2s; overflow-wrap: anywhere; animation: slide 0.25s both; --c: #f1ead4; }
+.chat li.old { opacity: 0; }
+.chat i { font-style: normal; font-size: 0.86em; color: var(--c); opacity: 0.78; margin-right: 0.45rem; }
+.chat b { font-weight: 600; color: var(--c); margin-right: 0.45rem; }
+.chat li > * { text-shadow: 0 0 0.24rem rgba(8, 18, 17, 0.95), 0 0.06rem 0.12rem rgba(8, 18, 17, 0.95); }
+.chat .c-near { --c: #ffe2a2; } .chat .c-team { --c: #a5d6ff; } .chat .c-sect { --c: #9fe8cd; } .chat .c-to { --c: #ffbccb; }
+.chat .c-news { color: #ffe2a2; } .chat .c-news.dim { color: var(--dim); } .chat .c-news.bad { color: #ffb3a2; } .chat .c-news.good { color: #c5f7e0; } .chat .c-news.rose { color: #ffc9d3; }
+.chat.open { pointer-events: auto; }
+.chat.open::before { content: ''; position: absolute; inset: -0.4rem -0.8rem -0.6rem -2rem; z-index: -1; background: linear-gradient(90deg, rgba(9, 21, 20, 0.8), rgba(9, 21, 20, 0.62) 70%, transparent); }
+.chat.open ol { max-height: 22rem; overflow-y: auto; }
+.chat.open li.old { opacity: 1; transition-duration: 0.15s; }
+.entry { display: flex; align-items: center; gap: 0.7rem; border-bottom: 0.1rem solid var(--gilt); --c: #f1ead4; }
+.entry b { flex: none; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 1.12rem 'Marcellus', serif; color: var(--c); }
+.entry[data-c=near] { --c: #ffe2a2; } .entry[data-c=team] { --c: #a5d6ff; } .entry[data-c=sect] { --c: #9fe8cd; } .entry[data-c=to] { --c: #ffbccb; }
+.entry input { flex: 1; min-width: 0; height: 2.5rem; border: 0; outline: none; background: none; color: #fffaea; font-size: 1.12rem; text-shadow: inherit; user-select: text; -webkit-user-select: text; }
+.hud.online .feed { bottom: 14.6rem; }
+.hud.online:has(.chat.open) .feed { opacity: 0; }
+
+/* Who travels along. */
+.mates { position: absolute; left: 2rem; top: 13.4rem; width: 14rem; display: grid; gap: 0.6rem; --c: #8cc8ff; }
+.mates li { display: grid; grid-template-columns: 1fr auto; align-items: baseline; column-gap: 0.7rem; }
+.mates b { font: 400 1.14rem/1.2 'Marcellus', serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mates em { font-style: normal; font-size: 0.96rem; color: var(--dim); font-variant-numeric: tabular-nums; }
+.mates span { grid-column: 1 / -1; position: relative; height: 0.42rem; margin-top: 0.14rem; background: rgba(12, 22, 20, 0.72); clip-path: polygon(0 0, 98.5% 0, 100% 50%, 98.5% 100%, 0 100%); }
+.mates i { position: absolute; inset: 0; transform-origin: 0 50%; background: linear-gradient(#a9e0c0, #3c9a78); transition: transform 0.25s; }
+.mates .dao b { color: #ffc4d1; }
+.mates .dao i { background: linear-gradient(#ffc9d6, #cf5f7e); }
+.mates .away { opacity: 0.55; }
+.mates .down em { color: #ff9580; }
+
+/* What somebody asks of the player. */
+.offers { position: absolute; right: 2rem; bottom: 14.5rem; width: 25rem; display: grid; gap: 0.6rem; }
+.offer { position: relative; display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; padding: 0.9rem 1.2rem 1rem; background: linear-gradient(90deg, rgba(12, 25, 23, 0.72), rgba(12, 25, 23, 0.9) 30%); animation: slidein 0.35s both cubic-bezier(0.2, 0.75, 0.25, 1); --c: var(--gilt); }
+.offer p { flex: 1 0 100%; font-size: 1.16rem; line-height: 1.32; text-wrap: pretty; overflow-wrap: anywhere; }
+.offer span { display: flex; align-items: center; gap: 0.5rem; font-size: 1.06rem; }
+.offer i { position: absolute; left: 0; right: 0; bottom: 0; height: 0.2rem; background: var(--c); transform-origin: 100% 50%; }
+.offer.k-dao { --c: var(--rose); } .offer.k-dao p { color: #ffd6df; }
+.offer.k-spar { --c: #ef6a50; } .offer.k-team { --c: #8cc8ff; } .offer.k-sect { --c: var(--jade); }
+@keyframes slidein { from { opacity: 0; transform: translateX(2rem); } }
+
+/* Under the compass, and when the line breaks. */
+.signs { display: grid; justify-items: center; gap: 0.2rem; width: 15.4rem; text-align: center; font-size: 1rem; line-height: 1.28; }
+.signs span { color: var(--dim); }
+/* Blossoms and snow behind it do not swallow the words. */
+.signs .rift, .signs .rain { padding: 0.12rem 1.3rem; background: linear-gradient(90deg, transparent, rgb(8 14 20 / 0.5) 16% 84%, transparent); }
+.signs .rift { color: #ffb0a4; } .signs .rain { color: #b5ffe4; }
+.torn { padding: 0.3rem 1.4rem; font-size: 1.1rem; color: #ffe3a8; background: radial-gradient(ellipse, rgba(12, 22, 20, 0.86), transparent 74%); }
+.boss.duel .rail i { background: linear-gradient(90deg, #b9772c, #ffe2a0); }
+.boss.duel em { height: 0.34rem; width: 62%; }
+.boss.duel em i { background: linear-gradient(#a9e0c0, #3c9a78); }
+
+/* Names over heads. */
+.soul { position: absolute; left: 0; top: 0; display: grid; justify-items: center; will-change: transform; transition: none !important; text-align: center; white-space: nowrap; --n: #fdf6e2; }
+.soul b { font: 400 1.14rem/1.15 'Marcellus', serif; color: var(--n); }
+.soul em { font-style: normal; font-size: 0.94rem; line-height: 1.15; color: var(--c); }
+.soul span { position: relative; width: 5.4rem; height: 0.36rem; margin-top: 0.18rem; background: rgba(12, 22, 20, 0.78); }
+.soul i { position: absolute; inset: 0; transform-origin: 0 50%; background: linear-gradient(#a9e0c0, #3c9a78); }
+.soul.team { --n: #b8dcff; } .soul.dao { --n: #ffc4d1; } .soul.kin { --n: #b5f0d8; }
+.soul.away b { color: var(--dim); }
+.num.other { font-size: 1.16rem; color: #cfe6dc; }
+
+/* The gate. */
+.who.gate { gap: 0.95rem; width: 29rem; }
+.gate label:not(.bring) { display: grid; grid-template-columns: 6rem 1fr; align-items: center; gap: 0.8rem; font-size: 1.16rem; }
+.gate input:not([type=checkbox]) { height: 2.9rem; min-width: 0; padding: 0 0.9rem; border: 0; border-bottom: 0.12rem solid var(--gilt); background: rgba(8, 20, 20, 0.6); color: #fffaea; font: 400 1.24rem 'Marcellus', serif; user-select: text; -webkit-user-select: text; pointer-events: auto; }
+.gate input:not([type=checkbox]):focus { background: rgba(8, 20, 20, 0.82); border-color: #fff0c4; outline: none; }
+.gate .duo { margin-top: 0.4rem; }
+.bring { display: flex; align-items: center; gap: 0.8rem; font-size: 1.12rem; pointer-events: auto; }
+.bring input { width: 1.4rem; height: 1.4rem; accent-color: var(--red); flex: none; }
+.bring small { display: block; font-size: 1rem; color: var(--dim); }
+.who .why { min-height: 1.5rem; color: #ffc1b2 !important; }
+.gate .ways { margin-top: 0; }
+.ways .shut { max-width: 30rem; margin: 0 0 0.6rem 1.3rem; font-size: 1.16rem; color: #ffd9a8; }
+.rest section > p { margin-top: 0.7rem; font-size: 1.16rem; color: var(--dim); }
+
+/* Pages in the scroll. */
+.soulrow .deal { flex-wrap: wrap; justify-content: flex-end; max-width: 21rem; }
+.soulrow .deal .act { min-width: 0; min-height: 2.3rem; padding-inline: 0.8rem; font-size: 1.04rem; }
+.soulrow.dim > :not(.deal) { opacity: 0.6; }
+.soulrow b { overflow-wrap: anywhere; }
+.pic.seal { width: 3.2rem; height: 3.2rem; }
+.pic.seal .hz { width: 2.1rem; height: 2.1rem; }
+.item.plea { padding: 0.8rem 1.1rem; margin-bottom: 0.6rem; background: rgba(255, 250, 230, 0.4); box-shadow: inset 0 0 0 0.07rem rgba(80, 60, 20, 0.34); }
+.item.plea b { font-size: 1.2rem; }
+.grid.ties { align-items: start; }
+.three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3rem; }
+.ladder { list-style: none; padding: 0; }
+.ladder li { display: grid; grid-template-columns: 2rem 1fr auto; align-items: baseline; gap: 0.6rem; padding: 0.5rem 0; border-bottom: 0.06rem solid rgba(80, 60, 20, 0.24); }
+.ladder i { font: 400 1.2rem 'Marcellus', serif; color: #8d5f16; }
+.ladder b { font: 400 1.2rem/1.2 'Marcellus', serif; overflow-wrap: anywhere; }
+.ladder span { font-size: 1.02rem; color: #5d5230; text-align: right; }
+.ladder .me b, .ladder .me span { color: var(--red); }
+.own.notice { margin: 0 0 0.4rem; }
+.own.notice span { color: var(--ink); font-size: 1.14rem; }
+.row.last { margin-top: 1.4rem; justify-content: flex-start; }
+.row.last .act { margin: 0; }
+.hoard { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0.6rem 1.4rem; }
+.hoard span { display: flex; align-items: center; gap: 0.6rem; font-size: 1.06rem; color: #37402f; }
+.hoard i { display: grid; place-items: center; width: 2.3rem; height: 2.3rem; border-radius: 50%; background: #17241f; }
+.hoard .ic { width: 1.4rem; height: 1.4rem; }
+.hoard b { font: 400 1.3rem 'Marcellus', serif; color: var(--ink); }
+.setout { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.6rem; margin: 1.1rem 0; padding: 0.4rem 0.6rem; }
+.setout > b { font: 400 1.32rem 'Marcellus', serif; min-width: 9rem; }
+.setout label { display: grid; gap: 0.2rem; font-size: 1rem; color: #5d5230; }
+.setout input { width: 9rem; height: 2.6rem; padding: 0 0.7rem; border: 0; border-bottom: 0.12rem solid var(--ink); background: rgba(255, 250, 230, 0.4); color: var(--ink); font: 400 1.24rem 'Marcellus', serif; user-select: text; -webkit-user-select: text; }
+.picks2.wares { margin: 0.8rem 0 0.4rem; }
+.b-found:has(.whole) { align-content: start; gap: 2.2rem 3.4rem; }
+.b-found .whole { grid-column: 1 / -1; }
+.pin .dot.soul { --c: #f6fff2; width: 0.72rem; height: 0.72rem; margin: -0.36rem; }
+.pin .dot.team { --c: #7fc4ff; width: 1rem; height: 1rem; margin: -0.5rem; }
+.pin .dot.dao { --c: #ff9db4; width: 1rem; height: 1rem; margin: -0.5rem; }
+.pin .dot.rift { --c: #ff3b58; width: 1.2rem; height: 1.2rem; margin: -0.6rem; border-radius: 0.14rem; transform: rotate(45deg); animation: beat 0.9s infinite alternate; }

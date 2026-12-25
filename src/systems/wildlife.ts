@@ -461,7 +461,7 @@ export class Wildlife {
     c.st = 'eat';
     c.t = 3;
     c.herd.trust = 1;
-    g.audio.play('gather');
+    g.audio.play('pick');
     g.audio.play('breath');
     A.copy(c.pos).setY(c.pos.y + 1);
     g.vfx.burst(A, '#b8ffcf', { n: 16, speed: 1.4, up: 1.6, grav: -0.7, size: 0.22, life: 1.1, spread: 0.4 });

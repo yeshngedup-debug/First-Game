@@ -32,8 +32,23 @@ export class Meditation {
     if (isle) out.push(isle.grand ? ['Ninth heaven', 1.8] : isle.r > 60 ? ['Isle of immortals', 1.4] : ['Sky isle', 0.8]);
     out.push(...g.wonders.qi());
     const c = g.partners.companion;
-    if (c?.alive && c.bond.aff > 20) out.push([c.bond.bonded ? 'Dao partner' : 'Companion', c.bond.bonded ? 0.7 : 0.25]);
+    if (c?.alive && c.bond.aff > 20) out.push([c.bond.bonded ? c.tie : 'Companion', c.bond.bonded ? 0.7 : 0.25]);
+    if (g.realm.on) this.together(p, out);
     return out;
+  }
+  /** Other players make a good place better. */
+  private together(p: THREE.Vector3, out: [string, number][]) {
+    const { realm } = this.g;
+    const near = realm.fellows.list.filter((f) => f.alive && !f.away && f.pos.distanceTo(p) < 16);
+    const sits = near.filter((f) => f.mode === 'sit');
+    const { dao, master } = realm.me;
+    if (dao) out.push(sits.some((f) => f.id === dao.id) ? ['Two breaths as one', 1] : ['Dao bond', 0.15]);
+    if (master && near.some((f) => f.id === master.id)) out.push(['Your master close by', 0.2]);
+    if (near.some((f) => realm.pupils.includes(f.name))) out.push(['Teaching', 0.2]);
+    const n = sits.filter((f) => realm.mate(f.id) && f.id !== dao?.id).length;
+    if (n) out.push(['Breathing together', Math.min(0.4, n * 0.1)]);
+    // As much again as everything else put together.
+    if (realm.raining) out.push(['Spirit rain', out.reduce((k, s) => k + s[1], 1)]);
   }
   get rate() {
     const st = this.g.state;
@@ -100,7 +115,7 @@ export class Tribulation {
     if (g.state.maxed || !REALMS[s.realm].pill) return 'There is nothing above you';
     if (!g.state.atPeak) return `Fill your qi at ${STAGES[3]} stage first`;
     if (!g.state.count(REALMS[s.realm].pill!)) return 'You need the breakthrough pill';
-    if (g.invasion.fighting) return 'Not while demons are at the gate';
+    if (g.invasion.fighting && (!g.realm.on || g.invasion.pack)) return 'Not while demons are at the gate';
     if (g.enemies.threat(g.player.pos, 20)) return 'Enemies are too close';
     return null;
   }
@@ -213,10 +228,23 @@ export class Invasion {
   private gates: THREE.Vector3[] = [];
   private wardT = 0;
   private bugle = 0;
+  /** In the shared world one computer moves the demons. What it says is left of them, when it last told the others, and whether it has told the realm how it ended. */
+  private told = 0;
+  private say = 0;
+  private over = 0;
 
   constructor(private g: Game) {}
   get fighting() {
     return this.state === 'fight';
+  }
+  /** The demons before the hero's own sect, as the realm counts them. Only for somebody who is there. */
+  get pack() {
+    const { realm } = this.g;
+    return realm.on && realm.me.sect ? realm.herd.packs.get(`s${realm.me.sect.id}`) : undefined;
+  }
+  /** Whether this computer decides what the demons do. */
+  private get rules() {
+    return !this.g.realm.on || this.g.realm.herd.mine(this.pack);
   }
   /** One more for the horde. */
   join(e: Enemy) {
@@ -224,15 +252,23 @@ export class Invasion {
     this.foes.push(e);
   }
   get remaining() {
-    return this.foes.filter((f) => !f.dead).length + this.queue.length;
+    if (!this.rules) return this.told;
+    return this.foes.filter((f) => !f.dead && this.g.enemies.list.includes(f)).length + this.queue.length;
   }
 
   update(dt: number) {
     const { g } = this;
     const s = g.state.s;
     if (!s.sect.founded) return;
-    const present = Math.hypot(g.player.pos.x - SECT.x, g.player.pos.z - SECT.z) < 170;
+    const online = g.realm.on;
+    const { pack } = this;
+    const present = online ? !!pack : Math.hypot(g.player.pos.x - SECT.x, g.player.pos.z - SECT.z) < 170;
     if (this.state === 'calm') {
+      if (online) {
+        // The realm blows the horns. Here the time only runs down on the page.
+        s.nextInvasion = Math.max(0, s.nextInvasion - g.raw);
+        return;
+      }
       if (!g.tribulation.active && !g.ui.talking) s.nextInvasion -= dt;
       if (s.nextInvasion <= 0) this.warn(75);
       return;
@@ -242,6 +278,10 @@ export class Invasion {
       this.muster();
     }
     if (this.state === 'warn') {
+      if (online) {
+        this.t = Math.max(0, this.t - g.raw);
+        return;
+      }
       // Heaven goes first: the horde waits for a tribulation to pass.
       if (!g.tribulation.active) this.t -= dt;
       if (this.t <= 0) this.start();
@@ -252,6 +292,24 @@ export class Invasion {
     g.world.heartShell.visible = true;
     const u = (g.world.heartShell.material as THREE.ShaderMaterial).uniforms.uO;
     u.value = 0.25 + 0.75 * (heart.hp / heart.max);
+    if (online && !present) {
+      // A wave that was left standing comes once more to whoever returns.
+      if (this.foes.length || this.queue.length) this.wave = Math.max(0, this.wave - 1);
+      this.foes = [];
+      this.queue = [];
+      return;
+    }
+    for (const q of this.gates) if (rnd.chance(dt * 14)) g.vfx.mote(q.x + rnd.range(-2, 2), q.y + rnd.range(0, 4), q.z + rnd.range(-2, 2), '#ff4a5a', 0.5, 1, 1.4);
+    if (!this.rules) return;
+    if (this.over > 0) {
+      // Said already. If nothing comes back, it is said again.
+      this.over -= g.raw;
+      return;
+    }
+    if (online && (this.say -= g.raw) <= 0) {
+      this.say = 1;
+      g.realm.send({ t: 'war', k: 'now', wave: this.wave, left: Math.min(99, this.remaining), hp: heart.hp / heart.max });
+    }
     if (!present) {
       // Without you, the sect holds or breaks on its own strength.
       this.away += dt;
@@ -266,11 +324,10 @@ export class Invasion {
         this.queue.splice(this.queue.indexOf(q), 1);
         const gate = rnd.pick(this.gates);
         const e = g.enemies.spawn(q.kind, this.lv, gate.x + rnd.range(-3, 3), gate.z + rnd.range(-3, 3));
-        e.invader = true;
-        this.foes.push(e);
+        this.join(e);
+        if (pack) g.realm.herd.join(e, pack);
         g.vfx.burst(e.center(A), '#ff4a5a', { n: 20, speed: 6, size: 0.4 });
       }
-    for (const q of this.gates) if (rnd.chance(dt * 14)) g.vfx.mote(q.x + rnd.range(-2, 2), q.y + rnd.range(0, 4), q.z + rnd.range(-2, 2), '#ff4a5a', 0.5, 1, 1.4);
     // The ward burns what gathers around the heart.
     this.wardT -= dt;
     if (g.state.lv('ward') && this.wardT <= 0) {
@@ -289,7 +346,7 @@ export class Invasion {
   }
   /** Player can also light the beacon and call them early. */
   warn(sec: number) {
-    if (this.state !== 'calm') return;
+    if (this.state !== 'calm' || !this.g.state.s.sect.founded) return;
     this.state = 'warn';
     this.t = sec;
     this.bugle = 0;
@@ -301,8 +358,7 @@ export class Invasion {
     const { g } = this;
     this.state = 'fight';
     this.wave = 0;
-    this.away = 0;
-    this.lv = Math.max(0, g.state.level - 1 + Math.min(2, Math.floor(g.state.s.invasions / 2)));
+    this.away = this.told = this.say = this.over = 0;
     g.sky.doomTarget = 1;
     g.sect.heart.reset();
     g.sect.people.forEach((p) => p.revive());
@@ -316,13 +372,80 @@ export class Invasion {
       q.y = g.world.hf.at(q.x, q.z);
       return q;
     });
-    this.nextWave();
+    // In the shared world the first wave comes once it is known who moves it.
+    if (!g.realm.on) this.nextWave();
+  }
+  /** Those of the hero's sect who stand on the terrace. */
+  private get kin() {
+    const { realm, sect } = this.g;
+    return realm.on ? realm.fellows.list.filter((f) => f.card?.sect && f.card.sect.id === realm.me.sect?.id && !f.away && sect.inside(f.pos)) : [];
+  }
+  /** What the realm says about the demons before the hero's sect. */
+  hear(m: { k: string; left?: number; wave?: number; hp?: number; won?: boolean; hit?: string | null; lost?: number; here?: number[] }) {
+    if (!this.g.state.s.sect.founded) return;
+    if (m.k === 'warn') this.warn(m.left ?? 75);
+    else if (m.k === 'start') {
+      if (this.state !== 'fight') this.start();
+    } else if (m.k === 'now') {
+      if (this.rules) return;
+      if (this.state !== 'fight') this.start();
+      const { heart } = this.g.sect;
+      heart.hp = heart.max * clamp(m.hp ?? 1);
+      heart.alive = heart.hp > 0;
+      this.told = m.left ?? 0;
+      if (m.wave && m.wave !== this.wave) {
+        this.wave = Math.min(this.waves, m.wave);
+        this.herald();
+      }
+    } else if (m.k === 'end') this.close(m);
+  }
+  /** The hero belongs to no sect any more, or to another. */
+  quiet() {
+    if (this.state === 'calm') return;
+    const { g } = this;
+    this.state = 'calm';
+    this.queue = [];
+    this.foes = [];
+    g.sky.doomTarget = 0;
+    g.world.heartShell.visible = false;
+    g.sect.heart.reset();
+  }
+  /** The realm has decided how it went for the sect. */
+  private close(m: { won?: boolean; hit?: string | null; lost?: number; here?: number[] }) {
+    const { g } = this;
+    const here = !!m.here?.includes(g.realm.id);
+    for (const f of this.foes) f.banish();
+    this.quiet();
+    g.sect.people.forEach((p) => p.revive());
+    if (m.won) {
+      if (here) {
+        const stones = this.spoils();
+        g.vfx.beam(g.sect.heart.pos, '#8ff5df', 8, 90, 2.6);
+        bus.emit('banner', 'The sect stands', `Demons repelled. ${stones} spirit stones for you.`, 'good');
+        bus.emit('invasion', true);
+        g.state.save();
+      } else bus.emit('banner', 'The sect stands', 'The demons were thrown back without you', 'good');
+      g.audio.play('realm');
+      return;
+    }
+    g.audio.play('die');
+    const what = [m.hit && `${BUILDINGS.find((b) => b.id === m.hit)?.name} needs repair`, m.lost && `${m.lost} stones are gone from the chest`].filter(Boolean).join('. ');
+    bus.emit('banner', 'The heart has cracked', what || 'The sect will rebuild', 'bad');
+    bus.emit('invasion', false);
+  }
+  /** What the demons leave behind for each who fought. */
+  private spoils() {
+    const { state } = this.g;
+    const stones = Math.round(60 * Math.pow(1.35, Math.min(14, state.level)) * 0.6 + 40);
+    state.add('stone', stones);
+    state.add('demon', 2 + Math.floor(state.level / 3));
+    return stones;
   }
   /** Who comes this time, wave by wave. */
   private hordes(): Record<string, number>[] {
     const { g } = this;
     const n = g.state.s.invasions;
-    const extra = Math.min(4, Math.floor(n / 2));
+    const extra = Math.min(4, Math.floor(n / 2)) + 2 * this.kin.length;
     const half = Math.floor(extra / 2);
     // Three hordes take turns: the beasts of the pit, the restless dead, and the gaolers of the deep. A sect that has grown great meets the Asura.
     const king = n >= 3 && g.state.level >= 24;
@@ -354,10 +477,20 @@ export class Invasion {
     this.wave++;
     this.clock = 0;
     const plan = this.hordes()[this.wave - 1];
-    const head = 'asura' in plan ? 'The King of the Asuras' : 'ox' in plan ? 'The Gaolers of the Deep' : 'The Demon General';
+    // As strong as those who stand here are on the whole, and a little stronger with every victory.
+    const all = [g.state.level, ...this.kin.map((f) => f.card!.level)];
+    this.lv = Math.max(0, Math.round(all.reduce((a, b) => a + b, 0) / all.length) - 1 + Math.min(2, Math.floor(g.state.s.invasions / 2)));
     this.queue = [];
     let at = this.wave === 1 ? 1.2 : 2.6;
     for (const [kind, c] of Object.entries(plan)) for (let i = 0; i < c; i++) this.queue.push({ kind, at: (at += 0.8) });
+    this.say = 0;
+    this.herald();
+  }
+  /** Everybody on the terrace sees the next wave come. */
+  private herald() {
+    const { g } = this;
+    const plan = this.hordes()[this.wave - 1] ?? {};
+    const head = 'asura' in plan ? 'The King of the Asuras' : 'ox' in plan ? 'The Gaolers of the Deep' : 'The Demon General';
     for (const q of this.gates) {
       g.vfx.beam(q, '#ff3a4a', 3.4, 60, 2.6);
       g.vfx.ring(A.copy(q).setY(q.y + 0.4), '#ff5a5a', 9, 0.9);
@@ -368,6 +501,11 @@ export class Invasion {
   }
   private end(won: boolean) {
     const { g } = this;
+    if (g.realm.on) {
+      this.over = 4;
+      g.realm.send({ t: 'war', k: 'end', won });
+      return;
+    }
     const s = g.state.s;
     this.state = 'calm';
     this.queue = [];
@@ -379,9 +517,7 @@ export class Invasion {
     if (won) {
       s.invasions++;
       s.sect.renown += 30;
-      const stones = Math.round(60 * Math.pow(1.35, Math.min(14, g.state.level)) * 0.6 + 40);
-      g.state.add('stone', stones);
-      g.state.add('demon', 2 + Math.floor(g.state.level / 3));
+      const stones = this.spoils();
       g.audio.play('realm');
       g.vfx.beam(g.sect.heart.pos, '#8ff5df', 8, 90, 2.6);
       bus.emit('banner', 'The sect stands', `Demons repelled. ${stones} spirit stones recovered.`, 'good');

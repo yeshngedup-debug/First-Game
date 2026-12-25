@@ -1,6 +1,6 @@
 # Ninefold Sky
 
-A 3D open-world cultivation game for the computer, built with three.js and TypeScript. Hunt spirit beasts, raise a sect, ride your sword over a painted mountain world six kilometres across, and use your phone as the gamepad if you like.
+A 3D open-world cultivation game for the computer, built with three.js and TypeScript. All players share one world: hunt spirit beasts together, raise a sect, find a master or a Dao partner, ride your sword over a painted mountain land six kilometres across, and use your phone as the gamepad if you like.
 
 ## Play
 
@@ -9,7 +9,52 @@ A 3D open-world cultivation game for the computer, built with three.js and TypeS
 
 Open the "Local" address it prints in Chrome or Edge. The game is made for a computer with a graphics card; Settings has four levels of detail, and "Auto" looks for the one your machine can hold.
 
-`npm run build` writes the finished game to `dist` (about 240 MB). Any static host can serve it.
+At the gate, choose "Begin the path", a name and a password, and whether you walk as a brother or a sister. The name is yours alone. With the password you can come back from any computer. If this browser holds a journey from before the shared world, you can bring it along.
+
+## One world for everybody
+
+There is one realm, and the server keeps it. Nobody makes a world of their own.
+
+**On the same Wi-Fi:** leave `npm run dev` running. The others open the address that the People page (P) shows, for example `http://192.168.0.20:5188`. If it does not open there, let Node.js through the computer's firewall.
+
+**Over the internet:** the realm needs a computer that is always on and can be reached from outside. Copy the project there, with Node.js 22.18 or newer, then:
+
+    npm install
+    npm run build
+    npm run realm
+
+This serves the game and its realm together on port 5190. Put it behind a proxy with HTTPS, because passwords travel over this line.
+
+| Setting | What it does |
+|---|---|
+| `PORT`, `HOST` | Where it listens: 5190, on every address |
+| `REALM_DB` | The file that holds every journey, sect and bond: `data/realm.db`. Keep copies of it. |
+| `REALM_PROXY=1` | Set this behind a proxy, so that each player counts by their own address |
+| `REALM_ORIGINS` | Other sites whose pages may join, separated by commas |
+
+`npm run dev` keeps its realm in `data/realm.db` as well. Only one server at a time can open the file. A plain static host can serve the pages, but not the realm.
+
+What each player's computer reports about strength and damage is only checked roughly. Among friends that is enough; a realm open to strangers would need stricter rules.
+
+### What you can do together
+
+| | |
+|---|---|
+| Talk | Enter, then write. Tab changes between the world, those nearby, your team, your sect and a private word. `/bow`, `/wave` and `/cheer` are gestures. |
+| Meet | Walk up to somebody and press E: team, duel, gift, master, pendants, private word. Y accepts what others ask, N declines. |
+| Team | Up to five. You see each other on the map, share the spoils and draw in more qi when you sit together. |
+| Dao partners | One man and one woman. It takes two Mirror Lotus and 30 spirit stones. Side by side they draw in twice the qi. |
+| Master and disciple | Somebody at least a realm above can teach up to three. When a disciple catches up, both are rewarded. |
+| Sects | Found one on Cloudrest Terrace, or ask to join. Up to 40 members in four ranks, a shared chest and shared halls. Demons attack every quarter of an hour while somebody is at home. |
+| Duels | Friendly, in a ring of light. Wins count on the Renown page. |
+| Stalls | Sell to each other at the Cloudharbour market, even while you are away. |
+| Demon rifts | About every 18 minutes one opens somewhere for everybody. Three waves, then its master. Whoever helps to close it is thanked by the realm. |
+| Spirit rain | Now and then, for five minutes, everybody who meditates draws in twice the qi. |
+| Falling | Somebody near can help you up with E. |
+
+Beasts, masters of camps, rifts and sect wars are the same for all. Quests, herbs, chests, companions and wild herds are each player's own.
+
+After a long journey through the whole world the game takes about 1.7 GB of graphics memory (High detail, 1080p).
 
 ## Use a phone as the controller
 
@@ -19,9 +64,9 @@ Phones cannot run the game itself, but one can steer it, held sideways like a ga
 2. Choose "Use your phone as the controller" on the title screen or in Settings.
 3. Scan the code with a phone on the same Wi-Fi.
 
-In menus the phone becomes a trackpad for a pointer on the computer. If the phone sleeps or drops out, the game pauses until it is back. If the page does not open on the phone, let Node.js through the computer's firewall, or press "Try another address".
+In menus the phone becomes a trackpad for a pointer on the computer. If the phone sleeps or drops out, your hero waits until it is back. The shared world goes on meanwhile. If the page does not open on the phone, let Node.js through the computer's firewall, or press "Try another address".
 
-The link is part of the game's own server (`npm run dev` or `npm run preview`), so it is not available from a plain static host.
+The link is part of the game's own server (`npm run dev`, `npm run preview` or `npm run realm`), so it is not available from a plain static host.
 
 ## Controls
 
@@ -31,6 +76,8 @@ Every key can be changed in Settings.
 |---|---|
 | Move, look | W A S D, mouse or arrows |
 | Strike (hold for a chain of five different cuts), dodge | left and right mouse button (or J, Shift) |
+| Guard; raised just before a blow lands, it turns the blow | V, or the front side button of the mouse |
+| Watch one enemy; flick the mouse sideways for the next | middle mouse button, or X |
 | Jump, again in the air, then hold to glide | Space |
 | Sword arts | 1 to 9, and 0 |
 | Ride your sword, once you have learnt to; from the sixth realm on, Void Step | F |
@@ -39,7 +86,17 @@ Every key can be changed in Settings.
 | In water: rise, leap out | Space |
 | Mending Pill | Q |
 | Break through to the next realm | R |
-| The scroll: path, bag, sect, bonds, map | Tab, or K, B, T, O, M |
+| The scroll: path, bag, sect, bonds, people, map | Tab, or K, B, T, O, P, M |
+| Talk to the others | Enter |
+| Accept or decline what somebody asks | Y, N |
+
+## Fighting
+
+- **Red marks on the ground** fill up, and the blow lands when they are full. Dodge through it, or raise your guard just before.
+- **A turned blow** costs nothing. It lays the attacker open, gives back spirit, and your next strike answers with the point for heavy damage. Bolts fly back to whoever threw them.
+- **A held guard** lets a fifth of the damage through and costs spirit. Without spirit it breaks.
+- **Footing** is the thin gold bar under an enemy's health. Heavy blows and turned blows fill it. When it is full the enemy reels, and everything hits harder until it recovers.
+- **From the air:** strike from more than about two metres up to come down point first on everyone below. The higher you start, the harder you land.
 
 ## What there is to find
 
@@ -122,10 +179,13 @@ War bands roam the outermost plains and suit the later realms. Attacks on your s
 | `src/world/heightfield.ts` | Raises the land from that plan, in worker threads. |
 | `src/world/*.ts` | One file for each thing in the world: `terrain`, `flora`, `sky`, `deep` (life under water), `lava`, `winds`, `falls`, `isles`, `skyland` (the palace), `sectland`, `settlement` (both towns), `features` (geysers and baths), `seacourt`, `cloister`, `wilds` (giants and ice). |
 | `src/world/models.ts` | Loads sculpted models and says how each material takes the light. |
+| `src/world/press.ts`, `blocks.ts` | Compress every picture while it loads, on the graphics card itself, to a quarter of the memory (BC7 for colour, BC5 for normals). The files stay small WebP pictures, so no extra build step is needed. Far places stand first and get their pictures a moment later. A card that cannot read such pictures gets the plain ones. |
 | `src/world/life.ts` | Boats, birds, banners and mills, moved by three.js animation clips. |
-| `src/entities` | People and beasts: skeletons, how they move (`stride.ts` for people, `prowl.ts` for four legs, `fiend.ts` for two, `critters.ts` for wings, coils and eight legs), what makes one movement flow into the next (`flow.ts`), the strokes of the sword (`blows.ts`), cloth and hair (`drape.ts`), faces (`figure.ts`). |
-| `src/systems` | Player, enemies, wild animals, townspeople, sect, partners, wonders, tribulation, quests, effects (`vfx.ts`; `strokefx.ts` and `trail.ts` for the sword). |
-| `src/ui` | The display, the scroll and the map. |
+| `src/entities` | People and beasts: skeletons, how they move (`stride.ts` for people, `prowl.ts` for four legs, `fiend.ts` for two, `critters.ts` for wings, coils and eight legs), what makes one movement flow into the next (`flow.ts`), the strokes of the sword (`blows.ts`), cloth and hair (`drape.ts`), how they flinch when struck (`jolt.ts`), faces (`figure.ts`). |
+| `src/systems` | Player, enemies, wild animals, townspeople, sect, partners, wonders, tribulation, quests, effects (`vfx.ts`; `strokefx.ts` and `trail.ts` for the sword, `sparks.ts` for struck steel). |
+| `server/realm.mjs` | The rules of the shared world: who is there, talk, teams, sects, bonds, trade, rifts, and whose computer moves which beasts. `realm-link.mjs` carries it over the network, `host.mjs` serves the finished game with it. |
+| `src/net` | The player's side of it: `realm.ts` (the line), `fellow.ts` (the others as you see them), `herd.ts` (shared beasts and rifts), `duel.ts`, `pose.ts`. |
+| `src/ui` | The display, the scroll and the map; `society.ts` for everything about other players. |
 | `src/core/keys.ts` | Everything the player can do, and its key. |
 | `src/pad`, `pad.html`, `server/phone-link.mjs` | The phone controller and its link to the game. |
 
@@ -165,9 +225,9 @@ Five scripts run with Node instead: `roads.mjs`, `ranges.mjs` (the mountains), `
     npm run build
     npm run playtest
 
-`tests/play.mjs` plays the built game in the installed Chrome: a new life, both towns, the sect, the demons, the animals, the four guardians, the far places, every road on foot. The whole run takes about ten minutes. Add names to run only some, for example `node tests/play.mjs wilds roads`. Two journeys run side by side; set `SIDE=1` on a machine with less than 16 GB of memory. Screenshots go to `artifacts`.
+`tests/play.mjs` plays the built game in the installed Chrome: a new life, both towns, the sect, a duel with every kind of guard, the demons, the animals, the four guardians, the far places, every road on foot. The whole run takes about ten minutes. Add names to run only some, for example `node tests/play.mjs wilds roads`. Two journeys run side by side; set `SIDE=1` on a machine with less than 16 GB of memory. Screenshots go to `artifacts`.
 
-`tests/controls.mjs` checks keyboard, mouse and settings. `tests/phone.mjs` plays with a real local server and an emulated phone as the controller.
+`tests/controls.mjs` checks keyboard, mouse and settings. `tests/phone.mjs` plays with a real local server and an emulated phone as the controller. `tests/realm-server.mjs` checks the rules of the shared world without a browser, and `tests/realm.mjs` sends two players into it, each in a browser of their own. The tests open the game with `?debug&solo`, which leaves the shared world out.
 
 ## Credits
 

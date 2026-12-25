@@ -430,7 +430,7 @@ export class Nodes {
     } else {
       n.back = s.s.play + (n.kind === 'skyjade' || n.kind === 'peach' ? 900 : n.kind === 'soullily' ? 500 : 200);
       s.add(n.kind, n.kind === 'herb' ? rnd.int(1, 2) : n.kind === 'ore' || n.kind === 'bamboo' ? rnd.int(2, 3) : 1);
-      g.audio.play('gather');
+      g.audio.play('pick');
       g.vfx.burst(A, ITEMS[n.kind].color, { n: 14, speed: 3.5, up: 2, size: 0.24 });
     }
     this.show(n);

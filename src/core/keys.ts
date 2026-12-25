@@ -1,9 +1,9 @@
 /** Everything the player can do, by name. Keys, mouse buttons and the phone all point at these. */
 export type Act =
   | 'north' | 'south' | 'west' | 'east' | 'lookL' | 'lookR' | 'lookU' | 'lookD'
-  | 'attack' | 'dodge' | 'jump' | 's0' | 's1' | 's2' | 's3' | 's4' | 's5' | 's6' | 's7' | 's8' | 's9' | 'heal'
+  | 'attack' | 'dodge' | 'guard' | 'lock' | 'jump' | 's0' | 's1' | 's2' | 's3' | 's4' | 's5' | 's6' | 's7' | 's8' | 's9' | 'heal'
   | 'use' | 'sit' | 'fly' | 'rise' | 'home'
-  | 'menu' | 'dao' | 'bag' | 'sect' | 'bonds' | 'map';
+  | 'menu' | 'dao' | 'bag' | 'sect' | 'bonds' | 'people' | 'map' | 'chat' | 'yes' | 'no';
 export type Pair = [string, string];
 
 interface Action {
@@ -26,6 +26,8 @@ export const ACTIONS: Action[] = [
   { id: 'lookD', name: 'Look down', group: 'Moving', keys: ['ArrowDown', ''] },
   { id: 'attack', name: 'Strike', group: 'Fighting', keys: ['Mouse0', 'KeyJ'] },
   { id: 'dodge', name: 'Dodge', group: 'Fighting', keys: ['Mouse2', 'ShiftLeft'] },
+  { id: 'guard', name: 'Guard, turn a blow', group: 'Fighting', keys: ['KeyV', 'Mouse4'] },
+  { id: 'lock', name: 'Watch one enemy', group: 'Fighting', keys: ['Mouse1', 'KeyX'] },
   { id: 's0', name: 'First art', group: 'Fighting', keys: ['Digit1', ''] },
   { id: 's1', name: 'Second art', group: 'Fighting', keys: ['Digit2', ''] },
   { id: 's2', name: 'Third art', group: 'Fighting', keys: ['Digit3', ''] },
@@ -46,7 +48,11 @@ export const ACTIONS: Action[] = [
   { id: 'bag', name: 'Bag', group: 'Pages', keys: ['KeyB', ''] },
   { id: 'sect', name: 'Sect', group: 'Pages', keys: ['KeyT', ''] },
   { id: 'bonds', name: 'Bonds', group: 'Pages', keys: ['KeyO', ''] },
+  { id: 'people', name: 'People', group: 'Pages', keys: ['KeyP', ''] },
   { id: 'map', name: 'Map', group: 'Pages', keys: ['KeyM', ''] },
+  { id: 'chat', name: 'Talk to other players', group: 'Pages', keys: ['Enter', ''] },
+  { id: 'yes', name: 'Accept an invitation', group: 'Pages', keys: ['KeyY', ''] },
+  { id: 'no', name: 'Decline an invitation', group: 'Pages', keys: ['KeyN', ''] },
 ];
 
 /** The arts, in the order of their keys. */

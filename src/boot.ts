@@ -5,6 +5,7 @@ import '@fontsource/alegreya-sans/latin-500.css';
 import '@fontsource/alegreya-sans/latin-700.css';
 import './ui/base.css';
 import './style.css';
+import './ui/society.css';
 import { Game } from './game';
 import { brush } from './ui/ink';
 

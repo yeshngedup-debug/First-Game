@@ -188,7 +188,7 @@ export class Arts {
             if (i % 2) this.fx.shards(A.copy(q).setY(q.y + 1), 7, GOLD, 0.5, 1, 5);
           });
         }
-        for (const e of [...g.enemies.list]) {
+        for (const e of [...g.enemies.all]) {
           if (e.dead) continue;
           const [x, z] = [e.pos.x - from.x, e.pos.z - from.z];
           const along = x * dx + z * dz;

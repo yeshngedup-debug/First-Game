@@ -348,6 +348,13 @@ export const BUILDINGS: Building[] = [
   { id: 'ward', name: 'Warding Array', icon: 'shield', desc: 'Strengthens the sect heart and burns demons that reach it.', cost: { stone: 90, ore: 10, core: 6 }, effect: (l) => `+${l * 50}% heart strength` },
 ];
 export const MAX_BUILDING = 3;
+/** What the next level of a building costs, or its repair. The realm reckons with this as well as the game. */
+export const raiseCost = (id: string, lv: number, broken = false): Cost => {
+  const { cost } = BUILDINGS.find((q) => q.id === id)!;
+  if (broken) return { stone: Math.round(cost.stone * 0.4 * Math.max(1, lv)) };
+  const k = [1, 3.2, 8][lv] ?? 1;
+  return Object.fromEntries(Object.entries(cost).map(([i, n]) => [i, Math.round(n * k)]));
+};
 export const JOBS = [
   { id: 'gather', name: 'Gather', desc: 'herbs and bamboo' },
   { id: 'mine', name: 'Mine', desc: 'ore and stones' },

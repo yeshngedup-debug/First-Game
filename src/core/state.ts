@@ -1,4 +1,4 @@
-import { atkFor, BUILDINGS, HEROES, hpFor, ITEMS, MAX_BUILDING, MAX_LEVEL, PARTNERS, qiNeed, REALMS, spiritFor, STAGES, WONDERS, type Cost } from '../data/content';
+import { atkFor, BUILDINGS, HEROES, hpFor, ITEMS, MAX_BUILDING, MAX_LEVEL, PARTNERS, qiNeed, raiseCost, REALMS, spiritFor, STAGES, WONDERS, type Cost } from '../data/content';
 import { clamp } from './math';
 
 export interface Bond {
@@ -157,24 +157,45 @@ export class State {
   oldOpts: Record<string, number> | undefined;
   /** Set while wiping, so the page-hide autosave cannot bring the old run back. */
   private locked = false;
+  /** A journey from the days when everybody had a world of their own. It can be brought along into the shared one. */
+  old: Save | null = null;
+  /** In the shared world the realm keeps the journey, not this browser. */
+  keep: ((s: Save) => void) | null = null;
 
-  load() {
+  /** `alone`: go on with the journey kept in this browser. */
+  load(alone: boolean) {
     let raw: string | null = null;
     try {
       raw = localStorage.getItem(KEY);
       if (!raw) return;
       const d = JSON.parse(raw) as Save | null;
       if (d?.v !== 1) return;
-      this.s = mend(d);
       this.oldOpts = (d as unknown as { opts?: Record<string, number> }).opts;
+      if (!alone) {
+        this.old = mend(d);
+        return;
+      }
+      this.s = mend(d);
       this.hadSave = true;
     } catch (e) {
       console.warn('Save could not be read; starting fresh.', e);
     }
   }
+  /** Goes on with a journey the realm has kept, or begins one. */
+  adopt(save: Save | null, female: boolean, look: number) {
+    this.s = save ? mend(save) : fresh();
+    this.hadSave = !!save;
+    this.s.female = female;
+    if (!save) this.s.look = look;
+  }
+  /** Nothing more is written down from here on. */
+  lock() {
+    this.locked = true;
+  }
   save() {
     if (this.locked) return;
     this.s.t = Date.now();
+    if (this.keep) return this.keep(this.s);
     try {
       localStorage.setItem(KEY, JSON.stringify(this.s));
     } catch (e) {
@@ -266,11 +287,7 @@ export class State {
     return this.s.sect.broken[id] ? 0 : (this.s.sect.lv[id] ?? 0);
   }
   buildCost(id: string): Cost {
-    const b = BUILDINGS.find((q) => q.id === id)!;
-    const lv = this.s.sect.lv[id] ?? 0;
-    if (this.s.sect.broken[id]) return { stone: Math.round(b.cost.stone * 0.4 * Math.max(1, lv)) };
-    const k = [1, 3.2, 8][lv] ?? 1;
-    return Object.fromEntries(Object.entries(b.cost).map(([i, n]) => [i, Math.round(n * k)]));
+    return raiseCost(id, this.s.sect.lv[id] ?? 0, this.s.sect.broken[id]);
   }
   hurtRatio() {
     return clamp(this.s.hp / this.maxHp);

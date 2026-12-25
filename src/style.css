@@ -36,8 +36,8 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 @keyframes ink { from { -webkit-mask-position: 100% 0; mask-position: 100% 0; } to { -webkit-mask-position: 0 0; mask-position: 0 0; } }
 .title .logo p { font-size: 1.42rem; margin-top: 1.5rem; max-width: 34ch; text-wrap: balance; }
 .ways { display: grid; justify-items: start; gap: 0.15rem; margin: 2.2rem 0 0 -1.3rem; }
-.way { position: relative; display: block; text-align: left; padding: 0.62rem 4.2rem 0.62rem 1.3rem; font: 400 1.62rem/1.15 'Marcellus', serif; text-shadow: inherit; }
-.way::before { content: ''; position: absolute; inset: 0.1rem 0; background: var(--red); -webkit-mask: url(./assets/ui/stroke.webp) 0 0/100% 100%; mask: url(./assets/ui/stroke.webp) 0 0/100% 100%; clip-path: inset(0 100% 0 0); transition: clip-path 0.32s cubic-bezier(0.3, 0.7, 0.2, 1); }
+.way { position: relative; isolation: isolate; display: block; text-align: left; padding: 0.62rem 4.2rem 0.62rem 1.3rem; font: 400 1.62rem/1.15 'Marcellus', serif; text-shadow: inherit; }
+.way::before { content: ''; position: absolute; z-index: -1; inset: 0.1rem 0; background: var(--red); -webkit-mask: url(./assets/ui/stroke.webp) 0 0/100% 100%; mask: url(./assets/ui/stroke.webp) 0 0/100% 100%; clip-path: inset(0 100% 0 0); transition: clip-path 0.32s cubic-bezier(0.3, 0.7, 0.2, 1); }
 .way > * { position: relative; }
 .way em { display: block; font: 500 1.02rem/1.3 'Alegreya Sans', sans-serif; color: var(--dim); }
 .way:hover::before, .way:focus-visible::before, .way.aim::before { clip-path: inset(0 0 0 0); }
@@ -77,7 +77,7 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 @keyframes glint { 30% { color: #fff; text-shadow: 0 0 1rem #ffd984; } }
 
 /* The compass a geomancer carries, with the land inside it. */
-.luopan { position: absolute; right: 1.7rem; top: 1.4rem; display: grid; justify-items: center; gap: 0.42rem; width: 13rem; }
+.luopan { position: absolute; right: 1.7rem; top: 1.4rem; display: grid; grid-template-columns: 100%; justify-items: center; gap: 0.42rem; width: 13rem; }
 .dial { position: relative; width: 12.6rem; height: 12.6rem; border-radius: 50%; background: radial-gradient(circle, transparent 0 52%, #10201d 53% 67%, #d2a254 68% 69.500%, #6f4c1c 70.500%); box-shadow: 0 0.25rem 1.1rem rgba(6, 16, 16, 0.6); }
 .dial canvas { position: absolute; inset: 1.32rem; width: calc(100% - 2.64rem); height: calc(100% - 2.64rem); border-radius: 50%; box-shadow: 0 0 0 0.09rem #d2a254; }
 .dial::after { content: ''; position: absolute; inset: 1.32rem; border-radius: 50%; box-shadow: inset 0 0 1.1rem rgba(20, 30, 20, 0.7), inset 0 0.15rem 0.3rem rgba(6, 16, 16, 0.6); }
@@ -86,8 +86,8 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .dial .day i { position: absolute; left: 50%; top: -0.12rem; width: 0.95rem; height: 0.95rem; margin-left: -0.475rem; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #fff8d8, #ffcf5e 60%, #d98a2c); box-shadow: 0 0 0.7rem #ffcf5e; }
 .dial .day.night i { background: radial-gradient(circle at 40% 35%, #fff, #bcd3ee 60%, #6f8fc0); box-shadow: 0 0 0.6rem #a9c8f4; }
 .zone { font: 400 1.22rem/1.1 'Marcellus', serif; text-align: center; min-height: 1.3rem; }
-.tallies { display: flex; gap: 0.36rem; }
-.tally { position: relative; display: grid; justify-items: center; align-content: center; gap: 0.1rem; width: 2.2rem; height: 2.85rem; padding-top: 0.24rem; border-radius: 0.2rem 0.2rem 0.5rem 0.5rem; color: #eccd8c; background: radial-gradient(circle at 50% 0.3rem, #f0d9a0 0 0.1rem, transparent 0.13rem), linear-gradient(#54302a, #27120e); box-shadow: inset 0 0 0 0.07rem rgba(220, 177, 97, 0.6), 0 0.16rem 0.4rem rgba(6, 14, 14, 0.5); text-shadow: none; }
+.tallies { display: flex; gap: 0.2rem; }
+.tally { position: relative; display: grid; justify-items: center; align-content: center; gap: 0.1rem; width: 2rem; height: 2.85rem; padding-top: 0.24rem; border-radius: 0.2rem 0.2rem 0.5rem 0.5rem; color: #eccd8c; background: radial-gradient(circle at 50% 0.3rem, #f0d9a0 0 0.1rem, transparent 0.13rem), linear-gradient(#54302a, #27120e); box-shadow: inset 0 0 0 0.07rem rgba(220, 177, 97, 0.6), 0 0.16rem 0.4rem rgba(6, 14, 14, 0.5); text-shadow: none; }
 .tally .ic { width: 1.16rem; height: 1.16rem; }
 .tally .cap { min-width: 0; height: auto; padding: 0; background: none; box-shadow: none; color: #fdf3dc; font-size: 0.78rem; }
 .tally.ping::after { content: ''; position: absolute; right: -0.22rem; top: -0.22rem; width: 0.68rem; height: 0.68rem; border-radius: 50%; background: #ef5a43; box-shadow: 0 0 0.6rem #ef5a43; }
@@ -188,6 +188,7 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .banner { position: absolute; left: 0; right: 0; top: 23%; text-align: center; opacity: 0; --c: var(--gilt); }
 .banner.in { animation: hold 3.6s both; }
 .banner b { display: block; font: 400 4.2rem/1.06 'Marcellus', serif; color: #fffaea; text-shadow: 0 0.1rem 1.2rem rgba(8, 24, 24, 0.9), 0 0 0.2rem rgba(8, 24, 24, 0.9); }
+.banner.in:not(.off) ~ .mark { opacity: 0; }
 .banner.in b { animation: spread 3.6s both cubic-bezier(0.15, 0.7, 0.2, 1); }
 .banner i { display: block; height: 0.66rem; width: 26rem; margin: 0.5rem auto; background: var(--c); -webkit-mask: url(./assets/ui/stroke.webp) 0 0/100% 100%; mask: url(./assets/ui/stroke.webp) 0 0/100% 100%; }
 .banner.in i { animation: draw 0.8s 0.25s both cubic-bezier(0.3, 0.6, 0.2, 1); }
@@ -220,7 +221,14 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 .tag span { display: block; position: relative; height: 0.36rem; background: rgba(12, 22, 20, 0.78); clip-path: polygon(0 50%, 3% 0, 97% 0, 100% 50%, 97% 100%, 3% 100%); }
 .tag span i { position: absolute; inset: 0; transform-origin: 0 50%; background: linear-gradient(#ff9b80, #c43a2a); }
 .tag.dire b { color: #ffa592; }
+/* How near an enemy is to losing its footing: gold that grows from the middle, and shines while it lies open. */
+.tag em, .boss em { display: block; position: relative; height: 0.16rem; margin: 0.12rem auto 0; width: 82%; background: rgba(12, 22, 20, 0.6); overflow: hidden; }
+.tag em i, .boss em i { position: absolute; inset: 0; transform-origin: 50% 50%; background: #f2cf78; }
+.boss em { height: 0.24rem; width: 40%; margin-top: 0.28rem; }
+.tag.open em i, .boss.open em i { background: #fff6d8; box-shadow: 0 0 0.5rem #ffd98a; animation: beat 0.34s infinite alternate; }
+.tag.open span i { background: linear-gradient(#ffe6a8, #e08a2a); }
 .lock svg { position: absolute; width: 3.6rem; height: 3.6rem; margin: -1.8rem; fill: none; stroke: #ffe7b0; stroke-width: 2; stroke-linecap: round; filter: drop-shadow(0 0 0.15rem rgba(8, 18, 16, 0.9)); animation: spin 9s linear infinite; }
+.lock.held svg { width: 4.6rem; height: 4.6rem; margin: -2.3rem; stroke: #ff9a62; stroke-width: 2.4; animation-duration: 3.5s; }
 .mark i { position: absolute; width: 1.05rem; height: 1.05rem; margin: -0.525rem; background: linear-gradient(135deg, #fff0bc, #e4a93a); box-shadow: 0 0 0 0.12rem #3a240c, 0 0 1rem rgba(255, 210, 110, 0.7); transform: rotate(45deg); }
 .mark span { position: absolute; top: 0.95rem; transform: translateX(-50%); font-size: 1.02rem; font-weight: 700; white-space: nowrap; }
 .vig { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse, transparent 52%, rgba(150, 18, 12, 0.72)); }
@@ -490,7 +498,7 @@ body { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'
 
 /* Map */
 .b-map { display: grid; grid-template-columns: auto 1fr; gap: 2.4rem; overflow: hidden; }
-.chart { position: relative; height: calc(var(--tall) - 9.4rem); aspect-ratio: 1.24; overflow: hidden; background: #d9c794; box-shadow: 0 0 0 0.12rem #6f4c1c, 0 0 0 0.5rem #dcc48c, 0 0 0 0.6rem #6f4c1c; margin: 0.6rem; cursor: grab; }
+.chart { position: relative; height: calc(var(--tall) - 10.4rem); aspect-ratio: 1.24; overflow: hidden; background: #d9c794; box-shadow: 0 0 0 0.12rem #6f4c1c, 0 0 0 0.5rem #dcc48c, 0 0 0 0.6rem #6f4c1c; margin: 0.6rem; cursor: grab; }
 .chart.drag { cursor: grabbing; }
 .land { --k: 1; position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
 .land img { display: block; width: 100%; height: 100%; }

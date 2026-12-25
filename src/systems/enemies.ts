@@ -4,6 +4,8 @@ import { angleDelta, clamp, damp, dampAngle, Facing, fmt, rnd, Rng, smooth, TAU 
 import { BEASTS, BOSSES, GUARDIANS, qiNeed, type Beast, type Body, type Boss, type Move } from '../data/content';
 import { bodyHere, bringBody, dropBody, enemyModel, idleBody, type BeastAnim, type EnemyModel } from '../entities/beasts';
 import type { Game } from '../game';
+import type { Pack, Rift } from '../net/herd';
+import { short } from '../net/pose';
 import { CAMPS, HALF, SECT, SHRINES, TOWN, VILLAGE, ZONES } from '../world/layout';
 import type { Actor } from './player';
 import { SWEEP } from './vfx';
@@ -11,13 +13,18 @@ import { SWEEP } from './vfx';
 type St = 'idle' | 'chase' | 'windup' | 'strike' | 'recover' | 'hurt' | 'home' | 'ashes' | 'dead';
 const A = new THREE.Vector3();
 const B = new THREE.Vector3();
+const C = new THREE.Vector3();
 
 /** Seconds a blow takes once it is loosed. */
 const LASTS: Record<Move, number> = { bite: 0.34, slam: 0.34, bolt: 0.34, sweep: 0.42, charge: 0.55, hook: 0.85, leap: 0.6, dive: 0.8, whirl: 1.7, storm: 1.8, raise: 0.6 };
+/** Jaws, fists and claws set out this long before the blow counts, so that they are there when it does. */
+const LEAD: Partial<Record<Move, number>> = { bite: 0.1, slam: 0.1, sweep: 0.08 };
+/** How far a head sticks out in front of the body, for those who go on four legs. */
+const SNOUT: Partial<Record<Body, number>> = { wolf: 0.45, boar: 0.4, fox: 0.35, hound: 0.45, tiger: 0.6, whitetiger: 0.6, dragon: 0.8, scorpion: 0.4, spider: 0.3, serpent: 0.5, tortoise: 0.4 };
 /** Blows that keep the direction their mark was drawn in. */
 const SET: Move[] = ['charge', 'sweep', 'hook', 'leap', 'dive'];
 /** How tall they stand, and where their hearts are. */
-const TALL: Partial<Record<Body, number>> = { ape: 2.4, brute: 2.5, lord: 2.6, cultivator: 2.4, tortoise: 2.2, ox: 2.75, horse: 2.75, asura: 3.7, corpse: 2.1, bride: 2.3, hound: 1.4, bat: 1.9, tiger: 1.75, serpent: 1.9, spider: 1.9, scorpion: 2, golem: 3.2, dragon: 2.1, phoenix: 1.7, whitetiger: 1.8, guardian: 2.1 };
+const TALL: Partial<Record<Body, number>> = { wolf: 1.15, boar: 1.2, fox: 1.1, imp: 1.25, ape: 2.4, brute: 2.5, lord: 2.6, cultivator: 2.4, tortoise: 2.2, ox: 2.75, horse: 2.75, asura: 3.7, corpse: 2.1, bride: 2.3, hound: 1.4, bat: 1.9, tiger: 1.75, serpent: 1.9, spider: 1.9, scorpion: 2, golem: 3.2, dragon: 2.1, phoenix: 1.7, whitetiger: 1.8, guardian: 2.1 };
 const HEART: Partial<Record<Body, number>> = { crane: 1.1, bat: 1.05, brute: 1.2, lord: 1.25, ox: 1.3, horse: 1.3, asura: 1.7, corpse: 1, bride: 1.25, tiger: 0.95, serpent: 0.8, spider: 0.85, scorpion: 0.6, golem: 1.6, dragon: 1.05, phoenix: 1, whitetiger: 0.95, guardian: 1.05 };
 /** The heavy ones are heard coming. */
 const HEAVY: Body[] = ['brute', 'lord', 'ox', 'horse', 'asura', 'golem'];
@@ -29,8 +36,21 @@ const FAR: Move[] = ['bolt', 'hook', 'dive', 'storm', 'raise'];
 const [THROW, BLAST, FUSE] = [13, 2.7, 0.6];
 /** Blows for which whoever flies has to come down. */
 const LOW: Move[] = ['bite', 'slam', 'sweep', 'charge', 'whirl'];
+/** How much deeper a blow goes into somebody who has lost their footing. */
+const OPEN = 1.5;
 /** How long a bird lies in its ashes, and how far the fire reaches when it rises. */
 const [ASHES, RISE] = [3.4, 6.5];
+/** States and blows by number, as they travel from the computer that moves a beast to the others. Only ever add to the end. */
+const STATES: St[] = ['idle', 'chase', 'windup', 'strike', 'recover', 'hurt', 'home', 'ashes', 'dead'];
+const MOVES: Move[] = ['bite', 'slam', 'bolt', 'sweep', 'charge', 'hook', 'leap', 'dive', 'whirl', 'storm', 'raise'];
+/** Blows that are meant for a place, and those that carry the beast along with them. */
+const SPOTTED: Move[] = ['hook', 'leap', 'dive'];
+const CARRIES: Move[] = ['charge', 'leap', 'dive', 'whirl'];
+const [MASTER, INVADES, RAISED, HASTES, AGAIN, RAGES, REBORN] = [1, 2, 4, 8, 16, 32, 64];
+/** One beast as the others are told of it: number, kind, level, place (3), facing, health, state, count of states, blow, time in the state, whom it means, where that is (3), face, marks, how long it lies, how long open, pace, footing, and who has struck it. */
+export type Row = [number, string, ...number[]];
+/** What was last heard of a beast that somebody else moves. */
+interface Heard { x: number; y: number; z: number; yaw: number; vx: number; vz: number; at: number; st: St; seq: number; move: Move; t: number; spot: THREE.Vector3; marks: number; down: number; open: number; done: number; wound: number }
 
 export const beastHp = (lv: number) => 62 * Math.pow(1.275, lv);
 export const beastAtk = (lv: number) => 9 * Math.pow(1.24, lv);
@@ -77,6 +97,8 @@ export class Enemy {
   private prey: Actor | null = null;
   private hold = 0;
   private spot = new THREE.Vector3();
+  /** Where a bite or a slam will fall. */
+  private mark = new THREE.Vector3();
   private start = new THREE.Vector3();
   private tip = new THREE.Vector3();
   private hand = new THREE.Vector3();
@@ -95,9 +117,31 @@ export class Enemy {
   private rest = 0;
   private hasty = false;
   private called: Grave[] = [];
+  /** How near it is to losing its footing, and once it has: how long it takes to get up, and for how long yet it lies open. */
   private stagger = 0;
+  private down = 0.42;
+  open = 0;
+  /** Its last blow was thrown back at it. It is told at once and feels it on its next step. */
+  private turned = false;
+  /** Seconds since it was last hit, and for how long the shock of it keeps its feet still. */
+  private since = 9;
+  private daze = 0;
   private alt = 0;
   private enraged = false;
+  /** Shared with other players: its pack, its number in it, everybody who has struck it, and how often its state has changed. */
+  pack: Pack | null = null;
+  nid = 0;
+  by = new Set<number>();
+  seq = 0;
+  /** Another player's computer moves it. Here it is only shown, and what it does to this player is settled here. */
+  far = false;
+  net: Heard | null = null;
+  /** When it was last heard of. */
+  told = 0;
+  /** It needs nobody to come close. */
+  eager = false;
+  private thrower = new THREE.Vector3();
+  private ghost: Actor = { pos: new THREE.Vector3(), radius: 0.4, alive: true, soul: -1, hurt() {} };
   /** How fast time runs for it, and for how long yet. Ice stops it, a sword domain slows it. */
   pace = 1;
   private held = 0;
@@ -123,7 +167,7 @@ export class Enemy {
     if (d > 24 || this.speed < 0.8) return;
     if (d < 15) g.audio.play('stomp');
     if (this.boss) g.shake = Math.max(g.shake, 0.14 * (1 - d / 24));
-    if (rnd.chance(0.6)) g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 0.1), '#b8a890', { n: 5, speed: 1.6, up: 0.6, size: 0.4, life: 0.6, spread: 0.5, grav: 0.4 });
+    if (rnd.chance(0.6)) g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 0.1), '#b8a890', { n: 5, speed: 1.6, up: 0.6, size: 0.6, life: 0.7, spread: 0.5, dust: true });
   };
   center(out: THREE.Vector3) {
     return out.copy(this.pos).setY(this.pos.y + this.lift + (HEART[this.def.body] ?? 0.75) * this.scale);
@@ -134,9 +178,136 @@ export class Enemy {
   private go(s: St) {
     // Whatever cuts a blow short lets go of whoever was caught in it.
     if (s === 'hurt' || s === 'dead' || s === 'home') this.drop();
-    if (s === 'chase') this.move = this.choose();
+    if (s === 'chase' && !this.far) this.move = this.choose();
+    if (s !== 'hurt') this.open = 0;
     this.st = s;
     this.t = 0;
+    this.seq++;
+    // What the others have to see coming is told at once.
+    if (this.pack && (s === 'windup' || s === 'hurt' || s === 'ashes')) this.pack.due = 0;
+  }
+  /** Woken by one of its own. */
+  rouse() {
+    this.st = 'chase';
+    this.seq++;
+  }
+
+  // Beasts that several players see ------------------------------------------------------
+  tell(): Row {
+    const { goal, g } = this;
+    const who = !goal ? 0 : goal === g.player ? g.realm.id : goal === g.sect.heart ? -1 : (goal.soul ?? -2);
+    const to = SPOTTED.includes(this.move) && (this.st === 'windup' || this.st === 'strike') ? this.spot : (goal ?? this).pos;
+    const marks = (this.boss ? MASTER : 0) | (this.invader ? INVADES : 0) | (this.risen ? RAISED : 0) | (this.hasty ? HASTES : 0) | (this.again ? AGAIN : 0) | (this.enraged ? RAGES : 0) | (this.reborn ? REBORN : 0);
+    return [
+      this.nid, this.kind, this.lv, short(this.pos.x), short(this.pos.y), short(this.pos.z), short(this.yaw), Math.round((this.hp / this.maxHp) * 1e4) / 1e4, STATES.indexOf(this.st), this.seq, MOVES.indexOf(this.move), short(this.t),
+      who, short(to.x), short(to.y), short(to.z), this.phase, marks, short(this.down), short(this.open), short(this.pace), short(this.footing), ...this.by,
+    ];
+  }
+  /** Listens to whoever moves it. */
+  heed(r: Row) {
+    const [, , , x, y, z, yaw, hp, st, seq, move, t, who, sx, sy, sz, phase, marks, down, open, pace, footing, ...by] = r as unknown as number[];
+    const now = performance.now() / 1000;
+    let n = this.net;
+    if (!n) {
+      n = this.net = { x, y, z, yaw, vx: 0, vz: 0, at: now, st: 'idle', seq: -1, move: 'bite', t: 0, spot: new THREE.Vector3(), marks, down, open, done: -1, wound: -9 };
+      this.pos.set(x, y, z);
+      this.yaw = yaw;
+      this.phase = phase;
+      this.enraged = !!(marks & RAGES);
+      this.risen = !!(marks & RAISED);
+      this.hp = hp * this.maxHp;
+    } else {
+      const gap = clamp(now - n.at, 0.05, 0.5);
+      const d = Math.hypot(x - n.x, z - n.z);
+      const k = d > 9 ? 0 : 0.6;
+      n.vx = d > 9 ? 0 : n.vx + ((x - n.x) / gap - n.vx) * k;
+      n.vz = d > 9 ? 0 : n.vz + ((z - n.z) / gap - n.vz) * k;
+      [n.x, n.y, n.z, n.yaw, n.at] = [x, y, z, yaw, now];
+    }
+    [n.st, n.seq, n.move, n.t, n.marks, n.down, n.open] = [STATES[st] ?? 'chase', seq, MOVES[move] ?? 'bite', t, marks, down, open];
+    n.spot.set(sx, sy, sz);
+    this.by = new Set(by);
+    this.reborn = !!(marks & REBORN);
+    // A blow that has just been dealt here has perhaps not been counted over there yet.
+    if (hp * this.maxHp < this.hp || this.since > 0.5) this.hp = Math.max(1, hp * this.maxHp);
+    if (pace < 1) [this.pace, this.held] = [pace, Math.max(this.held, 0.35)];
+    if (open <= 0) this.stagger = footing * this.limit;
+    const { g } = this;
+    const goal = who === 0 ? null : who === g.realm.id ? g.player : who === -1 ? g.sect.heart : who > 0 ? (g.realm.fellows.map.get(who) ?? this.ghost) : this.ghost;
+    this.ghost.pos.copy(n.spot);
+    if (this.st !== 'windup' && this.st !== 'strike') this.goal = goal;
+    this.obey();
+  }
+  /** Does what it was last heard doing, but always finishes a blow whose mark has been seen on the ground here. */
+  private obey() {
+    const n = this.net;
+    if (!n || n.done === n.seq || this.dead) return;
+    const busy = this.st === 'windup' || this.st === 'strike';
+    switch (n.st) {
+      case 'windup': {
+        if (busy) return;
+        n.done = n.wound = n.seq;
+        this.move = n.move;
+        this.hasty = !!(n.marks & HASTES);
+        this.again = n.marks & AGAIN ? 1 : 0;
+        this.enraged = !!(n.marks & RAGES);
+        this.yaw = n.yaw;
+        this.spot.copy(n.spot);
+        this.wind(this.goal ?? this.ghost, Math.min(n.t + performance.now() / 1000 - n.at, this.windT * 0.6));
+        return;
+      }
+      case 'strike': case 'recover':
+        n.done = n.seq;
+        if (!busy && n.wound < n.seq - 2) this.go('recover');
+        return;
+      case 'hurt':
+        n.done = n.seq;
+        return this.topple(Math.max(0.1, n.down - n.t), n.open > 0, n.open > 0 && (!!this.boss || n.down > 1));
+      case 'ashes':
+        n.done = n.seq;
+        if (!this.reborn || this.st !== 'ashes') this.burn();
+        return;
+      case 'dead':
+        return;
+      default: {
+        if (busy && n.seq >= n.wound + 3) return;
+        n.done = n.seq;
+        const woke = this.boss && this.st === 'idle' && n.st === 'chase';
+        this.go(n.st);
+        if (woke && this.pos.distanceTo(this.g.player.pos) < 60) this.announce();
+      }
+    }
+  }
+  /** Towards where it must be by now. */
+  private follow(): [number, number] {
+    const n = this.net;
+    if (!n) return [0, 0];
+    const k = Math.min(performance.now() / 1000 - n.at, 0.22);
+    const [dx, dz] = [n.x + n.vx * k - this.pos.x, n.z + n.vz * k - this.pos.z];
+    if (Math.hypot(dx, dz) > 9) {
+      this.pos.x += dx;
+      this.pos.z += dz;
+      return [0, 0];
+    }
+    const q = Math.max(0.1, this.pace);
+    return [(n.vx + dx * 9) / q, (n.vz + dz * 9) / q];
+  }
+  /** From now on this computer moves it, or somebody else's does. */
+  take(mine: boolean) {
+    this.far = !mine;
+    this.told = performance.now() / 1000;
+    if (mine && this.net) this.seq = this.net.seq + 4;
+    this.net = null;
+  }
+  /** Whoever moves it says that it is dead. */
+  end(by: number[]) {
+    this.by = new Set(by);
+    this.hp = 0;
+    this.die(true);
+  }
+  private announce() {
+    this.g.audio.play('roar');
+    bus.emit('banner', this.name, this.boss!.wakes ?? 'The master of these lands has seen you', 'bad');
   }
   private drop() {
     this.tele?.stop();
@@ -179,45 +350,113 @@ export class Enemy {
     return this.def.move === 'leap' ? 2.2 : 2 * this.scale;
   }
 
-  hurt(dmg: number, from: THREE.Vector3, crit = false, heavy = false) {
+  /** How much it takes to make it lose its footing. */
+  private get limit() {
+    return this.boss ? 1.2 : 0.45;
+  }
+  /** 0 to 1: how near it is to losing its footing, or how much is left of the time it lies open. */
+  get footing() {
+    return this.open > 0 ? this.open / this.down : clamp(this.stagger / this.limit);
+  }
+  /** Its blow has been met with a blade and turned. */
+  turn(by = this.g.player.pos) {
+    if (this.far) {
+      this.g.realm.herd.turn(this);
+      B.copy(this.pos).sub(by).setY(0).normalize();
+      this.model.rig.jolt.hit(B.x, B.z, this.yaw, this.boss ? 0.5 : 0.8);
+      return;
+    }
+    this.turned = true;
+    this.thrower.copy(by);
+  }
+  /** Off its feet for so many seconds. If it lies `open`, everything that hits it meanwhile goes deeper. `loud`: worth telling the player. */
+  private topple(sec: number, open: boolean, loud = open) {
+    this.stagger = 0;
+    this.go('hurt');
+    this.down = sec;
+    if (!open) return;
+    const { g } = this;
+    this.open = sec;
+    if (!loud) return;
+    g.audio.play('break');
+    this.center(A);
+    // Where time already runs slowly, a flash must be brief to stay one.
+    g.vfx.stroke.star(A.setY(this.top), 0.7 + this.radius * 0.6, '#ffe2a0', g.slow > 0 ? 0.05 : 0.22);
+    if (!this.def.flying) g.vfx.stroke.gust(A.copy(this.pos), 0.5 + this.radius * 0.4, '#d9d2bd', 12);
+    g.ui.number(B.copy(A).setY(this.top + 0.3), 'Footing lost', 'step');
+    if (this.boss) {
+      g.slow = Math.max(g.slow, 0.4);
+      g.shake = Math.max(g.shake, 0.45);
+    }
+  }
+
+  /** `way`: where the blade was going as it went through. `who`: the number of the player who struck, if that was not this one. */
+  hurt(dmg: number, from: THREE.Vector3, crit = false, heavy = false, way?: THREE.Vector3, who = 0) {
     if (this.dead || this.st === 'ashes') return;
     const { g } = this;
+    const { fx, jolt } = this.model.rig;
+    if (this.pack && !who) this.by.add(g.realm.id);
+    if (this.far) g.realm.herd.hurt(this, dmg, from, crit, heavy, way);
+    // A master that several have come for is a match for several.
+    if (this.boss && this.by.size > 1) dmg /= 1 + 0.45 * (this.by.size - 1);
+    if (this.open > 0) dmg *= OPEN;
     this.hp -= dmg;
-    this.model.rig.fx.uFlash.value = (crit ? 1 : 0.65) * (this.boss ? 0.4 : 1);
+    if (this.far) this.hp = Math.max(1, this.hp);
+    // One of a whole rain of blows: it need not be told of each.
+    const more = this.since < 0.09;
+    this.since = 0;
+    fx.uFlashC.value.set(crit ? '#ffcf70' : this.def.demon ? '#ffb4a0' : '#fff0da');
+    fx.uFlash.value = (crit ? 1.3 : heavy ? 1.1 : 0.85) * (this.boss ? 0.6 : 1);
     this.center(A);
-    g.ui.number(B.copy(A).setY(this.top), dmg < 9999 ? String(Math.ceil(dmg)) : fmt(dmg), crit ? 'crit' : 'dmg');
-    g.vfx.burst(A, this.def.demon ? '#ff6a7a' : '#fff0c0', { n: crit ? 16 : 7, speed: crit ? 8 : 5, size: 0.24, life: 0.35 });
-    g.audio.play(crit ? 'crit' : 'hit');
-    if (this.st === 'idle' || this.st === 'home') {
+    g.ui.number(B.copy(A).setY(this.top), dmg < 9999 ? String(Math.ceil(dmg)) : fmt(dmg), who ? 'dmg other' : crit ? 'crit' : 'dmg');
+    if (!who || this.pos.distanceTo(g.player.pos) < 14) g.audio.play(crit ? 'crit' : 'hit');
+    if (!this.far && (this.st === 'idle' || this.st === 'home')) {
       this.go('chase');
       g.enemies.alert(this);
     }
     // A beast fighting for its life defends where it stands, instead of retreating to heal mid-fight.
     if (Math.hypot(this.pos.x - this.home.x, this.pos.z - this.home.z) > 28) this.home.copy(this.pos);
     B.copy(this.pos).sub(from).setY(0).normalize();
-    this.kv.addScaledVector(B, (heavy ? 9 : 3.5) / (this.boss ? 6 : this.radius + 0.4));
-    // Heavy blows break an attack; light ones chip toward a stagger.
-    this.stagger += dmg / this.maxHp + (heavy ? 0.3 : 0);
-    if (this.stagger > (this.boss ? 1.3 : 0.45) && this.st !== 'strike') {
-      this.stagger = 0;
-      this.go('hurt');
+    this.kv.addScaledVector(B, (heavy ? 12 : 4.4) / (this.boss ? 6 : this.radius + 0.4));
+    // The body is thrown the way the blade went, the more the lighter it is.
+    const k = heavy || crit ? 1 : 0.6;
+    jolt.hit(B.x + (way?.x ?? 0) * 0.8, B.z + (way?.z ?? 0) * 0.8, this.yaw, k * clamp(1.2 - this.radius * 0.32, 0.3, 1));
+    this.daze = this.boss ? 0 : heavy ? 0.3 : 0.16;
+    // Sparks fly off where the steel went in, along the cut and away from whoever dealt it.
+    const c = crit ? '#ffc24a' : this.def.demon ? '#ff6a4a' : '#ffe0a0';
+    A.addScaledVector(B, -this.radius * 0.55);
+    B.multiplyScalar(0.75).add(way ? C.copy(way) : C.set(rnd.range(-0.5, 0.5), 0.2, rnd.range(-0.5, 0.5))).setY(B.y + 0.35);
+    g.vfx.sparks(A, B, c, { n: more ? 3 : crit ? 22 : heavy ? 15 : 9, speed: heavy || crit ? 15 : 11, cone: 0.42, size: crit ? 0.03 : 0.022, life: crit ? 0.5 : 0.36 });
+    if (!more) {
+      g.vfx.stroke.star(A, (crit ? 1.5 : heavy ? 1.15 : 0.75) * (this.boss ? 1.4 : 1), c, crit ? 0.26 : 0.17);
+      for (let i = heavy || crit ? 5 : 2; i > 0; i--) g.vfx.puff(A.x, A.y, A.z, B.x * 2 + rnd.range(-1, 1), rnd.range(0.2, 1.4), B.z * 2 + rnd.range(-1, 1), this.def.demon ? '#6a2430' : '#cfc4b0', rnd.range(0.3, 0.6), rnd.range(0.35, 0.6), 3);
     }
-    if (this.hp <= 0) this.die();
+    if (this.far) return;
+    if (this.hp <= 0) return this.die();
+    // Heavy blows break an attack; light ones chip toward a stagger.
+    if (this.open <= 0) this.stagger += dmg / this.maxHp + (heavy ? 0.3 : 0);
+    if (this.stagger > this.limit && this.st !== 'strike') this.topple(this.boss ? 2.6 : 0.8, true, !!this.boss);
   }
-  private die() {
+  /** `told`: somebody else's computer has decided it. */
+  private die(told = false) {
     const { g } = this;
-    if (this.def.ashes && this.boss && !this.reborn) return this.burn();
+    if (!told && this.def.ashes && this.boss && !this.reborn) return this.burn();
     this.dead = true;
     this.go('dead');
+    g.realm.herd.fell(this);
     this.center(A);
     g.vfx.burst(A, this.def.demon ? '#ff5a6a' : '#bff4e0', { n: this.boss ? 60 : 20, speed: this.boss ? 11 : 6, up: 2, size: 0.34, life: 0.8 });
     g.audio.play('die');
     if (this.def.burst) {
       this.fuse = FUSE;
+      // It drops where it was struck, and whoever struck it had better leave.
+      this.kv.multiplyScalar(0.4);
       this.tele = g.vfx.circle(A.copy(this.pos), BLAST, FUSE, '#ff8a2a');
     }
+    if (!this.risen) g.enemies.bury(this);
+    // Whoever only stood by has no share in it.
+    if (!g.realm.herd.mineToo(this)) return;
     if (this.risen) return void bus.emit('kill', this.kind, this);
-    g.enemies.bury(this);
     const s = g.state;
     const over = s.level - this.lv;
     const qi = qiNeed(this.lv) * 0.115 * Math.sqrt(this.def.hp) * (this.boss ? 7 : 1) * (over > 2 ? Math.pow(0.78, over - 2) : 1);
@@ -346,6 +585,7 @@ export class Enemy {
 
   chill(pace: number, sec: number) {
     if (this.dead || this.st === 'ashes' || (this.held > sec && this.pace < pace)) return;
+    if (this.far && (this.pace !== pace || sec > this.held + 0.2)) this.g.realm.herd.chill(this, pace, sec);
     // What it was about to do is forgotten, so that the mark on the ground never lies about when the blow falls.
     if (this.pace === 1 && this.st === 'windup') {
       this.drop();
@@ -358,6 +598,7 @@ export class Enemy {
   /** Drawn towards a spot, the harder the lighter it is. */
   pull(to: THREE.Vector3, force: number, dt: number) {
     if (this.dead) return;
+    if (this.far) this.g.realm.herd.pull(this, to, force, dt);
     B.set(to.x - this.pos.x, 0, to.z - this.pos.z);
     const d = B.length();
     if (d > 1.2) this.kv.lerp(B.multiplyScalar((force * Math.min(1, d / 4)) / d / Math.sqrt(this.radius + 0.4)), 1 - Math.exp(-9 * dt));
@@ -382,7 +623,7 @@ export class Enemy {
   /** Choose who to fight. Invaders divide between the heart and whoever stands in the way. */
   private pick(): Actor | null {
     const { g } = this;
-    const foes: Actor[] = [g.player, ...g.partners.fighters, ...(this.invader ? g.sect.guards : [])];
+    const foes: Actor[] = [g.player, ...g.partners.fighters, ...(this.invader ? g.sect.guards : []), ...this.others];
     let best: Actor | null = null;
     let bd = this.invader ? 11 : this.boss ? 46 : 32;
     for (const f of foes) {
@@ -396,6 +637,11 @@ export class Enemy {
     return best ?? (this.invader ? g.sect.heart : null);
   }
 
+  /** Other players it may go for as well. */
+  private get others(): Actor[] {
+    return this.pack && this.pack.n > 1 ? this.g.realm.fellows.prey : [];
+  }
+
   update(dt: number) {
     const { g, def } = this;
     // Nobody fights before they can be seen.
@@ -406,6 +652,21 @@ export class Enemy {
     let vz = 0;
     const anim: BeastAnim = { speed: 0, state: 'move', t: 0, ground: this.under, move: this.move, face: this.phase };
     this.stagger = Math.max(0, this.stagger - dt * 0.16);
+    this.daze -= dt;
+    if (this.turned) {
+      this.turned = false;
+      if (this.st !== 'dead' && this.st !== 'ashes') {
+        const s = this.stagger + 0.5;
+        B.copy(this.pos).sub(this.thrower).setY(0).normalize();
+        this.kv.addScaledVector(B, 9 / (this.boss ? 5 : this.radius + 0.4));
+        this.model.rig.jolt.hit(B.x, B.z, this.yaw, this.boss ? 0.7 : 1.1);
+        if (!this.boss || s > this.limit) this.topple(this.boss ? 2.6 : 1.6, true);
+        else {
+          this.topple(0.6, false);
+          this.stagger = s;
+        }
+      }
+    }
     if (this.st === 'dead') {
       anim.state = 'dead';
       this.model.rig.fade(def.burst ? clamp((this.t - FUSE) / 0.12) : clamp((this.t - 0.9 - this.late) / 0.8));
@@ -416,7 +677,9 @@ export class Enemy {
       this.cool -= dt;
       this.rest -= dt;
       this.landed = damp(this.landed, 0, 9, dt);
-      const tgt = this.st === 'idle' || this.st === 'home' ? null : (this.goal = this.pick());
+      if (this.far) this.obey();
+      const tgt = this.st === 'idle' || this.st === 'home' ? null : this.far ? this.goal : (this.goal = this.pick());
+      if (this.net && this.st !== 'windup' && this.st !== 'strike' && !this.prey) this.yaw = dampAngle(this.yaw, this.net.yaw, 10, dt);
       const pd = g.player.alive ? this.pos.distanceTo(g.player.pos) : 1e9;
       const homeD = Math.hypot(this.pos.x - this.home.x, this.pos.z - this.home.z);
       if (this.boss && def.faces && this.st !== 'ashes') {
@@ -427,7 +690,7 @@ export class Enemy {
           this.enraged = face === n - 1;
           this.model.rig.ember.value = 1 + face * 0.8;
           this.cool = 0.2;
-          if (this.st === 'chase') this.move = this.choose();
+          if (this.st === 'chase' && !this.far) this.move = this.choose();
           g.audio.play('roar');
           const c = def.body !== 'asura' ? (def.glow ?? '#ffb060') : this.enraged ? '#ff5a2a' : '#6a8cff';
           for (let i = 0; i < 3; i++) g.later(i * 0.16, () => g.vfx.ring(this.center(A), c, 7 + i * 4, 0.7));
@@ -445,7 +708,7 @@ export class Enemy {
       }
       if (this.st === 'idle' || this.st === 'home') {
         // Wounds close once a fight is over, and a boss's fury goes with them.
-        this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.25 * dt);
+        if (!this.far) this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.25 * dt);
         if (this.hp >= this.maxHp && (this.enraged || this.phase || this.reborn)) {
           this.enraged = this.reborn = false;
           this.phase = 0;
@@ -454,6 +717,10 @@ export class Enemy {
       }
       switch (this.st) {
         case 'idle': {
+          if (this.far) {
+            if (this.speed < 0.3 && GRAZES.includes(def.body)) anim.graze = def.body === 'fox' || def.body === 'tiger' ? 0.6 : 1;
+            break;
+          }
           this.wander -= dt;
           if (this.wander < 0) {
             this.wander = rnd.range(2.5, 6);
@@ -469,19 +736,17 @@ export class Enemy {
           vx = this.wx * 1.5;
           vz = this.wz * 1.5;
           if (!this.wx && !this.wz && GRAZES.includes(def.body)) anim.graze = def.body === 'fox' || def.body === 'tiger' ? 0.6 : 1;
-          const sight = this.boss ? 24 : this.invader ? 60 : def.demon ? 19 : 12.5;
-          const dy = Math.abs(g.player.pos.y - this.pos.y);
-          if (this.invader || (pd < sight && dy < 12 && g.player.alive && !g.ui.talking)) {
+          const sight = this.eager ? 60 : this.boss ? 24 : this.invader ? 60 : def.demon ? 19 : 12.5;
+          const sees = (a: Actor) => a.alive && a.pos.distanceTo(this.pos) < sight && Math.abs(a.pos.y - this.pos.y) < 12;
+          if (this.invader || (sees(g.player) && !g.ui.talking) || this.others.some(sees)) {
             this.go('chase');
             g.enemies.alert(this);
-            if (this.boss) {
-              g.audio.play('roar');
-              bus.emit('banner', this.name, this.boss.wakes ?? 'The master of these lands has seen you', 'bad');
-            }
+            if (this.boss && pd < 60) this.announce();
           }
           break;
         }
         case 'home': {
+          if (this.far) break;
           const d = homeD || 1;
           vx = ((this.home.x - this.pos.x) / d) * def.speed;
           vz = ((this.home.z - this.pos.z) / d) * def.speed;
@@ -489,6 +754,7 @@ export class Enemy {
           break;
         }
         case 'chase': {
+          if (this.far) break;
           if (!tgt || (!this.invader && homeD > (this.boss ? 70 : 48))) {
             this.go('home');
             break;
@@ -513,14 +779,20 @@ export class Enemy {
             vx = (-dz / d) * s * v;
             vz = (dx / d) * s * v;
           }
+          if (this.daze > 0) vx = vz = 0;
           const vert = Math.abs(tgt.pos.y - this.pos.y);
           if (d <= reach + 0.6 && this.cool <= 0 && (vert < 5 || FAR.includes(this.move)) && g.enemies.token(this)) this.wind(tgt);
           break;
         }
         case 'windup': {
-          const wt = this.windT;
-          anim.state = 'windup';
-          anim.t = clamp(this.t / wt);
+          const wt = this.windT, lead = LEAD[this.move] ?? 0, off = this.t - (wt - lead);
+          anim.state = off < 0 || !lead ? 'windup' : 'strike';
+          anim.t = clamp(anim.state === 'windup' ? this.t / (wt - lead) : off / (LASTS[this.move] + lead));
+          // The body goes along with the bite.
+          if (this.move === 'bite' && off >= 0 && off < dt) {
+            this.kv.add(B.set(Math.sin(this.yaw) * 7, 0, Math.cos(this.yaw) * 7));
+            g.audio.play('swing');
+          }
           if (tgt && this.t < wt * 0.45 && !SET.includes(this.move)) this.yaw = dampAngle(this.yaw, Math.atan2(tgt.pos.x - this.pos.x, tgt.pos.z - this.pos.z), 6, dt);
           if (this.t >= wt) {
             this.go('strike');
@@ -532,9 +804,9 @@ export class Enemy {
           break;
         }
         case 'strike': {
-          const dur = LASTS[this.move];
+          const dur = LASTS[this.move], lead = LEAD[this.move] ?? 0;
           anim.state = 'strike';
-          anim.t = clamp(this.t / dur);
+          anim.t = clamp((this.t + lead) / (dur + lead));
           if (this.move === 'charge') {
             const v = (this.boss ? 13 : 9.5) / 0.55;
             vx = Math.sin(this.yaw) * v;
@@ -553,7 +825,8 @@ export class Enemy {
             this.clutch(dt);
             anim.grip = true;
             this.t = 0;
-          } else if (this.move === 'leap' && def.body === 'whitetiger' && this.again < this.phase && this.goal) {
+          } else if (this.far) break;
+          else if (this.move === 'leap' && def.body === 'whitetiger' && this.again < this.phase && this.goal) {
             // It lands and is already in the air again.
             if (this.t > 0.16) {
               this.again++;
@@ -589,14 +862,23 @@ export class Enemy {
         }
         case 'hurt':
           anim.state = 'hurt';
-          if (this.t > 0.42) {
-            if (def.body === 'bride' && this.rest < 4 && this.goal) this.flit(this.goal);
+          anim.t = clamp(this.t / this.down);
+          if (this.open > 0) {
+            this.open = Math.max(1e-3, this.open - dt);
+            // Swaying on its feet.
+            if (Math.floor(this.t / 0.55) > Math.floor((this.t - dt) / 0.55)) this.model.rig.jolt.hit(Math.cos(this.yaw) * (this.count++ % 2 ? 1 : -1), -Math.sin(this.yaw) * (this.count % 2 ? -1 : 1), this.yaw, 0.3);
+          }
+          if (this.t > this.down) {
+            if (def.body === 'bride' && !this.far && this.rest < 4 && this.goal) this.flit(this.goal);
             this.go('chase');
           }
           break;
       }
+      // Somebody else's beast goes where it is said to be, except while a leap or a charge carries it or it has hold of somebody.
+      const led = this.far && !this.prey && !(this.st === 'strike' && CARRIES.includes(this.move));
+      if (led) [this.gx, this.gz] = [vx, vz] = this.follow();
       // Weight: nobody is off at full speed at once, or stands still from one step to the next.
-      if (this.st === 'strike') [this.gx, this.gz] = this.move === 'charge' ? [vx * 0.4, vz * 0.4] : [vx * 0.15, vz * 0.15];
+      else if (this.st === 'strike') [this.gx, this.gz] = this.move === 'charge' ? [vx * 0.4, vz * 0.4] : [vx * 0.15, vz * 0.15];
       else {
         const quick = (vx * vx + vz * vz > this.gx * this.gx + this.gz * this.gz ? 6.5 : 8) / Math.sqrt(Math.max(0.7, this.scale));
         this.gx = damp(this.gx, vx, quick, dt);
@@ -615,7 +897,7 @@ export class Enemy {
         }
         const up = this.beat < AIR ? this.beat / AIR : 0;
         this.lift = 1.7 * up * (1 - up) * this.scale;
-        const go = up > 0 ? 1 / AIR : 0;
+        const go = led ? 1 : up > 0 ? 1 / AIR : 0;
         vx *= go;
         vz *= go;
       }
@@ -634,14 +916,15 @@ export class Enemy {
     const [ox, oz] = [this.pos.x, this.pos.z];
     this.pos.x += (vx + this.kv.x) * dt;
     this.pos.z += (vz + this.kv.z) * dt;
-    if (this.wades && !this.dead) this.shore(ox, oz, dt);
+    if (this.wades && !this.dead && !this.far) this.shore(ox, oz, dt);
     this.kv.multiplyScalar(Math.exp(-7 * dt));
     if (!this.dead) {
-      w.collide(this.pos, Math.min(0.8, this.radius));
+      if (!this.far) w.collide(this.pos, Math.min(0.8, this.radius));
       let h = w.ground(this.pos.x, this.pos.z, this.pos.y + 1.5, this.wades);
       // Out of its depth it paddles.
       if (w.water !== null) h = Math.max(h, w.water - this.scale);
       if (this.st === 'strike' && this.move === 'dive') this.pos.y = Math.max(h + 0.1, this.swoop(clamp(this.t / LASTS.dive)));
+      else if (def.flying && this.net) this.pos.y = damp(this.pos.y, Math.max(h, this.net.y), 7, dt);
       else if (def.flying) {
         const down = (this.st === 'windup' || this.st === 'strike') && LOW.includes(this.move);
         const over = this.st === 'ashes' ? 0 : this.st === 'recover' || this.st === 'hurt' ? 0.7 : down ? 0.35 : this.alt;
@@ -651,13 +934,17 @@ export class Enemy {
     }
     const sp = Math.hypot(vx, vz);
     this.speed = damp(this.speed, sp, 9, dt);
-    if (sp > 0.4 && (this.st === 'idle' || this.st === 'home')) this.yaw = dampAngle(this.yaw, Math.atan2(vx, vz), 5, dt);
+    if (sp > 0.4 && !this.far && (this.st === 'idle' || this.st === 'home')) this.yaw = dampAngle(this.yaw, Math.atan2(vx, vz), 5, dt);
     anim.speed = Math.max(anim.speed, this.speed / Math.sqrt(this.scale));
     const q = this.model.rig.group;
     q.position.copy(this.pos);
     q.rotation.y = this.facing.to(this.yaw, this.st === 'windup' ? 13 : 9, (this.st === 'windup' ? 13 : 8) / Math.sqrt(Math.max(0.8, this.scale)), dt);
     // Held fast by ice or a domain no time passes at all, and nothing can be measured in no time.
+    const { jolt } = this.model.rig;
+    jolt.off();
     this.model.animate(Math.max(dt, 1e-4), anim);
+    this.since += dt;
+    if (!this.dead) jolt.put(this.g.raw, this.g.hitstop > 0 ? 1 : 0);
   }
 
   private under = (x: number, z: number) => this.g.world.ground(x, z, this.pos.y + 1.5, this.wades);
@@ -698,34 +985,40 @@ export class Enemy {
   private get aloof() {
     return this.def.move === 'bolt' && (this.move === 'bolt' || this.move === 'raise');
   }
-  private wind(t: Actor) {
+  /** `gone`: somebody else's beast has begun so many seconds ago. Then its aim has been taken already. */
+  private wind(t: Actor, gone = -1) {
     const { g } = this;
     this.go('windup');
-    this.yaw = Math.atan2(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
-    const dur = this.windT / Math.max(0.1, this.pace);
+    const told = gone >= 0;
+    if (told) this.t = gone;
+    else this.yaw = Math.atan2(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
+    const dur = (this.windT - this.t) / Math.max(0.1, this.pace);
     if (this.move === 'charge') this.tele = g.vfx.lane(this.pos, this.yaw, this.boss ? 14.5 : 10.5, this.radius * 2 + 1, dur);
-    else if (this.move === 'slam') this.tele = g.vfx.circle(this.slamAt(A), this.slamR, dur);
-    else if (this.move === 'bite') this.tele = g.vfx.circle(this.slamAt(A), 1.9 * this.scale, dur);
+    else if (this.move === 'slam') this.tele = g.vfx.circle(this.slamAt(this.mark), this.slamR, dur);
+    else if (this.move === 'bite') this.tele = g.vfx.circle(this.slamAt(this.mark), 1.9 * this.scale, dur);
     else if (this.move === 'sweep') this.tele = g.vfx.fan(this.pos, this.yaw, this.sweepR, dur);
     else if (this.move === 'whirl') this.tele = g.vfx.circle(this.pos, this.whirlR, dur);
     else if (this.move === 'hook') {
-      this.spot.copy(t.pos);
+      if (!told) this.spot.copy(t.pos);
       this.tele = g.vfx.lane(this.pos, this.yaw, THROW, 1.5, dur);
       g.audio.play('chain');
     } else if (this.move === 'leap') {
       // It reckons a little with where its prey is going.
-      const p = g.player;
-      this.spot.copy(t.pos);
-      if (t === p) this.spot.add(B.set(p.vel.x, 0, p.vel.z).clampLength(0, 7).multiplyScalar(0.35));
+      const { vel } = t as { vel?: THREE.Vector3 };
+      if (!told) {
+        this.spot.copy(t.pos);
+        if (vel && (t === g.player || t.soul)) this.spot.add(B.set(vel.x, 0, vel.z).clampLength(0, 7).multiplyScalar(0.35));
+      }
       B.copy(this.spot).sub(this.pos).setY(0);
       if (B.length() > this.spring) this.spot.copy(this.pos).add(B.setLength(this.spring));
-      this.spot.y = g.world.ground(this.spot.x, this.spot.z, t.pos.y + 1);
+      this.spot.y = g.world.ground(this.spot.x, this.spot.z, (told ? this.spot.y : t.pos.y) + 1);
       this.yaw = Math.atan2(this.spot.x - this.pos.x, this.spot.z - this.pos.z);
       this.tele = g.vfx.circle(this.spot, this.landR, dur + LASTS.leap);
     } else if (this.move === 'dive') {
-      this.spot.copy(t.pos);
-      const d = Math.hypot(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
-      this.tele = g.vfx.lane(A.copy(this.pos).setY(t.pos.y), this.yaw, d + 5, 1.9, dur + LASTS.dive * 0.5);
+      if (!told) this.spot.copy(t.pos);
+      const { spot } = this;
+      const d = Math.hypot(spot.x - this.pos.x, spot.z - this.pos.z);
+      this.tele = g.vfx.lane(A.copy(this.pos).setY(spot.y), this.yaw, d + 5, 1.9, dur + LASTS.dive * 0.5);
       g.audio.play('screech');
     } else if (this.move === 'raise') {
       this.called = g.enemies.graves(this.pos).slice(0, 2);
@@ -763,22 +1056,21 @@ export class Enemy {
   }
   private victims() {
     const g = this.g;
-    return [g.player, ...g.partners.fighters, ...(this.invader ? [...g.sect.guards, g.sect.heart] : [])].filter((v) => v.alive);
+    return [g.player, ...g.partners.fighters, ...(this.invader && !this.far ? [...g.sect.guards, g.sect.heart] : []), ...this.others].filter((v) => v.alive) as Actor[];
   }
   private release() {
     const { g } = this;
     if (this.move === 'slam' || this.move === 'bite') {
       const slam = this.move === 'slam';
       const at = this.slamAt(new THREE.Vector3());
+      // It falls where its mark was drawn, unless it has been knocked away from there.
+      if (at.distanceTo(this.mark) < 1.4 * this.scale) at.copy(this.mark);
       const r = slam ? this.slamR : 1.9 * this.scale;
       if (slam) {
         g.audio.play('slam');
         g.vfx.ring(A.copy(at).setY(at.y + 0.25), this.def.body === 'ape' ? '#cfeaff' : '#ffb07a', r * 1.25, 0.5);
-        g.vfx.burst(at, this.def.body === 'ape' ? '#e8f6ff' : '#e0b890', { n: 18, speed: 7, up: 4, size: 0.4, spread: r * 0.5, life: 0.6 });
+        g.vfx.burst(at, this.def.body === 'ape' ? '#e8f6ff' : '#e0b890', { n: 22, speed: 6, up: 2.4, size: 0.9, spread: r * 0.5, life: 0.8, dust: true });
         if (at.distanceTo(g.player.pos) < 16) g.shake = Math.max(g.shake, 0.3);
-      } else {
-        this.kv.add(B.set(Math.sin(this.yaw) * 7, 0, Math.cos(this.yaw) * 7));
-        g.audio.play('swing');
       }
       for (const v of this.victims()) if (Math.hypot(v.pos.x - at.x, v.pos.z - at.z) < r + v.radius && Math.abs(v.pos.y - at.y) < 2.6) v.hurt(this.atk * (slam && this.boss ? 1.35 : 1), this.pos);
     } else if (this.move === 'sweep') {
@@ -788,7 +1080,7 @@ export class Enemy {
       g.vfx.arc(A, this.yaw, rnd.range(-0.16, 0.16), this.def.glow ?? '#ff6a4a', r, 1, 0.36);
       // Four claws, four cuts.
       if (this.def.body === 'whitetiger' || this.def.body === 'dragon') for (const q of [0.62, 0.78, 0.9]) g.vfx.arc(A, this.yaw, (q - 0.75) * 0.9, '#fff6e0', r * q, 1, 0.3);
-      g.vfx.burst(A.set(this.pos.x + Math.sin(this.yaw) * r * 0.7, this.pos.y + 0.2, this.pos.z + Math.cos(this.yaw) * r * 0.7), '#d8b894', { n: 14, speed: 5, up: 1.5, size: 0.4, spread: r * 0.45, life: 0.5 });
+      g.vfx.burst(A.set(this.pos.x + Math.sin(this.yaw) * r * 0.7, this.pos.y + 0.2, this.pos.z + Math.cos(this.yaw) * r * 0.7), '#d8b894', { n: 14, speed: 5, up: 1.5, size: 0.8, spread: r * 0.45, life: 0.7, dust: true });
       if (this.boss) g.shake = Math.max(g.shake, 0.25);
       for (const v of this.victims()) {
         const [dx, dz] = [v.pos.x - this.pos.x, v.pos.z - this.pos.z];
@@ -798,7 +1090,7 @@ export class Enemy {
       }
     } else if (this.move === 'raise') {
       this.rest = 9;
-      g.enemies.wake(this.called, this);
+      if (!this.far) g.enemies.wake(this.called, this);
       this.called = [];
     } else if (this.move === 'whirl' || this.move === 'leap') g.audio.play(this.move === 'leap' ? 'jump' : 'heavy');
     else if (this.move === 'dive') g.audio.play('swing');
@@ -863,7 +1155,7 @@ export class Enemy {
     for (const v of this.victims()) {
       A.copy(v.pos).setY(v.pos.y + 0.9);
       if (A.distanceTo(at) < v.radius + wide) {
-        const slipped = v === g.player && g.player.iframe > 0;
+        const slipped = v === g.player && (g.player.iframe > 0 || g.player.guarding);
         v.hurt(this.atk * k, at);
         if (this.def.snare && v === g.player && !slipped && g.player.alive) this.bind(this.def.snare);
         g.vfx.burst(at, this.boltColor, { n: 14, speed: 6 });
@@ -1011,9 +1303,9 @@ export class Enemy {
         for (const v of this.victims())
           if (Math.hypot(v.pos.x - tip.x, v.pos.z - tip.z) < 1 + v.radius && Math.abs(v.pos.y + 1 - tip.y) < 1.9) {
             this.hitOnce = true;
-            const slipped = v === p && p.iframe > 0;
+            const slipped = v === p && (p.iframe > 0 || p.guarding);
             v.hurt(this.atk * 0.55, this.pos);
-            if (!slipped && v.alive && v !== g.sect.heart) this.prey = v;
+            if (!slipped && v.alive && v !== g.sect.heart && !v.soul) this.prey = v;
             g.audio.play('chain');
             break;
           }
@@ -1057,9 +1349,9 @@ export class Enemy {
     for (const v of this.victims()) {
       const d = Math.hypot(v.pos.x - this.pos.x, v.pos.z - this.pos.z);
       if (d > r + v.radius || Math.abs(v.pos.y - this.pos.y) > 2) continue;
-      const slipped = v === p && p.iframe > 0;
+      const slipped = v === p && (p.iframe > 0 || p.guarding);
       v.hurt(this.atk, this.pos);
-      if (grips && !slipped && v.alive && v !== g.sect.heart && d < bd) {
+      if (grips && !slipped && v.alive && v !== g.sect.heart && !v.soul && d < bd) {
         bd = d;
         this.prey = v;
       }
@@ -1094,8 +1386,14 @@ export class Enemy {
     this.landed = 1;
     const d = this.pos.distanceTo(g.player.pos);
     if (d < 22) g.audio.play('hop');
-    if (d < 40) g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 0.08), '#a8a48c', { n: Math.round(6 * k), speed: 1.8 * k, up: 0.5, size: 0.34, life: 0.5, spread: 0.3, grav: 0.5 });
+    if (d < 40) g.vfx.burst(A.copy(this.pos).setY(this.pos.y + 0.08), '#a8a48c', { n: Math.round(7 * k), speed: 2.2 * k, up: 0.7, size: 0.55, life: 0.7, spread: 0.3, dust: true });
     if (k > 1 && d < 12) g.shake = Math.max(g.shake, 0.2);
+  }
+  /** How near somebody can stand, and whether bodies count at all just now: nothing stops a charge or a leap. */
+  room(to: THREE.Vector3) {
+    if (this.dead || this.lent || this.prey || this.lift > 0.3 || (this.st === 'strike' && !LEAD[this.move]) || Math.abs(to.y - this.pos.y) > 1.7 * this.scale) return 0;
+    const ahead = Math.cos(angleDelta(this.yaw, Math.atan2(to.x - this.pos.x, to.z - this.pos.z)));
+    return Math.min(this.radius, 2.4) + 0.3 + (SNOUT[this.def.body] ?? 0) * this.scale * Math.max(0, ahead);
   }
   /** She is no longer where she was struck. */
   private flit(from: Actor) {
@@ -1126,7 +1424,8 @@ export class Enemy {
     g.audio.play('blast');
     if (at.distanceTo(g.player.pos) < 14) g.shake = Math.max(g.shake, 0.25);
     for (const v of this.victims()) if (at.distanceTo(A.copy(v.pos).setY(v.pos.y + 0.5)) < BLAST + v.radius) v.hurt(this.atk * 0.95, at);
-    for (const e of g.enemies.within(at, BLAST)) if (e !== this) e.hurt(this.maxHp * 0.7, at, false, true);
+    if (this.far) return;
+    for (const e of g.enemies.within(at, BLAST)) if (e !== this && !e.far) e.hurt(this.maxHp * 0.7, at, false, true);
   }
   private graze(r: number) {
     if (this.hitOnce) return;
@@ -1137,7 +1436,8 @@ export class Enemy {
       }
   }
   calm() {
-    if (this.dead || this.invader || this.st === 'idle') return;
+    // Not while others are still fighting it.
+    if (this.dead || this.invader || this.st === 'idle' || this.far || (this.pack && this.pack.n > 1)) return;
     this.go('home');
   }
 }
@@ -1169,6 +1469,12 @@ interface CampSpot {
 
 export class Enemies {
   list: Enemy[] = [];
+  /** The other one in a duel. */
+  rival: Enemy | null = null;
+  /** Everybody whom a blow of the hero's can find. */
+  get all() {
+    return this.rival && !this.rival.dead ? [...this.list, this.rival] : this.list;
+  }
   camps: CampSpot[] = [];
   /** 0..1, eases the camera back near a boss. */
   bossNear = 0;
@@ -1210,18 +1516,21 @@ export class Enemies {
     for (const b of BOSSES) this.camps.push({ x: b.x, z: b.z, kind: b.kind, lv: b.level, n: 1, mob: [], live: [], back: 0, boss: b });
   }
 
+  /** Level and dry for a whole camp. */
+  flat(x: number, z: number) {
+    const { hf } = this.g.world;
+    const h = hf.at(x, z);
+    for (let k = 0; k < 9; k++) {
+      const [a, r] = [k * 0.7854, k < 8 ? 8 : 0];
+      const [X, Z] = [x + Math.cos(a) * r, z + Math.sin(a) * r];
+      if (Math.abs(hf.at(X, Z) - h) > 4.5 || hf.depthAt(X, Z) > 0 || hf.lavaAt(X, Z) !== null) return false;
+    }
+    return true;
+  }
   /** The nearest place to one where a whole camp finds level ground under it, and none of it is water or fire. */
   private firm(x: number, z: number, zone: string): [number, number] | null {
     const { hf } = this.g.world;
-    const good = (x: number, z: number) => {
-      const h = hf.at(x, z);
-      for (let k = 0; k < 9; k++) {
-        const [a, r] = [k * 0.7854, k < 8 ? 8 : 0];
-        const [X, Z] = [x + Math.cos(a) * r, z + Math.sin(a) * r];
-        if (Math.abs(hf.at(X, Z) - h) > 4.5 || hf.depthAt(X, Z) > 0 || hf.lavaAt(X, Z) !== null) return false;
-      }
-      return true;
-    };
+    const good = (x: number, z: number) => this.flat(x, z);
     if (good(x, z)) return [x, z];
     for (let r = 8; r <= 96; r += 8)
       for (let k = 0; k < 16; k++) {
@@ -1270,7 +1579,26 @@ export class Enemies {
     this.g.scene.add(model.rig.group);
     return e;
   }
-  private remove(e: Enemy) {
+  /** A beast that somebody else moves has come into view. */
+  guest(q: Pack, r: Row, rift: Rift) {
+    const [nid, kind, lv, x, , z] = r as unknown as [number, string, number, number, number, number];
+    if (!(kind in BEASTS)) return null;
+    const marks = Number(r[17]);
+    const camp = q.id[0] === 'c' ? this.camps[Number(q.id.slice(1))] : undefined;
+    const e = this.spawn(kind, lv, x, z, marks & MASTER ? (camp?.boss ?? rift.boss) : null);
+    this.g.realm.herd.join(e, q, nid);
+    e.far = true;
+    if (camp) {
+      e.home.set(camp.x, e.pos.y, camp.z);
+      camp.live.push(e);
+    } else if (q.id[0] === 'e') {
+      e.home.copy(rift.at);
+      e.eager = true;
+    } else this.g.invasion.join(e);
+    if (marks & RAISED) this.risen(e.pos);
+    return e;
+  }
+  drop(e: Enemy) {
     this.g.scene.remove(e.model.rig.group);
     if (e.lent) e.model.rig.dispose();
     else {
@@ -1308,33 +1636,38 @@ export class Enemies {
     if (this.scan <= 0) {
       this.scan = 0.5;
       this.tidy(now);
-      const due = this.camps.map((c) => ({ c, d: Math.hypot(c.x - p.x, c.z - p.z) })).filter((q) => q.d < 270).sort((a, b) => a.d - b.d);
-      for (const { c, d } of due) {
+      const { herd, on } = g.realm;
+      const due = this.camps.map((c, i) => ({ c, i, d: Math.hypot(c.x - p.x, c.z - p.z) })).filter((q) => q.d < 270).sort((a, b) => a.d - b.d);
+      for (const { c, i, d } of due) {
         // Their bodies are sent for while they are still beyond the next hill.
         const kinds = [c.kind, ...c.mob];
         void this.bring(kinds);
-        if (d < 125 && !c.live.length && now >= c.back) {
-          if (c.boss && now - (g.state.s.bosses[c.boss.id] ?? -1e9) < 900) continue;
+        // In the shared world only one of those who are near fills a camp, and only once it is due for everybody.
+        const pack = on && !c.live.length ? herd.free(i, d) : null;
+        if (on ? pack : d < 125 && !c.live.length && now >= c.back) {
+          if (!on && c.boss && now - (g.state.s.bosses[c.boss.id] ?? -1e9) < 900) continue;
           if (!kinds.every((k) => bodyHere(BEASTS[k].body))) continue;
           c.back = now + (c.boss ? 60 : 75);
           const all = [...Array(c.n).fill(c.kind), ...c.mob] as string[];
           all.forEach((kind, i) => {
             const a = (i / all.length) * TAU + c.x;
             const r = c.boss ? 0 : all.length > 5 ? 6 : 4.5;
-            c.live.push(this.spawn(kind, c.lv, c.x + Math.sin(a) * r, c.z + Math.cos(a) * r, c.boss));
+            const e = this.spawn(kind, c.lv, c.x + Math.sin(a) * r, c.z + Math.cos(a) * r, c.boss);
+            if (pack) herd.join(e, pack, i);
+            c.live.push(e);
           });
         }
       }
       // A camp leaves as one, so a beast wandering at the edge of sight never goes missing from its pack.
       const held = new Set<Enemy>();
       for (const c of this.camps) {
-        const far = Math.hypot(c.x - p.x, c.z - p.z) > 175;
+        const far = !on && Math.hypot(c.x - p.x, c.z - p.z) > 175;
         for (const e of [...c.live]) {
           if (!far) held.add(e);
-          else if (!e.dead) this.remove(e);
+          else if (!e.dead) this.drop(e);
         }
       }
-      for (const e of [...this.list]) if (!held.has(e) && !e.invader && !e.dead && e.pos.distanceTo(p) > 175) this.remove(e);
+      if (!on) for (const e of [...this.list]) if (!held.has(e) && !e.invader && !e.dead && e.pos.distanceTo(p) > 175) this.drop(e);
     }
     this.boss = null;
     for (const e of [...this.list]) {
@@ -1345,17 +1678,31 @@ export class Enemies {
       if (!e.dead) e.model.rig.fade(Math.max(e.thin, smooth(e.radius * 2.4 + 0.6, e.radius * 1.2 + 0.3, e.center(A).distanceTo(g.cam.cam.position)) * 0.85));
       if (e.dead && e.t > 1.75 + e.late) {
         for (const c of this.camps) if (c.live.includes(e)) c.back = now + (c.boss ? 900 : 75);
-        this.remove(e);
+        this.drop(e);
       }
       if (e.boss && !e.dead && d < 60 && e.st !== 'idle' && e.st !== 'home') this.boss = e;
     }
     this.bossNear = damp(this.bossNear, this.boss ? 1 : 0, 1.5, dt);
+    // Nobody stands inside the hero. The light ones give way, and the hero does before the heavy ones; a dodge slips through.
+    const hero = g.player;
+    if (hero.alive && hero.iframe <= 0 && hero.mode !== 'fly')
+      for (const e of this.list) {
+        const [dx, dz] = [e.pos.x - hero.pos.x, e.pos.z - hero.pos.z], d = Math.hypot(dx, dz);
+        if (d > 4.5 || d < 1e-3) continue;
+        const r = e.room(hero.pos);
+        if (d >= r) continue;
+        const k = ((r - d) / d) * Math.min(1, dt * 14), give = e.far ? 1 : clamp((e.radius - 0.8) / 1.2, 0, 0.9);
+        e.pos.x += dx * k * (1 - give);
+        e.pos.z += dz * k * (1 - give);
+        hero.pos.x -= dx * k * give;
+        hero.pos.z -= dz * k * give;
+      }
     // Keep bodies apart.
     for (let i = 0; i < this.list.length; i++)
       for (let j = i + 1; j < this.list.length; j++) {
         const a = this.list[i];
         const b = this.list[j];
-        if (a.dead || b.dead) continue;
+        if (a.dead || b.dead || a.far || b.far) continue;
         const dx = b.pos.x - a.pos.x;
         const dz = b.pos.z - a.pos.z;
         const r = a.radius + b.radius;
@@ -1373,7 +1720,7 @@ export class Enemies {
   pick(pos: THREE.Vector3, yaw: number, range: number) {
     let best: Enemy | null = null;
     let bs = range;
-    for (const e of this.list) {
+    for (const e of this.all) {
       if (e.dead) continue;
       const d = e.pos.distanceTo(pos) - e.radius;
       if (d > range) continue;
@@ -1387,10 +1734,10 @@ export class Enemies {
     return best;
   }
   within(p: THREE.Vector3, r: number) {
-    return this.list.filter((e) => !e.dead && Math.hypot(e.pos.x - p.x, e.pos.z - p.z) < r + e.radius && Math.abs(e.center(A).y - p.y) < r + 1.3 * e.scale);
+    return this.all.filter((e) => !e.dead && Math.hypot(e.pos.x - p.x, e.pos.z - p.z) < r + e.radius && Math.abs(e.center(A).y - p.y) < r + 1.3 * e.scale);
   }
   touch(p: THREE.Vector3, r: number) {
-    return this.list.find((e) => !e.dead && e.center(A).distanceTo(p) < r + e.radius) ?? null;
+    return this.all.find((e) => !e.dead && e.center(A).distanceTo(p) < r + e.radius) ?? null;
   }
   threat(p: THREE.Vector3, r: number) {
     return this.list.some((e) => !e.dead && e.st !== 'idle' && e.st !== 'home' && e.pos.distanceTo(p) < r);
@@ -1401,7 +1748,7 @@ export class Enemies {
     return this.list.filter((e) => e !== me && e.goal === me.goal && (e.st === 'windup' || e.st === 'strike')).length < (me.invader ? 4 : me.kind === 'hound' ? 3 : 2);
   }
   alert(from: Enemy) {
-    for (const e of this.list) if (e !== from && e.st === 'idle' && (e.kind === from.kind || (e.def.demon && from.def.demon)) && e.pos.distanceTo(from.pos) < 14) e.st = 'chase';
+    for (const e of this.list) if (e !== from && !e.far && e.st === 'idle' && (e.kind === from.kind || (e.def.demon && from.def.demon)) && e.pos.distanceTo(from.pos) < 14) e.rouse();
   }
   // The restless dead -------------------------------------------------------------
   private dead: Grave[] = [];
@@ -1425,15 +1772,22 @@ export class Enemies {
       e.hp = e.maxHp * 0.5;
       e.home.copy(by.home);
       e.yaw = by.yaw;
+      e.eager = by.eager;
       e.st = 'chase';
+      if (by.pack) g.realm.herd.join(e, by.pack);
       if (by.invader) g.invasion.join(e);
       else for (const c of this.camps) if (c.live.includes(by)) c.live.push(e);
-      A.set(q.x, e.pos.y, q.z);
-      g.vfx.beam(A, '#ff4a78', 1.3, 9, 1.1);
-      g.vfx.ring(A.setY(A.y + 0.2), '#ff6a92', 3, 0.7);
-      g.vfx.burst(A, '#ff8ab0', { n: 24, speed: 3, up: 4, size: 0.34, life: 0.9, spread: 0.6, grav: 1 });
+      this.risen(e.pos);
     }
     if (graves.length) g.audio.play('raise');
+  }
+  /** Somebody gets up out of the ground. */
+  private risen(at: THREE.Vector3) {
+    const { vfx } = this.g;
+    A.copy(at);
+    vfx.beam(A, '#ff4a78', 1.3, 9, 1.1);
+    vfx.ring(A.setY(A.y + 0.2), '#ff6a92', 3, 0.7);
+    vfx.burst(A, '#ff8ab0', { n: 24, speed: 3, up: 4, size: 0.34, life: 0.9, spread: 0.6, grav: 1 });
   }
   calmAll() {
     this.list.forEach((e) => e.calm());

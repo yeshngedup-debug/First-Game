@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { spend, unpack } from './models';
+import { load } from '../core/load';
+import { unpack } from './models';
+import { picture } from './press';
 import { HALF, SIZE } from './layout';
 import { GLSL_LAMP, GLSL_SKIN, inject, page, patch, type Skinned } from './materials';
 
@@ -26,22 +28,14 @@ export const SHEETS = { trees: spray(), herbs: spray(), wild: scan(), wares: sca
 export type SheetName = keyof typeof SHEETS;
 const pics = import.meta.glob<string>('../assets/sheets/*.webp', { eager: true, query: '?url', import: 'default' });
 
-async function picture(name: string, colour: boolean) {
+async function open(name: string, colour: boolean, late: boolean) {
   const url = pics[`../assets/sheets/${name}.webp`];
   if (!url) throw new Error(`no picture ${name}`);
-  const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
-  if (!res.ok) throw new Error(`${name}: ${res.status}`);
-  // Clear pixels keep the colour that was bled into them, or every leaf would get a dark rim.
-  const t = spend(new THREE.Texture(await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })));
-  t.flipY = false;
-  t.colorSpace = colour ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.anisotropy = 4;
-  t.needsUpdate = true;
-  return t;
+  return picture(await load(url, 'blob'), { holds: colour ? 'clear' : 'plain', sharp: 4 }, late);
 }
-export async function loadSheet(name: SheetName) {
+export async function loadSheet(name: SheetName, late = false) {
   try {
-    const [c, d] = await Promise.all([picture(`${name}-c`, true), picture(`${name}-d`, false)]);
+    const [c, d] = await Promise.all([open(`${name}-c`, true, late), open(`${name}-d`, false, late)]);
     SHEETS[name].c.value = c;
     SHEETS[name].d.value = d;
   } catch (e) {
@@ -53,9 +47,7 @@ export async function loadSheet(name: SheetName) {
 export async function loadShapes(url: string | undefined): Promise<Shapes | null> {
   if (!url) return null;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
-    if (!res.ok) throw new Error(`${res.status}`);
-    const scene = await unpack(await res.arrayBuffer());
+    const scene = await unpack(url);
     scene.updateMatrixWorld(true);
     const out: Shapes = new Map();
     scene.traverse((o) => {

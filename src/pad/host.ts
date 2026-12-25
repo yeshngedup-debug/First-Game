@@ -17,7 +17,7 @@ export interface PadState {
   call: [string, string] | null;
   alarm: string | null;
 }
-type PadBtn = 'attack' | 'dodge' | 'jump' | 'fly' | 'sit' | 'heal' | (typeof ARTS)[number];
+type PadBtn = 'attack' | 'dodge' | 'guard' | 'jump' | 'fly' | 'sit' | 'heal' | (typeof ARTS)[number];
 /** What the phone sends. */
 export type PadMsg =
   | { t: 'm'; x: number; y: number; lx: number; ly: number }
@@ -31,7 +31,7 @@ export type PadMsg =
   | { t: 'seen'; on: boolean };
 
 const KEY = 'ninefold-phone';
-const BTNS = new Set<string>(['attack', 'dodge', 'jump', 'fly', 'sit', 'heal', ...ARTS] satisfies (PadBtn & Act)[]);
+const BTNS = new Set<string>(['attack', 'dodge', 'guard', 'jump', 'fly', 'sit', 'heal', ...ARTS] satisfies (PadBtn & Act)[]);
 const num = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-max, Math.min(max, v)) : 0);
 
 /** The game's end of the phone controller: pairing card, button input and a cursor for menus. */

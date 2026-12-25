@@ -22,7 +22,7 @@ const routed = () =>
   });
 
 /** Every address a phone might reach, best guess first. Virtual adapters go last. */
-async function addresses() {
+export async function addresses() {
   const first = await routed();
   const rank = (name, ip) => (ip === first ? 0 : /virtual|vmware|vmnet|vbox|vethernet|wsl|docker|hyper|tailscale|zerotier|tun|tap/i.test(name) ? 3 : /wi-?fi|wlan|wlp/i.test(name) ? 1 : 2);
   return Object.entries(networkInterfaces())
@@ -31,7 +31,8 @@ async function addresses() {
     .map((a) => a.ip);
 }
 
-function attach(http, secure, alone) {
+/** `alone`: nobody else but the realm answers sockets on this server. */
+export function linkPhones(http, secure, alone) {
   if (!http) return;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16384 });
   /** code -> { host, pad, padId, timer } */
@@ -41,6 +42,7 @@ function attach(http, secure, alone) {
   http.on('upgrade', (req, socket, head) => {
     let path = '';
     try { path = new URL(req.url, 'http://x').pathname; } catch { /* malformed */ }
+    if (path.endsWith('/realm')) return;
     if (!path.endsWith('/phone-link')) {
       // In dev, Vite answers its own sockets. In preview nobody else will.
       if (alone || !path) socket.destroy();
@@ -140,6 +142,6 @@ function attach(http, secure, alone) {
 
 export const phoneLink = () => ({
   name: 'phone-link',
-  configureServer: (s) => attach(s.httpServer, !!s.config.server.https, false),
-  configurePreviewServer: (s) => attach(s.httpServer, !!s.config.preview.https, true),
+  configureServer: (s) => linkPhones(s.httpServer, !!s.config.server.https, false),
+  configurePreviewServer: (s) => linkPhones(s.httpServer, !!s.config.preview.https, true),
 });

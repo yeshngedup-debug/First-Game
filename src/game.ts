@@ -6,6 +6,7 @@ import { clamp, damp } from './core/math';
 import { Opening } from './core/opening';
 import { loadSettings, saveSettings, type Settings } from './core/settings';
 import { bus, State } from './core/state';
+import { Realm } from './net/realm';
 import { Phone } from './pad/host';
 import { Folk } from './systems/folk';
 import { Enemies } from './systems/enemies';
@@ -24,6 +25,7 @@ import { UI } from './ui/ui';
 import { HEART, SECT, SHRINES } from './world/layout';
 import { Lens } from './world/lens';
 import { LandShade } from './world/shade';
+import { openPress, pressSoftly } from './world/press';
 import { loadSkins } from './world/skins';
 import { World } from './world/world';
 
@@ -67,8 +69,12 @@ export class Game {
   wildlife!: Wildlife;
   ui!: UI;
   phone!: Phone;
+  /** The one world, and everybody else in it. */
+  realm = new Realm(this);
   started = false;
   time = 0;
+  /** How long this frame lasts for the player, whatever time does in the game. */
+  raw = 0;
   slow = 0;
   hitstop = 0;
   shake = 0;
@@ -98,9 +104,10 @@ export class Game {
     this.lens = new Lens(this.renderer);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    openPress(this.renderer);
     this.scene.fog = new THREE.Fog(0, 1, 2);
     this.gpu = card(this.renderer.getContext());
-    this.state.load();
+    this.state.load(this.realm.state === 'alone');
     this.opts = loadSettings(this.state.oldOpts);
     this.keys = new Keys(this.opts.keys);
     this.input = new Input(canvas, this.keys);
@@ -112,7 +119,8 @@ export class Game {
 
   async load(progress: (p: number, label: string) => void) {
     // The land and the pictures of its surfaces are fetched side by side.
-    await Promise.all([this.world.load(progress), loadSkins(this.renderer, this.opts.quality === 0 ? 512 : 1024)]);
+    // Meanwhile the realm is asked who this is.
+    await Promise.all([this.world.load(progress), loadSkins(this.renderer, this.opts.quality === 0 ? 512 : 1024), this.realm.wake()]);
     this.scene.add(this.world.group);
     this.world.flora.picture(this.renderer);
     this.shade = new LandShade();
@@ -158,8 +166,12 @@ export class Game {
     if (this.player.pos.y < 14) this.player.teleport(SHRINES[0].x + 2.6, SHRINES[0].z + 2.6);
     bus.on('kill', () => this.partners.kill());
     this.input.onKey = (code, acts) => this.ui.key(code, acts);
-    // Escape or another window took the mouse: the world waits.
-    this.input.onFree = () => this.ui.rest();
+    // Escape or another window took the mouse. Whoever was only writing something goes on playing.
+    this.input.onFree = () => {
+      if (!this.ui.society.writing) return this.ui.rest();
+      this.ui.society.close();
+      void this.input.grab();
+    };
     const save = () => {
       if (!this.started) return;
       this.keep();
@@ -176,6 +188,7 @@ export class Game {
       }
     });
     addEventListener('pagehide', save);
+    this.realm.ready();
   }
   private keep() {
     const p = this.player.pos;
@@ -313,6 +326,7 @@ export class Game {
     this.state.hadSave = true;
     this.player.sit(false);
     this.started = false;
+    this.realm.aside();
     this.world.idle = true;
     this.input.enabled = false;
     this.ui.hud.classList.add('off');
@@ -322,7 +336,8 @@ export class Game {
   }
   private title() {
     this.ui.title((fresh, female, look) => {
-      if (fresh) {
+      if (fresh && this.realm.on) this.become(female, look);
+      else if (fresh) {
         if (this.state.hadSave) {
           // Reload into a clean world, then walk straight in.
           this.state.wipe();
@@ -343,17 +358,19 @@ export class Game {
   }
   /** A new path has been chosen already, before the page was loaded again. */
   get chosen() {
-    return !!sessionStorage.getItem('ninefold-begin');
+    return !!sessionStorage.getItem('ninefold-begin') || (this.realm.on && !!sessionStorage.getItem('ninefold-enter'));
   }
   /** Skips the title after "New path" cleared an old save. */
   resumeNew(): boolean {
     const v = sessionStorage.getItem('ninefold-begin');
-    if (!v) return false;
+    const enter = !!sessionStorage.getItem('ninefold-enter');
     sessionStorage.removeItem('ninefold-begin');
-    this.become(v === 'f', Number(v[1]) || 0);
+    sessionStorage.removeItem('ninefold-enter');
+    if (!v && !(enter && this.realm.on)) return false;
+    if (v) this.become(v === 'f', Number(v[1]) || 0);
     requestAnimationFrame((t) => this.frame(t));
     addEventListener('pointerdown', () => this.audio.start(), { once: true });
-    this.start(true);
+    this.start(!!v || !this.state.hadSave);
     return true;
   }
   private become(female: boolean, look: number) {
@@ -367,7 +384,9 @@ export class Game {
   }
   start(fresh: boolean) {
     this.started = true;
-    this.sky.time = this.state.s.day;
+    pressSoftly();
+    this.sky.time = this.realm.on ? this.realm.day : this.state.s.day;
+    this.realm.rest();
     this.sect.settle();
     this.world.idle = false;
     this.showFace = false;
@@ -378,12 +397,19 @@ export class Game {
     this.cam.snap();
     if (fresh) {
       this.state.s.hp = this.state.maxHp;
+      if (this.realm.on) {
+        // Many begin here. Each steps out of the light at a place of their own.
+        const { id } = this.realm, { x, z } = this.player.pos;
+        const r = 1.5 + (id % 4) * 0.7;
+        this.player.teleport(x + Math.sin(id * 2.4) * r, z + Math.cos(id * 2.4) * r);
+      }
       bus.emit('banner', 'Jade Hollow', 'Where every path begins', 'gold');
       this.state.save();
     } else {
       const got = this.sect.offline();
       if (got) this.ui.welcome(got.min, got.got);
     }
+    if (this.realm.on) this.ui.society.hail();
   }
 
   // Actions -----------------------------------------------------------------------
@@ -434,6 +460,20 @@ export class Game {
     this.audio.play('fly');
     return true;
   }
+  /** To the side of a companion, wherever they are. */
+  goTo(at: { x: number; y: number; z: number }) {
+    const why = this.stuck();
+    if (why) {
+      bus.emit('toast', why, 'warn');
+      return false;
+    }
+    const a = Math.random() * 6.283;
+    const [x, z] = [at.x + Math.sin(a) * 2.2, at.z + Math.cos(a) * 2.2];
+    this.player.sit(false);
+    this.player.teleport(x, z, at.y + 1.5);
+    this.audio.play('fly');
+    return true;
+  }
   /** Return to the heart crystal when the sect is threatened. */
   rushHome() {
     if (this.tribulation.active || this.sect.inside(this.player.pos)) return;
@@ -448,9 +488,13 @@ export class Game {
   context(): { icon: string; label: string; act: () => void } | null {
     const p = this.player.pos;
     const s = this.state.s;
-    if (this.enemies.threat(p, 12)) return null;
+    const { fellows } = this.realm;
+    // A hand to somebody who has fallen comes before everything, even in the middle of a fight.
+    const fallen = fellows.fallen(p);
+    if (fallen) return { icon: 'hand', label: `Help ${fallen.name} up`, act: () => this.ui.society.lift(fallen) };
+    if (this.realm.duel || this.enemies.threat(p, 12)) return null;
     const heart = Math.hypot(p.x - SECT.x - HEART[0], p.z - SECT.z - HEART[1]) < 9 && Math.abs(p.y - SECT.h) < 5;
-    if (heart && !s.sect.founded) return { icon: 'hall', label: 'Found your sect', act: () => this.ui.panels.open('found') };
+    if (heart && !s.sect.founded) return { icon: 'hall', label: this.realm.on ? 'Found or join a sect' : 'Found your sect', act: () => this.ui.panels.open('found') };
     const n = this.nodes.near(p);
     if (n) return { icon: n.kind === 'chest' ? 'bag' : 'hand', label: this.nodes.label(n), act: () => this.nodes.gather(n) };
     const q = this.partners.near(p);
@@ -459,6 +503,8 @@ export class Game {
     if (soul) return { icon: 'people', label: `Speak with ${soul.def.name}`, act: () => this.folk.talk(soul) };
     const pet = this.wildlife.near(p);
     if (pet) return { icon: 'leaf', label: this.wildlife.offer(pet), act: () => this.wildlife.feed(pet) };
+    const other = fellows.near(p);
+    if (other) return { icon: 'people', label: `Speak with ${other.name}`, act: () => this.ui.society.meet(other) };
     if (heart && this.invasion.state === 'calm') return { icon: 'hall', label: 'Tend the sect', act: () => this.ui.panels.open('sect') };
     return this.wonders.use();
   }
@@ -500,10 +546,12 @@ export class Game {
   }
   /** One simulation step. Public so the playtest can fast-forward. */
   step(raw: number) {
+    this.raw = raw;
     this.input.update(raw);
     this.phone.update(raw);
     if (!this.started) return this.idle(raw);
-    const paused = this.ui.panels.isOpen || this.ui.carded;
+    // Others live in this world too. It waits for nobody.
+    const paused = !this.realm.on && (this.ui.panels.isOpen || this.ui.carded);
     let dt = paused ? 0 : raw;
     if (this.hitstop > 0) {
       this.hitstop -= raw;
@@ -512,10 +560,12 @@ export class Game {
     let edt = dt;
     if (this.slow > 0) {
       this.slow -= raw;
-      edt = dt * 0.22;
+      // Where others fight the same beasts, time can hardly stand still for one alone.
+      edt = dt * (this.realm.on && (this.realm.herd.shared || this.realm.duel) ? 0.6 : 0.22);
       dt *= 0.8;
     }
     this.shake = Math.max(0, this.shake - raw * 1.9);
+    this.realm.update(raw);
     if (dt > 0) {
       this.time += dt;
       this.state.s.play += dt;
@@ -525,7 +575,7 @@ export class Game {
         // Any of the big keys will do for a breath. All are read, so that none is left over.
         const [a, b, c] = [i.take('use'), i.take('attack'), i.take('jump')];
         if (a || b || c) this.meditation.tap();
-      } else if (i.take('use') && !this.ui.talking) this.ui.press('use');
+      } else if (this.player.alive && i.take('use') && !this.ui.talking) this.ui.press('use');
       if (i.take('heal')) this.heal();
       if (i.take('rise')) this.ui.press('call');
       if (i.take('home')) this.ui.press('alarm');
@@ -559,6 +609,7 @@ export class Game {
       }
     }
     this.cam.update(raw);
+    if (this.realm.on) this.sky.time = this.realm.day;
     const p = this.player.pos;
     this.world.update(raw, this.cam.cam, this.cam.yaw, p);
     this.vfx.resize(this.lens.main.height, this.cam.cam.fov);
@@ -570,6 +621,7 @@ export class Game {
   }
   /** Behind the title: a slow drift around the terrace, or the chosen face up close. */
   private idle(dt: number) {
+    this.realm.update(dt);
     const cam = this.cam.cam;
     const p = this.player;
     const { opening } = this;
@@ -585,7 +637,8 @@ export class Game {
       cam.position.set(p.pos.x + Math.sin(a) * d, p.pos.y + 1.5, p.pos.z + Math.cos(a) * d);
       cam.fov = portrait ? 46 : 40;
       cam.lookAt(p.pos.x, p.pos.y + (portrait ? 0.62 : 1), p.pos.z);
-      if (!portrait) cam.rotateY(-0.2);
+      // The words stand on the left, whoever they are about on the right.
+      if (!portrait) cam.rotateY(0.17);
       this.cam.yaw = a + Math.PI;
       this.sky.time = this.state.s.day;
       this.ui.dip(0);

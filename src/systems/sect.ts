@@ -6,6 +6,7 @@ import { Humanoid, type Act } from '../entities/humanoid';
 import type { Game } from '../game';
 import { HEART, PLOTS, SECT } from '../world/layout';
 import { posts, type Post, type Work } from '../world/sectland';
+import type { SectDoc } from '../net/realm';
 import { nearLens, type Actor } from './player';
 
 export const FOUND_COST: Cost = { stone: 60 };
@@ -120,10 +121,12 @@ class Disciple implements Actor {
     this.alive = true;
     this.hp = hpFor(this.g.state.level) * 0.7;
   }
-  hurt(d: number) {
+  hurt(d: number, from?: THREE.Vector3) {
     if (!this.alive) return;
     this.hp -= d;
+    this.human.rig.fx.uFlashC.value.set('#ff7a5a');
     this.human.rig.fx.uFlash.value = 0.7;
+    if (from) this.human.rig.jolt.hit(this.pos.x - from.x, this.pos.z - from.z, this.yaw, 0.55);
     if (this.hp <= 0) this.alive = false;
   }
   update(dt: number, fighting: boolean) {
@@ -148,7 +151,8 @@ class Disciple implements Actor {
         this.cd = rnd.range(0.9, 1.5);
         this.act = { name: rnd.chance(0.5) ? 'slash1' : 'slash2', t: 0, d: 0.4 };
         this.human.draw(true);
-        e.hurt(g.state.atk * 0.3 * rnd.range(0.8, 1.2), this.pos);
+        // Beasts that another computer moves are struck by the disciples there.
+        if (!e.far) e.hurt(g.state.atk * 0.3 * rnd.range(0.8, 1.2), this.pos);
       }
       this.fought = true;
     } else if (this.alive) {
@@ -199,7 +203,10 @@ class Disciple implements Actor {
     this.pos.y = g.world.ground(this.pos.x, this.pos.z, this.pos.y + 0.3);
     this.human.group.position.copy(this.pos);
     this.human.group.rotation.y = this.facing.to(this.yaw, 16, 11, dt);
+    const { jolt } = this.human.rig;
+    jolt.off();
     this.human.animate(dt, { mode, speed, act: this.act, ground: this.under });
+    if (this.alive) jolt.put(dt);
     this.human.rig.fade(nearLens(g, this.pos));
   }
 }
@@ -239,9 +246,68 @@ export class Sect {
     return Math.hypot(p.x - SECT.x, p.z - SECT.z) < SECT.r + 8 && Math.abs(p.y - SECT.h) < 30;
   }
 
+  /** The realm says how the sect stands. `did` is what has just happened to it. */
+  hear(doc: SectDoc | null, did: string) {
+    const { g } = this;
+    const { s } = g.state;
+    const had = this.s.founded, was = JSON.stringify([had, this.s.name, this.s.lv, this.s.broken]);
+    if (doc) {
+      Object.assign(this.s, { founded: true, name: doc.name, lv: { ...doc.lv }, broken: { ...doc.broken }, disciples: doc.disciples, jobs: { ...doc.jobs }, renown: doc.renown });
+      s.invasions = doc.wins;
+      s.nextInvasion = doc.next;
+    } else {
+      Object.assign(this.s, { founded: false, name: '', lv: {}, broken: {}, disciples: 0, jobs: {}, renown: 0 });
+      g.invasion.quiet();
+    }
+    // At the title the terrace is shown at its height, whoever is looking.
+    if (!g.started) return;
+    const now = JSON.stringify([this.s.founded, this.s.name, this.s.lv, this.s.broken]);
+    if (now !== was) {
+      if (this.s.name) g.world.sectland.style(this.s.name);
+      g.world.setSect(this.s.founded, this.s.lv, this.s.broken, !!did);
+      if (!had || !doc) this.heart.reset();
+    }
+    const [what, id] = did.split(':');
+    const hall = BUILDINGS.find((b) => b.id === id);
+    if (did === 'found') {
+      this.raise('hall');
+      bus.emit('banner', this.s.name, 'A new sect rises on Cloudrest Terrace', 'good');
+      g.audio.play('gong');
+    } else if (doc && !had) {
+      bus.emit('banner', doc.name, 'You are one of us now. Cloudrest Terrace is your home', 'good');
+      g.audio.play('gong');
+    } else if (did === 'out') bus.emit('toast', 'You belong to no sect now', 'warn');
+    else if (what === 'raise' && hall) {
+      this.raise(id);
+      bus.emit('toast', `${hall.name} raised to level ${this.s.lv[id]}`, 'good');
+    } else if (what === 'mend' && hall) {
+      g.audio.play('build');
+      bus.emit('toast', `${hall.name} repaired`, 'good');
+    } else if (did === 'disciple') bus.emit('toast', 'A disciple has joined the sect', 'good');
+    if (id === 'ward') this.temper();
+    bus.emit('sect', id ?? did);
+  }
+  /** What the hero may do in the sect: 0 outer disciple, 1 inner, 2 elder, 3 master. Alone everybody is master. */
+  get standing() {
+    const { realm } = this.g;
+    return realm.on ? ['outer', 'inner', 'elder', 'master'].indexOf(realm.sect?.rank ?? 'outer') : 3;
+  }
+  /** What there is to build with: the sect's chest and the hero's own bag. */
+  store(id: string) {
+    const { realm, state } = this.g;
+    return Math.floor(state.count(id)) + (realm.on ? (realm.sect?.chest[id] ?? 0) : 0);
+  }
+  affords(c: Cost) {
+    return Object.entries(c).every(([i, n]) => this.store(i) >= n);
+  }
+
   found(name: string) {
     const { g } = this;
     if (this.s.founded || !g.state.pay(FOUND_COST)) return false;
+    if (g.realm.on) {
+      g.realm.send({ t: 'sect', k: 'found', name });
+      return true;
+    }
     this.s.founded = true;
     this.s.name = name;
     this.s.lv.hall = 1;
@@ -284,7 +350,19 @@ export class Sect {
   }
   build(id: string) {
     const { g } = this;
-    if (this.blocked(id) || !g.state.pay(g.state.buildCost(id))) {
+    const cost = g.state.buildCost(id);
+    if (g.realm.on) {
+      if (this.blocked(id) || this.standing < 2 || !this.affords(cost)) {
+        g.audio.play('deny');
+        return false;
+      }
+      // The chest pays first. What it lacks comes out of the bag.
+      const paid = Object.fromEntries(Object.entries(cost).map(([i, n]) => [i, Math.max(0, n - (g.realm.sect?.chest[i] ?? 0))] as const).filter(([, n]) => n > 0));
+      if (!g.state.pay(paid)) return false;
+      g.realm.send({ t: 'sect', k: 'build', id, paid });
+      return true;
+    }
+    if (this.blocked(id) || !g.state.pay(cost)) {
       g.audio.play('deny');
       return false;
     }
@@ -301,15 +379,16 @@ export class Sect {
     g.world.setSect(true, this.s.lv, this.s.broken, true);
     if (!mend) this.raise(id);
     else g.audio.play('build');
-    // A stronger ward adds to the heart; it does not undo the damage of a fight.
-    if (id === 'ward') {
-      const lost = g.invasion.fighting ? this.heart.max - this.heart.hp : 0;
-      this.heart.reset();
-      this.heart.hp = Math.max(1, this.heart.hp - lost);
-    }
+    if (id === 'ward') this.temper();
     bus.emit('sect', id);
     g.state.save();
     return true;
+  }
+  /** A stronger ward adds to the heart; it does not undo the damage of a fight. */
+  private temper() {
+    const lost = this.g.invasion.fighting ? this.heart.max - this.heart.hp : 0;
+    this.heart.reset();
+    this.heart.hp = Math.max(1, this.heart.hp - lost);
   }
   brew(id: string) {
     const { g } = this;
@@ -343,6 +422,7 @@ export class Sect {
   assign(job: string, d: number) {
     const j = this.s.jobs;
     if (d > 0 && this.idle <= 0) return;
+    if (this.g.realm.on) return this.g.realm.send({ t: 'sect', k: 'job', id: job, d });
     j[job] = Math.max(0, (j[job] ?? 0) + d);
   }
 
@@ -390,7 +470,8 @@ export class Sect {
     if (!this.s.founded) return;
     const { g } = this;
     this.produce(dt);
-    this.recruit -= dt * (1 + this.s.renown / 200);
+    // In the shared world the realm sends new disciples.
+    if (!g.realm.on) this.recruit -= dt * (1 + this.s.renown / 200);
     if (this.recruit <= 0) {
       this.recruit = 55;
       if (this.s.disciples < this.cap) {

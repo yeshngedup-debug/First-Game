@@ -2,7 +2,7 @@ import { clamp, smooth, TAU } from '../core/math';
 import type { Key } from './stride';
 
 /** The hero's own blows and arts: two more cuts of the combination, and one whole-body movement for each greater art. */
-export type Blow = 'slash4' | 'slash5' | 'bloom' | 'call' | 'rend' | 'pray' | 'plant' | 'cleave';
+export type Blow = 'slash4' | 'slash5' | 'bloom' | 'call' | 'rend' | 'pray' | 'plant' | 'cleave' | 'guard' | 'parry' | 'stoop';
 
 /** Each gathers, holds its breath, lets go, and only then comes back. For the numbers see PARTS in stride.ts. */
 export const BLOWS: Record<Blow, Key[]> = {
@@ -82,7 +82,29 @@ export const BLOWS: Record<Blow, Key[]> = {
     { t: 0.88, both: [1], hips: [0, -0.43, 0.16, 0.36, 0, 0], spine: [0.27, 0, 0], chest: [0.17, 0, 0], head: [-0.5, 0, 0], handR: [-0.1, -0.24, 0.42, 0.5], blade: [0, -0.12, 0.99, 1], handL: [-0.12, -0.28, 0.38, 0.5], footL: [0.03, 0, 0.58, 0, 0.1, 0.2], footR: [0.05, 0.06, -0.52, 0.8, 0.45, 0.05] },
     { t: 1, both: [0.3], hips: [0, -0.24, 0.08, 0.18, -0.06, 0], spine: [0.14, -0.03, 0], chest: [0.07, -0.04, 0], head: [-0.26, 0.1, 0], handR: [-0.02, -0.28, 0.34, 0.5], blade: [-0.05, 0.02, 0.98, 1], handL: [-0.04, -0.32, 0.3, 0.5], footL: [0.03, 0, 0.36, 0, 0.12, 0.2], footR: [0.05, 0, -0.32, 0.4, 0.4, 0.1] },
   ],
+  // On guard: side on and low, the blade aslant before the chest, the open palm behind its flat.
+  guard: [
+    { t: 0, both: [0], palmL: [1, 0, 0.35], hips: [0, -0.21, -0.03, 0.05, -0.42, 0], spine: [0.05, 0.08, 0], chest: [0.03, 0.12, 0], head: [-0.05, 0.24, 0], handR: [0.03, -0.12, 0.34, 0.8], blade: [0.5, 0.84, 0.18, 1], handL: [-0.1, 0.04, 0.4, 0.6, -1.2], footL: [0.07, 0, 0.36, 0, 0.15, 0.3], footR: [0.1, 0, -0.3, 0.12, 0.6, 0.3] },
+    { t: 0.5, hips: [0, -0.222, -0.03, 0.055, -0.42, 0], handR: [0.03, -0.125, 0.34, 0.8], handL: [-0.1, 0.035, 0.4, 0.6, -1.2] },
+    { t: 1, both: [0], palmL: [1, 0, 0.35], hips: [0, -0.21, -0.03, 0.05, -0.42, 0], spine: [0.05, 0.08, 0], chest: [0.03, 0.12, 0], head: [-0.05, 0.24, 0], handR: [0.03, -0.12, 0.34, 0.8], blade: [0.5, 0.84, 0.18, 1], handL: [-0.1, 0.04, 0.4, 0.6, -1.2], footL: [0.07, 0, 0.36, 0, 0.15, 0.3], footR: [0.1, 0, -0.3, 0.12, 0.6, 0.3] },
+  ],
+  // The blow is met and swept aside, the whole trunk behind the wrist; it ends drawn back for the answer.
+  parry: [
+    { t: 0, palmL: [1, 0, 0.3], hips: [0, -0.17, -0.02, 0.05, -0.44, 0], spine: [0.05, 0.06, 0], chest: [0.03, 0.14, 0], head: [-0.05, 0.24, 0], handR: [-0.04, -0.04, 0.4, 0.7], blade: [0.66, 0.72, 0.22, 1], handL: [-0.08, 0.02, 0.38, 0.6, -1.2], footL: [0.03, 0, 0.26, 0, 0.12, 0.25], footR: [0.06, 0, -0.26, 0.1, 0.5, 0.25] },
+    { t: 0.3, palmL: [0.9, 0.4, 0.1], hips: [-0.01, -0.12, 0.06, 0, -0.78, 0.02], spine: [-0.02, -0.2, 0], chest: [-0.06, -0.34, 0.04], head: [0, 1.1, 0], handR: [0.42, 0.2, 0.2, 0.5], blade: [-0.72, 0.66, 0.2, 1], handL: [0.16, -0.12, 0.3, 0.5, -0.6], footL: [0.04, 0, 0.32, 0, 0.12, 0.25], footR: [0.06, 0, -0.28, 0.15, 0.6, 0.2] },
+    { t: 0.6, hips: [0, -0.15, -0.04, 0.03, -0.74, 0], handR: [0.32, 0.0, -0.06, 0.8], blade: [-0.3, 0.4, 0.86, 1] },
+    { t: 1, palmL: [0.95, 0, 0], hips: [0, -0.16, -0.06, 0.04, -0.62, 0], spine: [0.02, -0.2, 0], chest: [-0.01, -0.32, 0], head: [-0.02, 1.02, 0], handR: [0.22, -0.18, -0.16, 0.95], blade: [0.04, 0.1, 0.99, 1], handL: [-0.03, -0.04, 0.39, 0.3, -1.05], footL: [0.03, 0, 0.22, 0, 0.25, 0.25], footR: [0.04, 0, -0.18, 0.1, 0.5, 0.2] },
+  ],
+  // Out of the air: the point is turned down at the height of the leap, and the whole body follows it like a stooping falcon.
+  stoop: [
+    { t: 0, both: [0.4], palmL: [0.5, 0, 0], hips: [0, 0.02, 0, -0.06, 0, 0], spine: [-0.08, 0, 0], chest: [-0.12, 0, 0], head: [0.12, 0, 0], handR: [-0.04, 0.24, 0.3, 1.0], blade: [-0.2, -0.3, 0.9, 1], handL: [-0.06, 0.2, 0.3, 1.0], footL: [0, 0.36, 0.1, 0.6, 0.1, 0.2], footR: [0, 0.2, -0.24, 0.8, 0.1, 0.1] },
+    { t: 0.28, both: [0.8], hips: [0, 0.04, 0, -0.16, 0, 0], spine: [-0.14, 0, 0], chest: [-0.2, 0, 0], head: [0.34, 0, 0], handR: [-0.08, 0.36, 0.24, 1.1], blade: [0, -0.98, 0.18, 1], handL: [-0.1, 0.34, 0.24, 1.1], footL: [0, 0.56, 0.16, 0.7, 0.1, 0.3], footR: [0, 0.44, -0.26, 1.1, 0.1, 0.2] },
+    { t: 1, both: [0.8], palmL: [0.5, 0, 0], hips: [0, 0, 0, 0.4, 0, 0], spine: [0.12, 0, 0], chest: [0.06, 0, 0], head: [0.02, 0, 0], handR: [-0.1, -0.04, 0.42, 0.9], blade: [0, -0.99, 0.1, 1], handL: [-0.12, -0.06, 0.42, 0.9], footL: [0, 0.42, -0.14, 1.2, 0.1, 0.2], footR: [0, 0.24, -0.46, 1.5, 0.1, 0.1] },
+  ],
 };
+
+/** How far round the body has gone in a second leap, `k` of the way through it. */
+export const whirlOf = (k: number) => (k >= 1 ? 0 : smooth(0, 1, k) * TAU);
 
 /** How far round the whole body has turned, in radians, `t` of the way through. Only the whirling cut goes round. */
 export const turnOf = (name: string | undefined, t: number) => (name === 'slash4' ? smooth(0.18, 0.74, clamp(t)) * TAU : 0);
@@ -90,5 +112,6 @@ export const turnOf = (name: string | undefined, t: number) => (name === 'slash4
 /** While a blow is cutting, the light on the blade follows it: from when to when, in parts of the blow. */
 export const EDGE: Record<string, [number, number]> = {
   slash1: [0.12, 0.62], slash2: [0.12, 0.62], slash3: [0.3, 0.72], slash4: [0.18, 0.84], slash5: [0.26, 0.6],
+  parry: [0.05, 0.5], stoop: [0.2, 1.4],
   sweep: [0.22, 0.7], summon: [0.52, 0.8], call: [0.44, 0.68], rend: [0.4, 0.68], plant: [0.34, 0.56], cleave: [0.5, 0.78],
 };

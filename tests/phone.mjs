@@ -61,7 +61,7 @@ try {
     setTimeout(() => done(false), 3000);
   });
   ok('a malformed request is turned away', junk);
-  await pc.goto(`http://localhost:${port}/?debug`);
+  await pc.goto(`http://localhost:${port}/?debug&solo`);
   await pc.waitForSelector('.title', { timeout: 60000 });
   await run(() => { game.opts.quality = 0; game.applyOpts(); });
   await wait(600);

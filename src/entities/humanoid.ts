@@ -510,6 +510,8 @@ export interface AnimIn {
   vy?: number;
   bank?: number;
   pitch?: number;
+  /** In the air: 0 to 1 through a second leap, for which the body goes once round. */
+  whirl?: number;
   act?: Act | null;
   /** Height of the ground at a place in the world, for feet to rest on. */
   ground?: (x: number, z: number) => number;
@@ -525,7 +527,7 @@ export class Humanoid {
   weapon: THREE.Mesh;
   mount: THREE.Mesh;
   tip = new THREE.Object3D();
-  private drawn = true;
+  drawn = true;
   private t = Math.random() * 10;
   private stride: Stride;
   private kind: string;

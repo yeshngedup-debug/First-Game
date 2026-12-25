@@ -240,7 +240,7 @@ const FALLING: Key[] = [
 ];
 const FALL = new Track(FALLING);
 /** Blows and arts that leave the feet wide apart. */
-const AFTER = /raise|slash|sweep|summon|seal|press|bloom|call|rend|pray|plant|cleave/;
+const AFTER = /raise|slash|sweep|summon|seal|press|bloom|call|rend|pray|plant|cleave|parry|guard/;
 /** Arts that gather slowly before they let go. */
 const SLOW = /^(raise|cast|summon|seal|press|bloom|call|pray|plant|cleave|rend)$/;
 /** The same for sculpted bodies, which are thicker behind: they come to rest higher, the arms out to the sides. */
@@ -538,7 +538,7 @@ export class Stride {
     this.touch[0] = this.touch[2] = NaN;
     // Speed can change in an instant; bodies take a moment.
     if (a.mode === 'ground') this.ground(p, dt, this.v, armed);
-    else if (a.mode === 'air') this.air(p, armed);
+    else if (a.mode === 'air') this.air(p, armed, a.whirl ?? 1);
     else if (a.mode === 'glide') this.glide(p, armed);
     else if (a.mode === 'fly') this.fly(p, a.speed);
     else if (a.mode === 'swim') this.swim(p, dt, a, armed, !!act);
@@ -549,7 +549,7 @@ export class Stride {
       (this.fine ? REST : FALL).read(p, this.dead / 1.05);
     }
     if (act && a.mode !== 'dead' && a.mode !== 'sit') {
-      const low = a.mode === 'ground' && (act.name.startsWith('slash') || act.name === 'dodge' || a.speed < 2.4);
+      const low = a.mode === 'ground' && (act.name.startsWith('slash') || act.name === 'dodge' || a.speed < (act.name === 'guard' ? 0.7 : 2.4));
       const turned = p[4];
       (this.fine ? FINE : ACTS)[act.name].read(p, act.t, low);
       // Above the waist only: the trunk makes up for hips that face elsewhere.
@@ -910,7 +910,7 @@ export class Stride {
     }
   }
 
-  private air(p: Pose, armed: boolean) {
+  private air(p: Pose, armed: boolean, whirl: number) {
     // Rising: one knee drawn up, the other leg long. Falling: both reach for the ground and the arms float.
     const up = smooth(-7, 5, this.vy);
     const f = 1 - up;
@@ -920,12 +920,31 @@ export class Stride {
     put(p, 'head', -0.08 * up + 0.12 * f, 0, 0);
     put(p, 'footL', -0.02, lerp(0.14, 0.42, up), lerp(0.13, 0.1, up), lerp(0.25, 0.75, up), 0.04, 0.06);
     put(p, 'footR', -0.02, lerp(0.05, 0.1, up), lerp(-0.1, -0.3, up), lerp(0.45, 1.05, up), 0.06, 0.06);
-    const s = Math.sin(this.t * 5) * 0.012;
-    const hand = [lerp(0.4, 0.2, up), lerp(0.05, -0.38, up) + s, lerp(0.04, -0.2, up), 0.4, 0.2, 0];
-    put(p, 'handL', ...hand);
-    put(p, 'handR', ...hand);
+    // Falling, the arms are borne up by the air one a little after the other, and the legs feel for the ground.
+    for (const [part, late] of [['handL', 0], ['handR', 1.1]] as const) {
+      const s = Math.sin(this.t * 5.2 - late) * lerp(0.035, 0.012, up);
+      put(p, part, lerp(0.4, 0.2, up) + s * 0.4, lerp(0.07, -0.38, up) + s, lerp(0.04, -0.2, up) + s * 0.5, 0.4, 0.2, 0);
+    }
     for (const part of ['palmL', 'palmR'] as const) put(p, part, lerp(0.75, 0.4, up), 0.3, 0);
     if (armed) put(p, 'blade', this.fine ? lerp(-0.45, -0.7, up) : -0.45, lerp(0.3, -0.25, up), lerp(0.4, this.fine ? -0.6 : -0.85, up), 1);
+    const tread = Math.sin(this.t * 6.5) * 0.045 * f;
+    p[17] += tread;
+    p[23] -= tread;
+    if (whirl >= 1) return;
+    // A second leap goes once round: long and straight, one knee up, one arm to the sky and the other to the earth.
+    const w = Math.pow(Math.sin(Math.PI * clamp(whirl)), 0.6), q = this.spun;
+    q.set(p);
+    put(q, 'hips', 0, 0.05, 0, -0.08, 0, 0.1);
+    put(q, 'spine', -0.06, 0.08, -0.05);
+    put(q, 'chest', -0.12, 0.14, -0.06);
+    put(q, 'head', -0.06, 0.3, 0.05);
+    put(q, 'footL', 0.02, 0.46, 0.12, 0.85, 0.1, 0.35);
+    put(q, 'footR', -0.02, 0.02, -0.08, 1.15, 0.05, 0);
+    put(q, 'handL', 0.3, 0.36, 0.1, 0.3, 0.1, 0);
+    put(q, 'handR', 0.46, -0.14, -0.08, 0.3, 0.1, 0);
+    put(q, 'palmL', 0.95, 0.4, 0.1);
+    if (armed) put(q, 'blade', -0.94, -0.1, -0.3, 1);
+    for (let i = 0; i < SIZE; i++) p[i] = lerp(p[i], q[i], w);
   }
 
   private glide(p: Pose, armed: boolean) {
@@ -993,6 +1012,7 @@ export class Stride {
     }
   }
   private fish: Pose = new Float32Array(SIZE);
+  private spun: Pose = new Float32Array(SIZE);
 
   /** Standing on the sword: side on, one foot before the other, riding it with the knees. */
   private fly(p: Pose, speed: number) {

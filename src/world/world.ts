@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { clamp, hash2, lerp, Rng, smooth, TAU } from '../core/math';
 import { footing, gate, giantSword, GLOW, hall, house, HOUSES, lampPost, ROOM, RUIN_PAL, SECT_PAL, shrine, Site, TEAL, VILLAGE_PAL, WARM, type Lamp, type HouseKind, type Platform, type Solid } from './architecture';
 import { Flora, type TreeKind } from './flora';
+import { painted, picture } from './press';
 import { loadShapes, loadSheet } from './sheets';
 import { backdrop } from './backdrop';
 import { hire } from './crew';
@@ -145,11 +146,8 @@ export class World {
 
   async load(progress: (p: number, label: string) => void) {
     // Fetched while the land is being raised, so it costs no extra wait.
-    const rock = new THREE.TextureLoader().loadAsync(rockUrl).then((t) => {
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.anisotropy = 4;
-      // Read as plain numbers: it scales the land's own colour.
-      t.colorSpace = THREE.NoColorSpace;
+    // The cliffs are read as plain numbers: they scale the land's own colour.
+    const rock = fetch(rockUrl).then((r) => r.blob()).then((b) => picture(b, { holds: 'plain', turn: true, sharp: 4 })).then((t) => {
       U.uRock.value = t;
     }).catch((e) => console.warn('Cliffs stay plain:', e));
     const waystone = loadModel(MODELS['../assets/waystone.glb'], WAYSTONE_H, WAYSTONE_TURN);
@@ -215,7 +213,7 @@ export class World {
     if (crags) this.places.hiddenGate(crags);
     if (crags) this.places.heaven(crags);
     await Promise.all([rock, arms, ...blades, ...people, boar]);
-    this.ready = this.beyond(kit, harbour, pavilion);
+    this.ready = this.beyond(harbour, pavilion).then(() => painted(4000)).then(() => {});
   }
 
   private async dress(k: FigureId) {
@@ -223,8 +221,10 @@ export class World {
   }
 
   /** The far places are fetched once the title is up, so a slow line does not keep anyone from the gate. */
-  private async beyond(kit: (k: string, grit?: boolean) => Promise<Kit | null>, harbour: Kit | null, pavilion: Kit | null) {
+  private async beyond(harbour: Kit | null, pavilion: Kit | null) {
     const p = this.places;
+    // Whoever is in a hurry has to wait for walls and floors, but only a little for their paint.
+    const kit = (k: string, grit = false) => loadKit(MODELS[`../assets/${k}.glb`], grit, true);
     const rest = () => new Promise((r) => setTimeout(r, 30));
     const soon = <T>(q: Promise<T>, f: (v: T) => void) => q.then(async (v) => {
       // One at a time, with a breath between, so the title keeps moving.
@@ -233,7 +233,7 @@ export class World {
     });
     const soul = kit('soulbridge');
     const towns = new Settlement(this);
-    const wares = Promise.all([loadShapes(MODELS['../assets/wares.glb']), loadSheet('wares')]);
+    const wares = Promise.all([loadShapes(MODELS['../assets/wares.glb']), loadSheet('wares', true)]);
     await Promise.all([
       // First the village, where a new life begins.
       soon(kit('street'), (k) => k && towns.streets(k)),
@@ -255,7 +255,7 @@ export class World {
       soon(Promise.all([kit('wilds'), loadShapes(MODELS['../assets/giants.glb'])]), ([k, giants]) => k && this.wilds.raise(k, giants)),
       soon(kit('skyship'), (k) => k && p.fleet(k)),
       soon(kit('pools'), (k) => k && p.pools(k)),
-      soon(loadModel(MODELS['../assets/suntree.glb']), (m) => m && p.sunTree(m)),
+      soon(loadModel(MODELS['../assets/suntree.glb'], 0, 0, true), (m) => m && p.sunTree(m)),
       soon(kit('bones'), (k) => k && p.dragonfall(k, pavilion)),
       soon(kit('drum'), (k) => k && p.marsh(k)),
       soon(kit('palace'), (k) => k && p.penglai(k)),

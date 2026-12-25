@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { creatureMat, fiendMat, outlineMat, type FxUniforms, type Ripple, type Skin } from '../world/materials';
+import { Jolt } from './jolt';
 
 export type BoneDef = [name: string, parent: string | null, x: number, y: number, z: number];
 
@@ -8,6 +9,8 @@ export class Rig {
   group = new THREE.Group();
   bones: Record<string, THREE.Bone> = {};
   mesh: THREE.SkinnedMesh;
+  /** What a blow does to it, on top of whatever it is doing. */
+  jolt: Jolt;
   fx: FxUniforms;
   /** How brightly a demon's embers burn: 1 as painted. */
   ember: { value: number };
@@ -43,6 +46,7 @@ export class Rig {
       this.bones[name] = b;
       list.push(b);
     }
+    this.jolt = new Jolt(this.bones);
     this.names = defs.map((d) => d[0]);
     this.cur = new Float32Array(defs.length * 3);
     this.tgt = new Float32Array(defs.length * 3);
@@ -81,6 +85,8 @@ export class Rig {
   }
   /** Back to the rest pose, for a body that is used again. */
   reset() {
+    this.jolt.off();
+    this.jolt.reset();
     this.cur.fill(0);
     this.lift = this.slide = 0;
     this.fx.uFlash.value = 0;

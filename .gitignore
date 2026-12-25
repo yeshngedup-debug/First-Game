@@ -2,6 +2,9 @@ node_modules
 dist
 artifacts
 
+# The realm's book: every player's journey
+data
+
 # Local assistant skills: third-party, and linked by absolute path
 .agents
 .claude

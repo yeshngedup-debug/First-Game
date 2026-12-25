@@ -275,9 +275,7 @@ export class StrokeFx {
   private hand: THREE.BufferGeometry = new THREE.SphereGeometry(1, 24, 16).scale(0.6, 0.2, 1);
   async bring() {
     try {
-      const res = await fetch(MODELS['../assets/hand.glb']);
-      if (!res.ok) return;
-      (await unpack(await res.arrayBuffer())).traverse((o) => {
+      (await unpack(MODELS['../assets/hand.glb'])).traverse((o) => {
         if ((o as THREE.Mesh).isMesh) this.hand = (o as THREE.Mesh).geometry;
       });
     } catch (e) {
@@ -397,6 +395,25 @@ export class StrokeFx {
     u.uC.value.copy(this.v.col(color));
     u.uSeed.value = rnd.next();
     this.v.run('bolt', m, dur, (k) => (u.uK.value = k));
+  }
+
+  /** The flash of steel meeting something: a star of four long rays, there and gone. */
+  star(at: THREE.Vector3, r: number, color: string, dur = 0.2) {
+    const m = this.v.take('star', () => {
+      const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), paint(`varying vec2 vU; uniform float uK, uSeed; void main(){ vU = uv; float a = uSeed, r = length(modelMatrix[0].xyz) * (0.55 + 0.6 * sqrt(uK)); vec2 p = position.xy * r; p = vec2(p.x * cos(a) - p.y * sin(a), p.x * sin(a) + p.y * cos(a));
+          vec4 c = viewMatrix * modelMatrix[3]; c.xy += p; c.z += 0.5; gl_Position = projectionMatrix * c; }`,
+        `void main(){ vec2 p = abs(vU - 0.5) * 2.0; float d = length(p), thin = 0.022 * (1.0 - uK * 0.8); float ray = max(smoothstep(thin * (1.0 - p.x) + 0.001, 0.0, p.y) * pow(max(0.0001, 1.0 - p.x), 1.4), smoothstep(thin * (1.0 - p.y) + 0.001, 0.0, p.x) * pow(max(0.0001, 1.0 - p.y), 1.4));
+          float core = pow(max(0.0001, 1.0 - d * 2.4), 2.5), a = (ray + core + pow(max(0.0001, 1.0 - d), 4.0) * 0.35) * smoothstep(1.0, 0.35, uK); if (a < 0.01) discard; gl_FragColor = vec4(mix(uC, vec3(1.0), clamp(ray * 0.7 + core, 0.0, 1.0)) * a * 1.9, a * 0.4); }`));
+      q.frustumCulled = false;
+      q.renderOrder = 9;
+      return q;
+    });
+    m.position.copy(at);
+    m.scale.setScalar(r);
+    const u = on(m);
+    u.uC.value.copy(this.v.col(color));
+    u.uSeed.value = rnd.range(-0.5, 0.5);
+    this.v.run('star', m, dur, (k) => (u.uK.value = k));
   }
 
   /** A cut left in the air where somebody was struck. */

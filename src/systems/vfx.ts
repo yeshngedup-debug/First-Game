@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, lerp, rnd, smooth, TAU } from '../core/math';
 import { Builder, hdr, propMat, U } from '../world/materials';
 import type { World } from '../world/world';
+import { Sparks, type Throw } from './sparks';
 import { StrokeFx } from './strokefx';
 
 const MAX = 900;
@@ -27,6 +28,8 @@ export interface Burst {
   drag?: number;
   /** Pulls inward instead of flying out. */
   implode?: boolean;
+  /** Earth or smoke instead of light. */
+  dust?: boolean;
 }
 export interface Shot {
   pos: THREE.Vector3;
@@ -53,7 +56,7 @@ export class Vfx {
   group = new THREE.Group();
   shots: Shot[] = [];
   private pts: THREE.Points;
-  private p = { x: new Float32Array(MAX * 3), v: new Float32Array(MAX * 3), c: new Float32Array(MAX * 3), s: new Float32Array(MAX * 2), l: new Float32Array(MAX), m: new Float32Array(MAX), g: new Float32Array(MAX), d: new Float32Array(MAX), z: new Float32Array(MAX) };
+  private p = { x: new Float32Array(MAX * 3), v: new Float32Array(MAX * 3), c: new Float32Array(MAX * 3), s: new Float32Array(MAX * 3), l: new Float32Array(MAX), m: new Float32Array(MAX), g: new Float32Array(MAX), d: new Float32Array(MAX), z: new Float32Array(MAX) };
   private dust = new Uint8Array(MAX);
   private head = 0;
   timed: Timed[] = [];
@@ -62,29 +65,33 @@ export class Vfx {
   private pools = new Map<string, THREE.Object3D[]>();
   /** What blades and arts leave behind. */
   stroke = new StrokeFx(this);
+  private steel = new Sparks(BLEND);
 
   constructor(private world: World) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(this.p.x, 3).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('aC', new THREE.BufferAttribute(this.p.c, 3).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute('aS', new THREE.BufferAttribute(this.p.s, 2).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('aS', new THREE.BufferAttribute(this.p.s, 3).setUsage(THREE.DynamicDrawUsage));
     this.pts = new THREE.Points(
       g,
       new THREE.ShaderMaterial({
         ...BLEND,
-        uniforms: { uPx: { value: 600 } },
-        vertexShader: `attribute vec3 aC; attribute vec2 aS; varying vec3 vC; varying float vA; uniform float uPx;
-          void main(){ vC=aC; vA=aS.y; vec4 mv=modelViewMatrix*vec4(position,1.0); gl_Position=projectionMatrix*mv; gl_PointSize=min(aS.x*uPx/max(0.4,-mv.z),160.0); }`,
-        fragmentShader: hdr(`varying vec3 vC; varying float vA; void main(){ float d=length(gl_PointCoord-0.5)*2.0; float a=smoothstep(1.0,0.0,d);
-          // Dust does not shine: it only lies in front of things.
-          if(vA>1.5){ a*=(vA-2.0)*0.4; if(a<0.01) discard; gl_FragColor=vec4(vC*a*0.55,a); return; }
+        uniforms: { uPx: { value: 600 }, uDetail: U.uDetail, uNight: U.uNight },
+        vertexShader: `attribute vec3 aC; attribute vec3 aS; varying vec3 vC; varying float vA, vS; uniform float uPx;
+          void main(){ vC=aC; vA=aS.y; vS=aS.z; vec4 mv=modelViewMatrix*vec4(position,1.0); gl_Position=projectionMatrix*mv; gl_PointSize=min(aS.x*uPx/max(0.4,-mv.z),160.0); }`,
+        fragmentShader: hdr(`varying vec3 vC; varying float vA, vS; uniform sampler2D uDetail; uniform float uNight; void main(){ vec2 p=gl_PointCoord-0.5; float d=length(p)*2.0; float a=smoothstep(1.0,0.0,d);
+          // Dust does not shine: it only lies in front of things. Torn at its edges, lit from above, no two clouds alike.
+          if(vA>1.5){ float k=vA-2.0, r=vS*6.2832; vec2 q=vec2(p.x*cos(r)-p.y*sin(r),p.x*sin(r)+p.y*cos(r)); float n=texture2D(uDetail,q*0.55+vec2(vS*7.3,vS*3.1)).r*0.65+texture2D(uDetail,q*1.5+vS*5.0).r*0.35;
+            a=smoothstep(1.0,0.45,d+(0.62-n)*1.1+(1.0-k)*0.35)*k*0.5*smoothstep(1.0,0.8,d); if(a<0.01) discard;
+            // As bright as the ground it came from, however thin it is: what follows turns the colour into light only after it has been thinned.
+            float lit=mix(1.05,0.1,uNight)*(0.62+0.4*n+0.5*(0.5-p.y)); gl_FragColor=vec4(vC*pow(max(0.0001,a*lit/2.2),0.4545),a); return; }
           a*=a*vA; if(a<0.01) discard;
           gl_FragColor=vec4(mix(vC,vec3(1.0),smoothstep(0.55,0.0,d)*0.65)*a*1.35, a*0.62); }`, 2.2),
       }),
     );
     this.pts.frustumCulled = false;
     this.pts.renderOrder = 5;
-    this.group.add(this.pts);
+    this.group.add(this.pts, this.steel.mesh);
   }
   resize(h: number, fov: number) {
     (this.pts.material as THREE.ShaderMaterial).uniforms.uPx.value = h / (2 * Math.tan((fov * Math.PI) / 360));
@@ -97,7 +104,8 @@ export class Vfx {
     p.x.set([x, y, z], i * 3);
     p.v.set([vx, vy, vz], i * 3);
     p.c.set([color.r, color.g, color.b], i * 3);
-    p.s[i * 2] = size;
+    p.s[i * 3] = size;
+    p.s[i * 3 + 2] = rnd.next();
     p.z[i] = size;
     p.l[i] = p.m[i] = life;
     p.g[i] = grav;
@@ -112,6 +120,13 @@ export class Vfx {
     const c = this.col(color);
     const n = o.n ?? 14;
     const sp = o.speed ?? 5;
+    if (o.dust) {
+      for (let i = 0; i < n; i++) {
+        const a = rnd.range(0, TAU), q = o.spread ?? 0.2, s = sp * rnd.range(0.35, 1);
+        this.puff(at.x + Math.cos(a) * q, at.y + 0.1, at.z + Math.sin(a) * q, Math.cos(a) * s, (o.up ?? 0.6) * rnd.range(0.4, 1), Math.sin(a) * s, color, (o.size ?? 0.5) * rnd.range(0.7, 1.5), (o.life ?? 0.7) * rnd.range(0.7, 1.2), o.drag ?? 3);
+      }
+      return;
+    }
     for (let i = 0; i < n; i++) {
       const a = rnd.range(0, TAU);
       const y = rnd.range(-1, 1);
@@ -124,6 +139,10 @@ export class Vfx {
       if (o.implode) this.spawn(at.x + dx * q, at.y + y * q, at.z + dz * q, (-dx * q) / life, (-y * q) / life, (-dz * q) / life, c, (o.size ?? 0.2) * rnd.range(0.6, 1.3), life, 0, 0);
       else this.spawn(at.x + dx * q, at.y + y * q, at.z + dz * q, dx * s, y * s + (o.up ?? 0), dz * s, c, (o.size ?? 0.22) * rnd.range(0.6, 1.4), life, o.grav ?? 5, o.drag ?? 2.4);
     }
+  }
+  /** Sparks struck off along `dir`. */
+  sparks(at: THREE.Vector3, dir: THREE.Vector3, color: string, o: Throw = {}) {
+    this.steel.fly(at, dir, this.col(color), this.world.ground(at.x, at.z, at.y), o);
   }
   /** One soft speck of dust or mist. */
   puff(x: number, y: number, z: number, vx: number, vy: number, vz: number, color: string, size: number, life: number, drag: number) {
@@ -423,11 +442,12 @@ export class Vfx {
       p.x[o] += p.v[o] * dt;
       p.x[o + 1] += p.v[o + 1] * dt;
       p.x[o + 2] += p.v[o + 2] * dt;
-      p.s[i * 2] = p.z[i] * (this.dust[i] ? 1.5 - 0.9 * k : 0.4 + 0.6 * k);
-      p.s[i * 2 + 1] = Math.min(1, k * 2.2) * Math.min(1, (1 - k) * 12 + 0.2) + (this.dust[i] ? 2 : 0);
+      p.s[i * 3] = p.z[i] * (this.dust[i] ? 1.7 - 1.1 * k : 0.4 + 0.6 * k);
+      p.s[i * 3 + 1] = Math.min(1, k * 2.2) * Math.min(1, (1 - k) * 12 + 0.2) + (this.dust[i] ? 2 : 0);
     }
     const g = this.pts.geometry;
     g.attributes.position.needsUpdate = g.attributes.aC.needsUpdate = g.attributes.aS.needsUpdate = true;
+    this.steel.update(dt);
     for (let i = this.timed.length - 1; i >= 0; i--) {
       const t = this.timed[i];
       t.t += dt;

@@ -49,16 +49,26 @@ export class Partner implements Actor {
   get follows() {
     return this.g.state.s.companion === this.def.id;
   }
+  /** Dao partners are a man and a woman. Between two of a kind the same vow makes a family. */
+  get kin() {
+    return !!this.def.look.female === this.g.state.s.female;
+  }
+  /** What the vow makes of the two. */
+  get tie() {
+    return !this.kin ? 'Dao partner' : this.def.look.female ? 'Sworn sister' : 'Sworn brother';
+  }
   goHome() {
     // Once bonded, a partner waits at the sect rather than the wilds.
     const [dx, dz] = HOMES[PARTNERS.indexOf(this.def)] ?? [16, 24];
     const at = this.bond.bonded && this.g.state.s.sect.founded ? { x: SECT.x + dx, z: SECT.z + dz } : this.def;
     this.pos.set(at.x, this.g.world.ground(at.x, at.z, this.g.world.hf.at(at.x, at.z) + 2), at.z);
   }
-  hurt(d: number) {
+  hurt(d: number, from?: THREE.Vector3) {
     if (!this.alive) return;
     this.hp -= d * 0.7;
     this.calm = 0;
+    if (from) this.human.rig.jolt.hit(this.pos.x - from.x, this.pos.z - from.z, this.yaw, 0.55);
+    this.human.rig.fx.uFlashC.value.set('#ff7a5a');
     this.human.rig.fx.uFlash.value = 0.7;
     if (this.hp <= 0) {
       this.alive = false;
@@ -231,7 +241,10 @@ export class Partner implements Actor {
       q.position.x -= 0.95 * Math.sin(a) * Math.sin(this.yaw);
       q.position.z -= 0.95 * Math.sin(a) * Math.cos(this.yaw);
     } else if (mode !== 'fly') q.rotation.x = damp(q.rotation.x, 0, 7, dt);
+    const { jolt } = this.human.rig;
+    jolt.off();
     this.human.animate(dt, { mode, speed, vy: this.vel.y, act: this.act, ground: this.under, swim: this.swim });
+    if (this.alive) jolt.put(dt);
     this.human.rig.fade(this.g.ui.talking ? 0 : nearLens(this.g, this.pos));
   }
 }
@@ -278,7 +291,7 @@ export class Partners {
     const was = b.aff;
     b.aff = clamp(b.aff + n, 0, 100);
     if (!quiet && b.aff > was) this.g.vfx.burst(A.copy(p.pos).setY(p.pos.y + 1.9), '#ffb0c4', { n: 10, speed: 1.4, up: 1.4, grav: -0.6, size: 0.3, life: 1.1 });
-    for (const [lim, text] of [[AFF_COMPANION, 'would travel with you now'], [AFF_BOND, 'would accept a Dao bond']] as const) if (was < lim && b.aff >= lim) bus.emit('toast', `${p.def.name} ${text}`, 'good');
+    for (const [lim, text] of [[AFF_COMPANION, 'would travel with you now'], [AFF_BOND, p.kin ? `would swear to be your ${p.def.look.female ? 'sister' : 'brother'}` : 'would accept a Dao bond']] as const) if (was < lim && b.aff >= lim) bus.emit('toast', `${p.def.name} ${text}`, 'good');
   }
 
   talk(p: Partner) {
@@ -338,7 +351,7 @@ export class Partners {
     });
     if (!b.bonded) {
       const ok = b.aff >= AFF_BOND && s.has(PENDANT);
-      c.push({ label: 'Offer the twin jade pendants', tone: 'rose', off: !ok, hint: b.aff < AFF_BOND ? `Needs ${AFF_BOND} affinity` : s.has(PENDANT) ? 'Become Dao partners' : `Missing ${s.missing(PENDANT)}`, act: () => this.bondWith(p) });
+      c.push({ label: 'Offer the twin jade pendants', tone: 'rose', off: !ok, hint: b.aff < AFF_BOND ? `Needs ${AFF_BOND} affinity` : s.has(PENDANT) ? (p.kin ? `Become ${p.tie.toLowerCase()}s` : 'Become Dao partners') : `Missing ${s.missing(PENDANT)}`, act: () => this.bondWith(p) });
     }
     c.push({ label: 'Farewell', tone: 'dim', act: () => g.ui.closeTalk() });
     g.ui.talk(p, line, c);
@@ -369,10 +382,10 @@ export class Partners {
     p.bond.bonded = true;
     g.audio.play('bond');
     for (let i = 0; i < 3; i++) g.vfx.burst(A.copy(p.pos).setY(p.pos.y + 1 + i), '#ffd0dc', { n: 40, speed: 5, up: 3, grav: 1, size: 0.17, life: 2.4 });
-    bus.emit('banner', 'Dao Partners', `You and ${p.def.name} walk one path`, 'rose');
+    bus.emit('banner', p.kin ? `${p.tie}s` : 'Dao Partners', p.kin ? `You and ${p.def.name} are family from today` : `You and ${p.def.name} walk one path`, 'rose');
     bus.emit('bond', 'bonded');
     g.state.s.hp = g.state.maxHp;
     g.state.save();
-    g.ui.talk(p, p.def.lines.accept, [{ label: 'Until the sky falls', tone: 'rose', act: () => g.ui.closeTalk() }]);
+    g.ui.talk(p, p.kin ? 'Then let heaven and earth hear it. From today we are family.' : p.def.lines.accept, [{ label: 'Until the sky falls', tone: 'rose', act: () => g.ui.closeTalk() }]);
   }
 }

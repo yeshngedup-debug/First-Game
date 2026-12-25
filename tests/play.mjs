@@ -9,7 +9,7 @@ async function open(name) {
   const { page } = t;
   // The mouse stays free here, so that it can click. Holding it is for tests/controls.mjs.
   await page.addInitScript(() => { delete Element.prototype.requestPointerLock; });
-  await page.goto(`${ORIGIN}/?debug`);
+  await page.goto(`${ORIGIN}/?debug&solo`);
   await page.waitForSelector('.title', { timeout: 60000 });
   // The far places arrive while the title shows. Low detail draws faster and plays the same.
   await page.evaluate(() => { game.opts.quality = 0; game.applyOpts(); return game.world.ready; });
@@ -133,7 +133,7 @@ const JOURNEYS = {
     await wait(300); await t.shot('grounds');
     // Away for three hours.
     await run(() => { game.keep(); game.state.save(); const k = 'ninefold-sky-save'; const d = JSON.parse(localStorage[k]); d.t -= 3 * 3600e3; localStorage[k] = JSON.stringify(d); game.state.wipe = () => {}; game.state.save = () => {}; });
-    await t.page.reload(); await t.page.waitForSelector('.way.go', { timeout: 60000 }); await tap('.way.go'); await wait(500);
+    await t.page.reload(); await t.page.waitForSelector('.way.go', { timeout: 60000 }); await tap('.way.go'); await t.page.waitForFunction(() => game.started, null, { timeout: 60000 }); await wait(500);
     ok('goods waiting after time away', await t.page.locator('.modal .loot span').count()); await t.shot('welcome');
     return t;
   },
@@ -298,7 +298,7 @@ const JOURNEYS = {
       p.teleport(p.pos.x + 160, p.pos.z);
       for (let i = 0; i < 400; i++) e.update(1 / 30);
       const calm = !e.enraged && e.hp === e.maxHp;
-      g.enemies.remove(e);
+      g.enemies.drop(e);
       return mad && calm;
     }));
     return t;
@@ -306,6 +306,66 @@ const JOURNEYS = {
 
   // Everything built stands on the ground: nothing buried, nothing hanging, and the roads can be walked.
   // The people of the village and the harbour town: they are there, they get about, they talk, sell, and know of far places.
+  // Sword against tooth: guard, turned blows, the answer, the eye on one enemy, and the stoop out of the air.
+  async duel() {
+    const t = await open('duel');
+    const { run, ok, bring } = t;
+    await t.begin();
+    await bring('wolf', 'boar', 'fox', 'imp', 'brute');
+    await run(() => {
+      const g = game, p = g.player, s = g.state.s;
+      g.enemies.camps.length = 0; s.quest = 99; s.realm = 1; s.companion = null;
+      window.go = (n) => { for (let i = 0; i < n; i++) g.step(1 / 60); };
+      window.meet = (kinds, far, hp = 1e6) => {
+        g.enemies.list.slice().forEach((e) => g.enemies.drop(e)); g.input.held.clear();
+        p.teleport(182, 26); p.lock = null; p.act = null; p.iframe = 0; p.wardCd = 0; g.cam.yaw = p.yaw = 0.6; s.hp = g.state.maxHp; p.spirit = g.state.maxSpirit; go(30);
+        return kinds.map((k, i) => { const a = 0.6 + (i - (kinds.length - 1) / 2) * 0.6, e = g.enemies.spawn(k, 3, p.pos.x + Math.sin(a) * far, p.pos.z + Math.cos(a) * far); e.maxHp = e.hp = hp; e.st = 'chase'; e.cool = 0; return e; });
+      };
+      /** Runs until a blow is this near to landing. */
+      window.until = (e, left) => { for (let i = 0; i < 900; i++) { if (e.st === 'windup' && e.t > e.windT - left) return true; g.step(1 / 60); } return false; };
+    });
+    const bite = await run(() => { const [e] = meet(['wolf'], 3); const near = until(e, 0.1), hp = game.state.s.hp; game.player.spirit = 20; game.input.tap('guard'); go(14); return { near, lost: hp - game.state.s.hp, open: e.open, act: game.player.act?.name, spirit: game.player.spirit }; });
+    ok('a guard raised just before a bite turns it, and lays the wolf open', bite.near && !bite.lost && bite.open > 1 && bite.act === 'parry' && bite.spirit > 30, JSON.stringify(bite));
+    const answer = await run(() => { const e = game.enemies.list[0], hp = e.hp; go(20); game.input.tap('attack'); go(4); const act = game.player.act?.name; go(24); return { act, dealt: Math.round(hp - e.hp), plain: Math.round(game.state.atk) }; });
+    ok('the next blow answers with the point and goes deep', answer.act === 'slash5' && answer.dealt > 0, JSON.stringify(answer));
+    const held = await run(() => {
+      const took = (guard) => { const [e] = meet(['wolf'], 3), hp = game.state.s.hp; until(e, 0.45); if (guard) game.input.held.add('guard'), game.input.tap('guard'); const sp = game.player.spirit; go(34); game.input.held.clear(); return { hp: hp - game.state.s.hp, spirit: sp - game.player.spirit }; };
+      return { open: took(false), guard: took(true) };
+    });
+    ok('a guard held up takes most of a blow, and costs spirit', held.open.hp > 0 && held.guard.hp > 0 && held.guard.hp < held.open.hp * 0.3 && held.guard.spirit > 4, JSON.stringify(held));
+    const broken = await run(() => { const [e] = meet(['wolf'], 3); until(e, 0.45); game.player.spirit = 0; game.input.held.add('guard'); game.input.tap('guard'); go(34); const up = game.player.guarding; go(3); game.input.tap('guard'); go(2); const again = game.player.guarding; game.input.held.clear(); return { up, again }; });
+    ok('without spirit the guard breaks, and is not up again at once', !broken.up && !broken.again, JSON.stringify(broken));
+    const bolt = await run(() => {
+      const [e] = meet(['fox'], 8), { shot } = game.vfx, hp = e.hp; let ball = null, turned = false;
+      game.vfx.shot = function (k, o) { ball ??= o; return shot.call(this, k, o); };
+      for (let i = 0; i < 900 && e.hp === hp; i++) { if (ball && !turned && ball.pos.distanceTo(game.player.pos) < 3) { game.input.tap('guard'); turned = true; } go(1); }
+      game.vfx.shot = shot;
+      return { turned, dealt: Math.round(hp - e.hp), lost: game.state.maxHp - game.state.s.hp };
+    });
+    ok('a bolt is thrown back at whoever threw it', bolt.turned && bolt.dealt > 0 && !bolt.lost, JSON.stringify(bolt));
+    const eye = await run(() => {
+      const [a, b] = meet(['brute', 'brute'], 9); game.player.iframe = 1e9; game.cam.yaw = 0.3; go(2); game.input.tap('lock'); go(60);
+      const first = game.player.lock, to = (e) => Math.abs(Math.atan2(Math.sin(game.cam.yaw - Math.atan2(e.pos.x - game.player.pos.x, e.pos.z - game.player.pos.z)), Math.cos(game.cam.yaw - Math.atan2(e.pos.x - game.player.pos.x, e.pos.z - game.player.pos.z))));
+      const off = first ? to(first) : 9; for (const e of [a, b]) e.st = 'chase';
+      first?.hurt(1e9, game.player.pos); go(3); const next = game.player.lock; go(60); const off2 = next ? to(next) : 9; game.input.tap('lock'); go(2);
+      return { held: !!first, off: +off.toFixed(2), moved: !!next && next !== first && !next.dead, off2: +off2.toFixed(2), let: !game.player.lock };
+    });
+    ok('the eye stays on one enemy, goes on to the next when it falls, and lets go', eye.held && eye.off < 0.25 && eye.moved && eye.off2 < 0.3 && eye.let, JSON.stringify(eye));
+    const stoop = await run(() => {
+      const pack = meet(['imp', 'wolf', 'imp'], 4), p = game.player, floor = p.pos.y; p.iframe = 9; const hp = pack.map((e) => e.hp);
+      game.input.tap('jump'); go(18); game.input.tap('jump'); go(24); const high = p.pos.y - floor; game.input.tap('attack'); go(3); const act = p.act?.name; go(40);
+      return { high: +high.toFixed(1), act, struck: pack.filter((e, i) => e.hp < hp[i]).length, mode: p.mode };
+    });
+    ok('a strike from high in the air comes down on all of them', stoop.high > 2.3 && stoop.act === 'stoop' && stoop.struck >= 2 && stoop.mode === 'ground', JSON.stringify(stoop));
+    const low = await run(() => { const [e] = meet(['wolf'], 2.4); void e; game.player.iframe = 9; game.input.tap('jump'); go(6); game.input.tap('attack'); go(3); return game.player.act?.name; });
+    ok('near the ground it is an ordinary cut', low?.startsWith('slash'), low);
+    const apart = await run(() => { const pack = meet(['wolf', 'imp', 'boar'], 3); game.player.iframe = 0; let worst = 9; for (let i = 0; i < 480; i++) { game.state.s.hp = game.state.maxHp; game.step(1 / 60); if (i > 60) for (const e of pack) if (e.st === 'chase' || e.st === 'recover') worst = Math.min(worst, e.pos.distanceTo(game.player.pos)); } return +worst.toFixed(2); });
+    ok('nobody stands inside the hero', apart > 0.55, apart + ' m');
+    const footing = await run(() => { const [e] = meet(['brute'], 2.6); game.player.iframe = 9; for (let i = 0; i < 12 && !e.open; i++) { e.hurt(10, game.player.pos, false, true); go(6); } const open = e.open, bar = e.footing, a = e.hp; e.hurt(100, game.player.pos); const deep = a - e.hp; go(200); const b = e.hp; e.hurt(100, game.player.pos); return { blows: Math.round(1e6 - a), open: +open.toFixed(2), bar: +bar.toFixed(2), deep: Math.round(deep), plain: Math.round(b - e.hp) }; });
+    ok('heavy blows cost a brute its footing, and then everything goes deeper', footing.open > 0.5 && footing.bar > 0 && footing.deep > footing.plain * 1.3, JSON.stringify(footing));
+    await run(() => { meet(['wolf', 'boar', 'brute'], 5); game.input.tap('lock'); go(40); }); await t.shot('lock');
+    return t;
+  },
   // The horde: seven new kinds of demon, what each of them does, and the king of the Asuras.
   async demons() {
     const t = await open('demons');
@@ -322,10 +382,10 @@ const JOURNEYS = {
     ok('the king of the Asuras has level ground to fight on, and no master of the lands stands near another', king < 3 && near > 150, king + ' m, ' + near + ' m');
     // One at a time, on an open meadow, against a hero who cannot fall.
     await run(() => {
-      const g = game, p = g.player; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => g.enemies.remove(e)); g.state.s.quest = 99; g.state.s.realm = 5; g.state.s.stage = 1; g.state.s.companion = null;
+      const g = game, p = g.player; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => g.enemies.drop(e)); g.state.s.quest = 99; g.state.s.realm = 5; g.state.s.stage = 1; g.state.s.companion = null;
       const was = p.hurt.bind(p); window.BLOWS = 0; p.hurt = (d, f) => { const hp = (g.state.s.hp = g.state.maxHp); was(Math.min(d, 50), f); if (g.state.s.hp < hp) BLOWS++; g.state.s.hp = g.state.maxHp; };
       window.alone = (kinds, far, lv = 12, boss = null) => {
-        g.enemies.list.slice().forEach((e) => g.enemies.remove(e)); g.enemies.dead.length = 0; for (let i = 0; i < 30; i++) g.step(1 / 30);
+        g.enemies.list.slice().forEach((e) => g.enemies.drop(e)); g.enemies.dead.length = 0; for (let i = 0; i < 30; i++) g.step(1 / 30);
         p.teleport(184, 600); p.caught = 0; p.iframe = 0; g.cam.yaw = p.yaw = 0.6; BLOWS = 0; g.step(1 / 30);
         return kinds.map((k, i) => { const a = 0.6 + (i - (kinds.length - 1) / 2) * 0.5, e = g.enemies.spawn(k, lv, p.pos.x + Math.sin(a) * far, p.pos.z + Math.cos(a) * far, boss); e.maxHp = e.hp = 1e7; e.st = 'chase'; e.cool = 0; return e; });
       };
@@ -353,7 +413,7 @@ const JOURNEYS = {
           const slips = path.filter((q) => Math.max(q[0], q[1]) < low + 0.015 * s).map((q) => q[2]).sort((a, b) => a - b);
           return [slips.length, +(slips[slips.length >> 1] / v).toFixed(2)];
         });
-        g.enemies.remove(e);
+        g.enemies.drop(e);
       }
       return out;
     });
@@ -431,12 +491,12 @@ const JOURNEYS = {
     ok('each has a sculpted, painted body', fierce.length === 10 && fierce.every((m) => m.points > 9000 && m.picture && m.sane), told);
     ok('and moves without a jolt, whatever it goes over to', fierce.every((m) => m.jumps <= 6), told);
     // One that is put down before its body has come is not seen in a borrowed one.
-    ok('nothing is seen in a body that is only lent', await run(() => { const p = game.player.pos, e = game.enemies.spawn('cinderscorpion', 3, p.x + 9, p.z); const seen = !e.lent || !e.model.rig.group.visible; game.enemies.remove(e); return seen; }));
+    ok('nothing is seen in a body that is only lent', await run(() => { const p = game.player.pos, e = game.enemies.spawn('cinderscorpion', 3, p.x + 9, p.z); const seen = !e.lent || !e.model.rig.group.visible; game.enemies.drop(e); return seen; }));
     // The herds.
     const land = await run(() => { const W = game.wildlife, hf = game.world.hf, o = {}; for (const h of W.herds) { (o[h.kind] ??= [0, 0])[0]++; if (hf.depthAt(h.x, h.z) > 0 || hf.lavaAt(h.x, h.z) !== null) o[h.kind][1]++; } return { o, flocks: W.flocks.length }; });
     ok('deer, hares, pandas, buffalo and one qilin have homes on dry ground', ['deer', 'hare', 'panda', 'buffalo', 'qilin'].every((k) => land.o[k]?.[0] > 0 && !land.o[k][1]) && land.o.qilin[0] === 1 && land.o.deer[0] >= 20 && land.flocks >= 6, JSON.stringify(land));
     const meet = async (kind) => {
-      await run((k) => { const g = game, h = (window.H = g.wildlife.herds.find((q) => q.kind === k)); g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => g.enemies.remove(e)); g.state.s.quest = 99; g.player.sit(false); g.player.teleport(h.x + 30, h.z + 3); }, kind);
+      await run((k) => { const g = game, h = (window.H = g.wildlife.herds.find((q) => q.kind === k)); g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => g.enemies.drop(e)); g.state.s.quest = 99; g.player.sit(false); g.player.teleport(h.x + 30, h.z + 3); }, kind);
       for (let i = 0; i < 120 && !(await run(() => { for (let i = 0; i < 6; i++) game.step(1 / 30); return H.live.length >= Math.min(2, H.n); })); i++) await wait(50);
       return run(() => H.live.length);
     };
@@ -457,7 +517,7 @@ const JOURNEYS = {
     ok('cranes cross the sky in a wedge', sky.n[0] === sky.n[1] && sky.flew > 9 && sky.over > 12, JSON.stringify(sky));
     // Bodies nobody has asked for in a while make room for others.
     const room = await run(async () => { const g = game; g.player.teleport(182, 26); await g.enemies.bring(['tiger', 'serpent', 'spider', 'scorpion', 'golem', 'ape', 'boar', 'fox', 'tortoise', 'crane', 'imp', 'lord']); const n = g.renderer.info.memory.textures; for (let i = 0; i < 30 * 90; i++) g.step(1 / 30); return [n, g.renderer.info.memory.geometries, typeof n]; });
-    ok('and the game goes on after bodies have come and gone', room[2] === 'number' && await run(async () => { const g = game; await g.enemies.bring(['tiger']); const e = g.enemies.spawn('tiger', 3, g.player.pos.x + 8, g.player.pos.z); for (let i = 0; i < 30; i++) g.step(1 / 30); const n = e.model.rig.mesh.geometry.attributes.position.count; g.enemies.remove(e); return n > 9000; }), JSON.stringify(room));
+    ok('and the game goes on after bodies have come and gone', room[2] === 'number' && await run(async () => { const g = game; await g.enemies.bring(['tiger']); const e = g.enemies.spawn('tiger', 3, g.player.pos.x + 8, g.player.pos.z); for (let i = 0; i < 30; i++) g.step(1 / 30); const n = e.model.rig.mesh.geometry.attributes.position.count; g.enemies.drop(e); return n > 9000; }), JSON.stringify(room));
     return t;
   },
   // The four guardians of the quarters and the qilin: where they wait, how they fight, and what they give.
@@ -471,7 +531,7 @@ const JOURNEYS = {
     ok('one waits in each quarter of the sky', lairs[0][3] > 1000 && lairs[1][4] > 1000 && lairs[2][3] < -1000 && lairs[3][4] < -1000);
     await run(() => {
       const g = game, p = g.player; g.state.s.realm = 5; g.state.s.stage = 3; g.state.s.quest = 24; g.state.s.companion = null; const all = g.enemies.camps.slice();
-      window.visit = async (id) => { const c = all.find((q) => q.boss?.id === id); g.enemies.camps = [c]; g.enemies.list.slice().forEach((e) => g.enemies.remove(e)); await g.enemies.bring([c.kind]); c.live.length = 0; c.back = 0; g.state.s.hp = g.state.maxHp; p.teleport(c.x, c.z + 13); p.iframe = 0; for (let i = 0; i < 40; i++) g.step(1 / 30); window.E = g.enemies.list.find((q) => q.boss?.id === id); return !!E; };
+      window.visit = async (id) => { const c = all.find((q) => q.boss?.id === id); g.enemies.camps = [c]; g.enemies.list.slice().forEach((e) => g.enemies.drop(e)); await g.enemies.bring([c.kind]); c.live.length = 0; c.back = 0; g.state.s.hp = g.state.maxHp; p.teleport(c.x, c.z + 13); p.iframe = 0; for (let i = 0; i < 40; i++) g.step(1 / 30); window.E = g.enemies.list.find((q) => q.boss?.id === id); return !!E; };
       const was = p.hurt.bind(p); window.BLOWS = 0; p.hurt = (d, f) => { const hp = (g.state.s.hp = g.state.maxHp); was(Math.min(d, 50), f); if (g.state.s.hp < hp) BLOWS++; g.state.s.hp = g.state.maxHp; };
     });
     ok('the story sends you to all four', await run(() => game.quests.cur.title) === 'Four corners of the sky');
@@ -503,7 +563,7 @@ const JOURNEYS = {
     ok('each gives its blessing, and two of them can be measured', Object.values(won).every(Boolean) && after.atk / before.atk > 1.1 && after.hp / before.hp > 1.13, JSON.stringify([won, before, after]));
     ok('beating the fourth moves the story on', await run(() => game.quests.cur?.title === 'The ninefold sky'), await run(() => game.quests.cur?.title));
     // What the bird gave: once in five minutes a hero gets up again.
-    const rise = await run(() => { const g = game, p = g.player; delete p.hurt; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => g.enemies.remove(e)); p.teleport(182, 26); for (let i = 0; i < 30; i++) g.step(1 / 30); const fall = () => { p.iframe = 0; for (let i = 0; i < 9 && p.alive && g.state.s.hp > 0; i++) { p.iframe = 0; const hp = g.state.s.hp; p.hurt(1e9, p.pos.clone().setX(p.pos.x + 2)); if (g.state.s.hp > hp * 0.99 || g.state.s.hp > 1) break; } g.step(1 / 30); return p.alive; }; const one = fall(); for (let i = 0; i < 150; i++) g.step(1 / 30); const two = fall(); return { one, two }; });
+    const rise = await run(() => { const g = game, p = g.player; delete p.hurt; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => g.enemies.drop(e)); p.teleport(182, 26); for (let i = 0; i < 30; i++) g.step(1 / 30); const fall = () => { p.iframe = 0; for (let i = 0; i < 9 && p.alive && g.state.s.hp > 0; i++) { p.iframe = 0; const hp = g.state.s.hp; p.hurt(1e9, p.pos.clone().setX(p.pos.x + 2)); if (g.state.s.hp > hp * 0.99 || g.state.s.hp > 1) break; } g.step(1 / 30); return p.alive; }; const one = fall(); for (let i = 0; i < 150; i++) g.step(1 / 30); const two = fall(); return { one, two }; });
     ok('its blessing raises a fallen hero, but not twice in a row', rise.one === true && rise.two === false, JSON.stringify(rise));
     await t.ff(9);
     // The fifth does not fight.
@@ -511,7 +571,7 @@ const JOURNEYS = {
       const g = game, h = g.wildlife.herds.find((o) => o.kind === 'qilin'), p = g.player; p.teleport(h.x + 14, h.z + 4);
       for (let i = 0; i < 200 && !h.live.length; i++) { for (let k = 0; k < 4; k++) g.step(1 / 30); await new Promise((r) => setTimeout(r, 30)); }
       if (!h.live.length) return { live: 0 };
-      p.sit(true); const c = h.live[0], d = () => Math.hypot(c.pos.x - p.pos.x, c.pos.z - p.pos.z); let near = 99; for (let i = 0; i < 30 * 40 && near > 6; i++) { g.step(1 / 30); near = Math.min(near, d()); }
+      p.sit(true); const c = h.live[0], d = () => Math.hypot(c.pos.x - p.pos.x, c.pos.z - p.pos.z); let near = 99; for (let i = 0; i < 30 * 40 && (near > 6 || h.trust < 0.9 || c.st === 'flee'); i++) { g.step(1 / 30); near = d(); }
       p.sit(false); p.pos.set(c.pos.x + 2, c.pos.y, c.pos.z); g.step(1 / 30); const n = g.wildlife.near(p.pos), says = n && g.wildlife.offer(n); if (n) g.wildlife.feed(n); return { near: +near.toFixed(1), says, blessed: g.state.blessed('qilin') };
     });
     ok('the qilin comes to somebody who sits still, and bows', q.near < 7 && /qilin/.test(q.says) && q.blessed, JSON.stringify(q));
@@ -849,7 +909,7 @@ const JOURNEYS = {
     ok('robes and hair rest on the ground, not under it', made.every((b) => b.robe > 200 && [...b.sit, ...b.dead].every((y) => y > -0.06)), told);
     const reopen = async (d) => {
       await run((d) => { const g = game; g.keep(); g.state.save(); const v = JSON.parse(localStorage['ninefold-sky-save']); Object.assign(v, d); g.state.save = () => {}; localStorage['ninefold-sky-save'] = JSON.stringify(v); }, d);
-      await page.reload(); await page.waitForSelector('.title', { timeout: 60000 }); await page.click('.way.go'); await wait(300);
+      await page.reload(); await page.waitForSelector('.title', { timeout: 60000 }); await page.click('.way.go'); await page.waitForFunction(() => game.started, null, { timeout: 60000 }); await wait(300);
       return worn();
     };
     const again = await reopen({});
@@ -882,12 +942,37 @@ const JOURNEYS = {
     ok('and camp in the ember lands', await run(() => game.enemies.camps.filter((c) => (c.kind ?? c.def?.kind) === 'cultivator').length > 0));
     await t.ctx.route('**/*.glb', (r) => r.fulfill({ body: 'damaged' }));
     await run(() => { const v = JSON.parse(localStorage['ninefold-sky-save']); v.look = 2; game.state.save = () => {}; localStorage['ninefold-sky-save'] = JSON.stringify(v); });
-    await page.reload(); await page.waitForSelector('.title', { timeout: 60000 }); await page.click('.way.go'); await wait(300);
+    await page.reload(); await page.waitForSelector('.title', { timeout: 60000 }); await page.click('.way.go'); await page.waitForFunction(() => game.started, null, { timeout: 60000 }); await wait(300);
     const spare = await worn();
     ok('built-in bodies step in for damaged ones', spare.look === 2 && !spare.face && spare.tris > 1000 && await run(() => { const p = game.player.pos, e = game.enemies.spawn('cultivator', 8, p.x + 5, p.z); for (let i = 0; i < 60; i++) game.step(1 / 30); return !e.model.rig.veil && e.model.rig.mesh.geometry.index.count > 3000; }), JSON.stringify(spare));
     return t;
   },
   // Every road can be walked from end to end, up the ravine and over both great bridges.
+  /** Unpressed, the pictures of a well-travelled world fill two gigabytes of the graphics card. */
+  async pictures() {
+    const t = await open('pictures');
+    const { run, ok } = t;
+    await t.begin();
+    await t.bring('lord', 'tiger');
+    const seen = await run(() => {
+      const g = game, pressed = new Set(), plain = new Set();
+      for (const kind of ['lord', 'tiger']) g.enemies.spawn(kind, 5, g.player.pos.x + 9, g.player.pos.z + 9);
+      g.scene.traverse((o) => {
+        for (const m of [o.material ?? []].flat()) {
+          const all = [...Object.values(m), ...Object.values(m.uniforms ?? {}).map((u) => u?.value)].filter((q) => q?.isTexture);
+          for (const q of all) {
+            if (q.isExternalTexture) pressed.add(q.uuid);
+            // What the game paints or works out for itself is left as it is.
+            else if (q.image instanceof ImageBitmap && q.image.width * q.image.height >= 1024 * 1024) plain.add(`${o.name || o.type} ${q.image.width}`);
+          }
+        }
+      });
+      const gl = g.renderer.getContext();
+      return { can: !!gl.getExtension('EXT_texture_compression_bptc'), pressed: pressed.size, plain: [...plain] };
+    });
+    ok('large pictures lie pressed in graphics memory', !seen.can || (seen.pressed > 40 && !seen.plain.length), JSON.stringify(seen));
+    return t;
+  },
   async roads() {
     const t = await open('roads');
     const { run, ok } = t;
@@ -895,7 +980,7 @@ const JOURNEYS = {
     const roads = await run(() => {
       const g = game, p = g.player.pos, w = g.world, out = [];
       // Nobody else about.
-      g.enemies.list.slice().forEach((e) => g.enemies.remove(e)); g.enemies.camps.length = 0; g.state.s.quest = 99;
+      g.enemies.list.slice().forEach((e) => g.enemies.drop(e)); g.enemies.camps.length = 0; g.state.s.quest = 99;
       for (const { road, line } of w.hf.lanes) {
         // The line the road was laid along, every seven metres or so.
         const pts = line.filter((q, i) => i % 3 === 0 || i === line.length - 1).map((q) => [q[0], q[2]]); g.player.teleport(pts[0][0], pts[0][1]); let t = 0, stuck = null, wet = 0;
@@ -1228,7 +1313,7 @@ const JOURNEYS = {
       await run((v) => { game.state.save = () => {}; localStorage['ninefold-sky-save'] = v; }, typeof d === 'string' ? d : JSON.stringify(d));
       await page.reload(); await page.waitForSelector('.title', { timeout: 60000 });
       if (!(await page.locator('.way.go').count())) return null;
-      await page.click('.way.go'); await wait(400);
+      await page.click('.way.go'); await page.waitForFunction(() => game.started, null, { timeout: 60000 }); await wait(400);
       return run(() => { for (let i = 0; i < 30; i++) game.step(1 / 30); const s = game.state.s; return { realm: s.realm, stage: s.stage, stone: s.items.stone, name: s.sect.name, x: Math.round(game.player.pos.x), hp: s.hp > 0 }; });
     };
     const a = await load(good);

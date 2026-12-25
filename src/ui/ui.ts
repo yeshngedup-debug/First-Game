@@ -6,12 +6,14 @@ import { AFF_BOND, AFF_COMPANION, HEROES, ITEMS, REALMS, SKILLS, STAGES } from '
 import type { Game } from '../game';
 import type { PadState } from '../pad/host';
 import { PILLAR } from '../world/layout';
-import type { Bond } from '../core/state';
+import type { Bond, Save } from '../core/state';
+import { WHY } from '../net/realm';
 import type { Choice } from '../systems/partners';
 import { icon } from './icons';
 import { bagua, brush } from './ink';
 import { MapArt } from './map';
 import { Panels, type Tab } from './panels';
+import { Society } from './society';
 
 export const el = <T extends HTMLElement = HTMLElement>(tag: string, cls = '', html = '') => {
   const e = document.createElement(tag) as T;
@@ -26,17 +28,17 @@ export const SEALS = ['qi', 'base', 'core', 'soul', 'spirit', 'void', 'unity', '
 
 /** Only touch the DOM when a value really changed. */
 const memo = new WeakMap<Element, Record<string, string>>();
-function put(e: Element, key: string, v: string, apply: (v: string) => void) {
+export function put(e: Element, key: string, v: string, apply: (v: string) => void) {
   let m = memo.get(e);
   if (!m) memo.set(e, (m = {}));
   if (m[key] === v) return;
   m[key] = v;
   apply(v);
 }
-const text = (e: HTMLElement, v: string) => put(e, 'text', v, () => (e.textContent = v));
-const css = (e: HTMLElement, k: string, v: string) => put(e, k, v, () => e.style.setProperty(k, v));
-const show = (e: HTMLElement, on: boolean) => put(e, 'show', String(on), () => e.classList.toggle('off', !on));
-const flag = (e: HTMLElement, c: string, on: boolean) => put(e, 'c:' + c, String(on), () => e.classList.toggle(c, on));
+export const text = (e: HTMLElement, v: string) => put(e, 'text', v, () => (e.textContent = v));
+export const css = (e: HTMLElement, k: string, v: string) => put(e, k, v, () => e.style.setProperty(k, v));
+export const show = (e: HTMLElement, on: boolean) => put(e, 'show', String(on), () => e.classList.toggle('off', !on));
+export const flag = (e: HTMLElement, c: string, on: boolean) => put(e, 'c:' + c, String(on), () => e.classList.toggle(c, on));
 
 const V = new THREE.Vector3();
 /** Anybody who can be spoken to. Those who keep a bond with the hero show it; children and people on benches are framed lower. */
@@ -45,6 +47,8 @@ export interface Speaker {
   yaw: number;
   def: { name: string; title: string };
   bond?: Bond;
+  /** What a sealed bond makes of the two. */
+  tie?: string;
   tall?: number;
   /** Where the face will be turned, if not straight ahead. */
   front?: number;
@@ -54,11 +58,12 @@ export interface Speaker {
 interface Tag {
   root: HTMLElement;
   fill: HTMLElement;
+  foot: HTMLElement;
   name: HTMLElement;
 }
 /** Which button on the phone does the same as a key. */
-const ON_PHONE: Partial<Record<Act, string>> = { use: 'hand', sit: 'sit', jump: 'jump', fly: 'fly', attack: 'sword', dodge: 'dodge', menu: 'dao', heal: 'pill', rise: 'bolt', home: 'skull', ...Object.fromEntries(SKILLS.map((k, i) => [ARTS[i], k.icon])) };
-const PAGES: Act[] = ['dao', 'bag', 'sect', 'bonds', 'map'];
+const ON_PHONE: Partial<Record<Act, string>> = { use: 'hand', sit: 'sit', jump: 'jump', fly: 'fly', attack: 'sword', dodge: 'dodge', guard: 'shield', menu: 'dao', heal: 'pill', rise: 'bolt', home: 'skull', ...Object.fromEntries(SKILLS.map((k, i) => [ARTS[i], k.icon])) };
+const PAGES: Act[] = ['dao', 'bag', 'sect', 'bonds', 'people', 'map'];
 
 /** Hints that go away once a thing has been done often enough. `need` counts presses, or seconds for moving and looking. */
 interface Lesson {
@@ -75,6 +80,8 @@ const LESSONS: Lesson[] = [
   { id: 'jump', acts: ['jump'], say: 'Jump', need: 4, when: afoot },
   { id: 'attack', acts: ['attack'], say: 'Strike', need: 8, when: afoot },
   { id: 'dodge', acts: ['dodge'], say: 'Dodge', need: 4, when: (g) => afoot(g) },
+  { id: 'guard', acts: ['guard'], say: 'Guard. Raised just as a blow lands, it turns it back', need: 5, when: (g) => afoot(g) && g.enemies.threat(g.player.pos, 14) },
+  { id: 'lock', acts: ['lock'], say: 'Keep your eyes on one enemy', need: 2, when: (g) => afoot(g) && !g.player.lock && g.enemies.threat(g.player.pos, 14) },
   { id: 'menu', acts: ['menu'], say: 'Open the scroll', need: 3, when: afoot },
   { id: 'map', acts: ['map'], say: 'Map', need: 2, when: (g) => afoot(g) && g.state.s.quest > 1 },
   { id: 'dive', acts: ['sit'], say: 'Dive', need: 4, when: (g) => g.player.mode === 'swim' },
@@ -91,6 +98,8 @@ export class UI {
   root = document.getElementById('ui')!;
   hud = el('div', 'hud off');
   panels: Panels;
+  /** What belongs to the other players. */
+  society: Society;
   map: MapArt;
   talking = false;
   /** The game waits behind this card. */
@@ -125,7 +134,7 @@ export class UI {
         <div class="tallies" data-r="tallies"></div>
       </section>
       <div class="top">
-        <div class="boss off" data-r="boss"><b data-r="bossN"></b><span class="rail"><i data-r="bossF"></i></span></div>
+        <div class="boss off" data-r="boss"><b data-r="bossN"></b><span class="rail"><i data-r="bossF"></i></span><em><i data-r="bossS"></i></em></div>
         <div class="alarm off" data-r="alarm"><b data-r="alarmT"></b><span class="rail"><i data-r="alarmF"></i></span><em data-r="alarmS"></em></div>
         <div class="toasts" data-r="toasts"></div>
       </div>
@@ -155,8 +164,8 @@ export class UI {
       this.hud.append(e);
     }
     for (let i = 0; i < 9; i++) {
-      const root = el('div', 'tag off', '<b></b><span><i></i></span>');
-      this.tags.push({ root, name: root.children[0] as HTMLElement, fill: root.querySelector('i')! });
+      const root = el('div', 'tag off', '<b></b><span><i></i></span><em><i></i></em>');
+      this.tags.push({ root, name: root.children[0] as HTMLElement, fill: root.querySelector('span i')!, foot: root.querySelector('em i')! });
       this.hud.prepend(root);
     }
     const token = (a: Act, ic: string, side: 'artsL' | 'artsR', extra = '') => {
@@ -168,11 +177,12 @@ export class UI {
     SKILLS.slice(0, 5).forEach((k, i) => token(ARTS[i], k.icon, 'artsL'));
     token('fly', 'fly', 'artsR');
     SKILLS.slice(5).forEach((k, i) => token(ARTS[i + 5], k.icon, 'artsR'));
-    for (const [t, ic] of [['dao', 'dao'], ['bag', 'bag'], ['sect', 'hall'], ['bonds', 'bond'], ['map', 'map']] as const) {
+    for (const [t, ic] of [['dao', 'dao'], ['bag', 'bag'], ['sect', 'hall'], ['bonds', 'bond'], ['people', 'people'], ['map', 'map']] as const) {
       const b = el('div', `tally m-${t}`, `${icon(ic)}<span class="key"></span>`);
       this.q.tallies.append(b);
       this.q['m-' + t] = b;
     }
+    this.society = new Society(g, this);
     this.listen();
   }
 
@@ -262,13 +272,19 @@ export class UI {
   key(code: string, acts: Act[]): boolean {
     const { g, panels } = this;
     if (panels.catching) return panels.caught(code);
+    if (this.society.writing) {
+      if (code === 'Escape') this.society.close();
+      return true;
+    }
     const top = this.layer();
     if (code === 'Escape') {
       this.back();
       return true;
     }
     if (!top) {
-      if (!g.started || !g.player.alive) return false;
+      if (!g.started) return false;
+      if (this.society.press(acts)) return true;
+      if (!g.player.alive) return false;
       const page = acts.find((a) => PAGES.includes(a));
       if (acts.includes('menu')) panels.toggle();
       else if (page) panels.open(page as Tab);
@@ -276,6 +292,8 @@ export class UI {
       return true;
     }
     const at = document.activeElement as HTMLElement | null;
+    // Whoever is writing keeps every key.
+    if (at instanceof HTMLInputElement && at.type !== 'range' && at.type !== 'checkbox' && top.contains(at) && !/^Arrow(Up|Down)$/.test(code)) return true;
     if (code.startsWith('Arrow')) {
       // A slider takes left and right for itself.
       if (at instanceof HTMLInputElement && at.type === 'range' && /Left|Right/.test(code)) return false;
@@ -335,11 +353,11 @@ export class UI {
     else if (this.panels.isOpen) this.panels.close();
     else top.querySelector<HTMLElement>('.back')?.click();
   }
-  /** Stops the world until the player comes back. */
+  /** Stops the world until the player comes back. The shared one goes on. */
   rest() {
     const { g } = this;
     if (this.resting || !g.started || !g.player.alive || this.layer()) return;
-    const m = (this.resting = el('div', 'modal rest', `<div>${brush('rest', '', 1.1, 0.1)}<section><h2>At rest</h2><nav class="ways">
+    const m = (this.resting = el('div', 'modal rest', `<div>${brush('rest', '', 1.1, 0.1)}<section><h2>${g.realm.on ? 'A step aside' : 'At rest'}</h2>${g.realm.on ? '<p>The world goes on without you. Beasts will not wait.</p>' : ''}<nav class="ways">
       <button class="way end first">Continue</button><button class="way open">Open the scroll</button><button class="way set">Settings and keys</button><button class="way phonebtn">${g.phone.label}</button><button class="way leave">Return to the title</button></nav></section></div>`));
     g.input.enabled = false;
     g.audio.play('page');
@@ -386,6 +404,7 @@ export class UI {
     for (const [k, v] of this.tokens) b[k] = [['off', 'shut', 'dry', 'lit'].filter((c) => v.root.classList.contains(c)).join(' '), Number(v.cd.style.getPropertyValue('--k') || v.root.style.getPropertyValue('--k') || 0), k === 'heal' ? v.root.querySelector('u')!.textContent! : v.n.textContent!];
     const p = g.player;
     b.dodge = ['', clamp(p.dodgeCd / 0.75), ''];
+    b.guard = [p.mode === 'ground' || p.mode === 'void' ? '' : 'off', 0, ''];
     const swim = p.mode === 'swim';
     b.jump = ['', 0, '', p.aloft ? 'Climb' : swim ? (p.sunk ? 'Swim up' : 'Leap') : p.mode === 'air' || p.mode === 'glide' ? 'Glide' : 'Jump'];
     b.sit = [p.mode === 'fly' ? 'off' : '', 0, '', swim ? 'Dive' : p.mode === 'void' ? 'Sink' : 'Meditate'];
@@ -458,9 +477,10 @@ export class UI {
     this.q.vig.animate([{ opacity: 0.95 }, { opacity: 0 }], { duration: 480, easing: 'ease-out' });
     this.q.hpB.animate([{ transform: 'translateX(-.4rem)' }, { transform: 'translateX(.35rem)' }, { transform: 'none' }], { duration: 180 });
   }
-  death(on: boolean) {
+  /** `helped`: somebody stands near enough to lift the hero up. */
+  death(on: boolean, helped = false) {
     this.q.death?.remove();
-    if (on) this.root.append((this.q.death = el('div', 'death', `${brush('gone', '', 1.5, 0.2)}<b>Your body fails</b><span>Your spirit drifts to the nearest waystone</span>`)));
+    if (on) this.root.append((this.q.death = el('div', 'death', `${brush('gone', '', 1.5, 0.2)}<b>Your body fails</b><span>${helped ? this.say('Somebody near can help you up. {use} to let go') : 'Your spirit drifts to the nearest waystone'}</span>`)));
   }
 
   project(p: THREE.Vector3) {
@@ -479,8 +499,8 @@ export class UI {
     this.hud.classList.add('hush');
     const b = p.bond;
     const T = this.talkEl;
-    T.innerHTML = `<div class="said"><header><b>${p.def.name}</b><span>${p.def.title}</span></header>${b ? `${thread(b.aff)}
-      <small>${b.bonded ? 'Dao partner' : `Affinity ${Math.floor(b.aff)}`}</small>` : ''}<p></p></div><div class="picks"></div>`;
+    T.innerHTML = `<div class="said"><header><b>${esc(p.def.name)}</b><span>${esc(p.def.title)}</span></header>${b ? `${thread(b.aff)}
+      <small>${b.bonded ? (p.tie ?? 'Dao partner') : `Affinity ${Math.floor(b.aff)}`}</small>` : ''}<p></p></div><div class="picks"></div>`;
     T.querySelector('p')!.textContent = line;
     const box = T.querySelector('.picks')!;
     choices.forEach((c, i) => {
@@ -546,6 +566,7 @@ export class UI {
     text(q.spT, `${Math.floor(p.spirit)} / ${Math.round(st.maxSpirit)}`);
 
     this.calls(dt);
+    this.society.update(dt);
 
     // Breath, for whoever still needs it.
     const lungs = p.lungs;
@@ -600,10 +621,19 @@ export class UI {
 
     // Boss and invasion.
     const b = g.enemies.boss;
-    show(q.boss, !!b);
-    if (b) {
+    const rival = b ? null : g.realm.duel?.rival;
+    show(q.boss, !!b || !!rival);
+    flag(q.boss, 'duel', !!rival);
+    if (rival) {
+      text(q.bossN, rival.name);
+      css(q.bossF, 'transform', `scaleX(${rival.hp.toFixed(3)})`);
+      css(q.bossS, 'transform', `scaleX(${clamp(g.realm.duel!.hp).toFixed(3)})`);
+      flag(q.boss, 'open', false);
+    } else if (b) {
       text(q.bossN, b.name);
       css(q.bossF, 'transform', `scaleX(${clamp(b.hp / b.maxHp).toFixed(3)})`);
+      css(q.bossS, 'transform', `scaleX(${b.footing.toFixed(2)})`);
+      flag(q.boss, 'open', b.open > 0);
     }
     const inv = g.invasion;
     const trib = g.tribulation;
@@ -619,7 +649,7 @@ export class UI {
       css(q.alarmF, 'transform', `scaleX(${clamp(inv.t / 75).toFixed(3)})`);
       under(g.sect.inside(p.pos) ? 'Hold the terrace' : '{home} Return to your sect');
     } else if (inv.fighting) {
-      text(q.alarmT, `Heart crystal, wave ${inv.wave} of ${inv.waves}`);
+      text(q.alarmT, `Heart crystal, wave ${Math.max(1, inv.wave)} of ${inv.waves}`);
       css(q.alarmF, 'transform', `scaleX(${clamp(g.sect.heart.hp / g.sect.heart.max).toFixed(3)})`);
       under(g.sect.inside(p.pos) ? `${inv.remaining} demons left` : '{home} Return to your sect');
     }
@@ -789,6 +819,8 @@ export class UI {
       show(t.root, true);
       css(t.root, 'transform', `translate(${s.x.toFixed(0)}px,${s.y.toFixed(0)}px) translate(-50%,-100%)`);
       css(t.fill, 'transform', `scaleX(${clamp(e.hp / e.maxHp).toFixed(3)})`);
+      css(t.foot, 'transform', `scaleX(${e.footing.toFixed(2)})`);
+      flag(t.root, 'open', e.open > 0);
       const over = e.lv - g.state.level;
       text(t.name, e === g.player.target || over > 2 ? e.name : '');
       flag(t.root, 'dire', over > 2);
@@ -799,6 +831,7 @@ export class UI {
     const s = near ? this.project(t.center(V).clone()) : null;
     show(this.q.lock, !!s);
     if (s) css(this.q.lock, 'transform', `translate(${s.x.toFixed(0)}px,${s.y.toFixed(0)}px)`);
+    flag(this.q.lock, 'held', !!g.player.lock);
   }
 
   private bannerUpdate(dt: number) {
@@ -835,8 +868,17 @@ export class UI {
       const write = first ? ' write' : '';
       first = false;
       t.classList.remove('choose');
+      const { realm } = g;
+      const others = [...realm.people.values()].filter((c) => !c.away).length;
+      const ways = realm.state === 'alone'
+        ? (st.hadSave ? `<button class="way go first">Continue<em>${st.realmName}${st.s.sect.founded ? `, ${esc(st.s.sect.name)}` : ''}</em></button><button class="way new">New path</button>` : '<button class="way new first">Begin the path</button>')
+        : realm.on
+          ? `<button class="way go first">Enter the world<em>${esc(realm.me.name)}, ${st.realmName}${realm.me.sect ? `, ${esc(realm.me.sect.name)}` : ''}. ${others ? `${others} ${others > 1 ? 'others are' : 'other is'} there now` : 'Nobody else is there yet'}</em></button><button class="way other">Another cultivator</button>`
+          : realm.shut === 'away'
+            ? `<p class="shut">${WHY.away}</p><button class="way again first">Try again</button>`
+            : `${realm.shut ? `<p class="shut">${WHY[realm.shut] ?? WHY.error}</p>` : ''}<button class="way ${realm.shut ? '' : 'first'} new">Begin the path<em>One world, shared with everybody</em></button><button class="way ${realm.shut ? 'first' : ''} back-again">I have walked here before</button>`;
       t.innerHTML = `<div class="logo"><h1 class="lettered${write}"><span>Ninefold</span> <span>Sky</span></h1><span class="stamp${write}">${brush('dao')}</span><p>Hunt spirit beasts. Raise a sect. Ride your sword above the clouds.</p></div>
-        <nav class="ways">${st.hadSave ? `<button class="way go first">Continue<em>${st.realmName}${st.s.sect.founded ? `, ${esc(st.s.sect.name)}` : ''}</em></button><button class="way new">New path</button>` : '<button class="way new first">Begin the path</button>'}
+        <nav class="ways">${ways}
         <button class="way phonebtn">${g.phone.label}</button><button class="way set">Settings and keys</button></nav>`;
       const on = (c: string, f: () => void) => t.querySelector(c)?.addEventListener('click', () => {
         g.audio.start();
@@ -847,9 +889,20 @@ export class UI {
       on('.set', () => this.panels.open('opts'));
       on('.go', () => {
         t.remove();
-        done(false, st.s.female, st.s.look);
+        done(!st.hadSave, st.s.female, st.s.look);
       });
-      on('.new', pick);
+      on('.new', realm.state === 'alone' ? pick : join);
+      on('.back-again', back);
+      on('.again', () => location.reload());
+      let sure = false;
+      on('.other', () => {
+        if (sure) {
+          realm.forget();
+          return location.reload();
+        }
+        sure = true;
+        t.querySelector('.other')!.innerHTML = `Yes, somebody else<em>${esc(realm.me.name)} can only come back with the password</em>`;
+      });
     };
     const pick = () => {
       let f = false;
@@ -888,7 +941,90 @@ export class UI {
         done(true, f, look);
       });
     };
+    /** Knocks at the gate of the shared world, with whatever the form says. */
+    const knock = async (form: HTMLFormElement, make?: { female: boolean; look: number; save?: Save }) => {
+      const of = (n: string) => form.querySelector<HTMLInputElement>(`[name="${n}"]`)!.value;
+      const go = form.querySelector<HTMLButtonElement>('.first')!;
+      const why = form.querySelector<HTMLElement>('.why')!;
+      const name = of('username').trim().replace(/\s+/g, ' ');
+      if (go.disabled) return;
+      if (!name || !of('password')) return (why.textContent = 'Both a name and a password are needed.');
+      go.disabled = true;
+      why.textContent = '';
+      const no = await g.realm.enter(name, of('password'), make);
+      go.disabled = false;
+      if (no) {
+        g.audio.play('deny');
+        return (why.textContent = no);
+      }
+      g.audio.play('gong');
+      if (!g.realm.walkIn()) return;
+      t.remove();
+      const { s } = g.state;
+      done(true, s.female, s.look);
+    };
+    const fields = (fresh: boolean) => `<label>Name<input type="text" name="username" maxlength="18" autocomplete="username" spellcheck="false" required /></label><label>Password<input type="password" name="password" maxlength="72" autocomplete="${fresh ? 'new' : 'current'}-password" required /></label>`;
+    const form = (inner: string, sent: (f: HTMLFormElement) => void) => {
+      t.classList.add('choose');
+      t.innerHTML = `<form class="who gate" novalidate>${inner}<p class="why" role="alert"></p><nav class="ways"><button type="submit" class="way begin first">Step through the gate</button><button type="button" class="way back">Go back</button></nav></form>`;
+      const f = t.querySelector('form')!;
+      f.onsubmit = (e) => {
+        e.preventDefault();
+        sent(f);
+      };
+      f.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => {
+        if (e.code !== 'Enter' && e.code !== 'NumpadEnter') return;
+        e.preventDefault();
+        // From the name on to the password, and from there through the gate.
+        const word = f.querySelector<HTMLInputElement>('[name="password"]')!;
+        if (i.name === 'username' && !word.value) word.focus();
+        else f.requestSubmit();
+      }));
+      f.querySelector('.back')!.addEventListener('click', () => {
+        g.preview(null);
+        home();
+      });
+      f.querySelector('input')!.focus();
+      return f;
+    };
+    const back = () => void form(`<h2>Who comes back?</h2>${fields(false)}`, (f) => void knock(f));
+    /** Somebody new, with a name nobody else bears. */
+    const join = () => {
+      const { old } = g.state;
+      let female = old?.female ?? false;
+      let look = old?.look ?? 0;
+      const f = form(`<h2>Who walks the path?</h2>${fields(true)}<div class="duo"><button type="button">Brother</button><button type="button">Sister</button></div><div class="looks" role="group" aria-label="His look">${HEROES.map((h) => `<button type="button">${h.name}</button>`).join('')}</div>
+        ${old ? `<label class="bring"><input type="checkbox" checked /><span>Bring my earlier journey along<small>${REALMS[old.realm].name}, ${STAGES[old.stage]}${old.sect.founded ? `, and ${esc(old.sect.name)}` : ''}</small></span></label>` : ''}`, (form) => {
+        const bring = form.querySelector<HTMLInputElement>('.bring input')?.checked;
+        void knock(form, { female, look, ...(old && bring && { save: { ...old, female, look } }) });
+      });
+      const duo = [...f.querySelectorAll('.duo button')], looks = f.querySelector<HTMLElement>('.looks')!;
+      const paint = () => {
+        looks.classList.toggle('rest', female);
+        duo.forEach((b, i) => b.classList.toggle('sel', !!i === female));
+        [...looks.children].forEach((b, i) => b.classList.toggle('sel', i === look));
+        g.preview(female, look);
+      };
+      duo.forEach((b, i) => b.addEventListener('click', () => {
+        female = !!i;
+        paint();
+        g.audio.play('ui');
+      }));
+      [...looks.children].forEach((b, i) => b.addEventListener('click', () => {
+        look = i;
+        paint();
+        g.audio.play('ui');
+      }));
+      paint();
+    };
     home();
+  }
+  /** Put out of the realm for good: all that is left is to load the page again. */
+  over(why: string) {
+    const m = el('div', 'modal', `<div class="card silk"><h2>You have left the realm</h2><p>${esc(why)}</p><button class="act hot end first">Knock again</button></div>`);
+    this.g.input.enabled = false;
+    m.querySelector('button')!.onclick = () => location.reload();
+    this.root.append(m);
   }
   /** Silk before everything until what is returned is called. */
   veil() {

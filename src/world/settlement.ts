@@ -251,7 +251,7 @@ export class Settlement {
   /** Cloth with a word on it, waving over the street. */
   private signs() {
     const rod = new THREE.CylinderGeometry(0.022, 0.022, SIGN.w + 0.42, 5).rotateX(Math.PI / 2);
-    const wood = new THREE.MeshStandardMaterial({ color: '#4a3020', roughness: 0.8 });
+    const wood = patch(new THREE.MeshStandardMaterial({ color: '#4a3020', roughness: 0.8 }), 'rod');
     const cloth = drape(SIGN, 0.3, 5, 14);
     const mats = new Map<string, THREE.Material>();
     for (const q of [...JADE, ...CLOUD]) {

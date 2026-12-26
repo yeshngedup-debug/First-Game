@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { N } from './heightfield';
 import { Turf } from './isles';
 import { HALF, ISLES, SIZE, type Isle } from './layout';
-import { GLSL_LAMP, GLSL_PAVE, GLSL_TERRAIN, GLSL_WIND, inject, patch, U } from './materials';
+import { GLSL_LAMP, GLSL_PAVE, GLSL_TERRAIN, GLSL_WIND, inject, MARKS, patch, U } from './materials';
 import { SHEETS, SPRAY } from './sheets';
 
 /** For each setting: plants on a side of the carpet, and metres between them. Blades close by, blades further out, clumps, flowers. */
@@ -74,6 +74,17 @@ void place(){
   gField = smoothstep(0.38, 0.62, textureLod(uDetail, gW * 0.0085 + 0.2, 0.0).g);
   gGust = gust(gW);
 }
+uniform vec4 uBowAt[${MARKS}]; uniform vec2 uBowBy[${MARKS}]; uniform int uBowN;
+/** How flat a plant lies under the mark of a coming blow, 0 to 1. */
+float bowed(){
+  float k = 0.0;
+  for (int i = 0; i < uBowN; i++) {
+    vec2 a = uBowAt[i].xy, l = uBowAt[i].zw - a, q = gW - a;
+    q -= l * clamp(dot(q, l) / max(dot(l, l), 1e-4), 0.0, 1.0);
+    k = max(k, uBowBy[i].y * smoothstep(uBowBy[i].x + 0.55, uBowBy[i].x + 0.15, length(q)));
+  }
+  return k;
+}
 /** Where a plant that is not to be drawn goes. */
 void hide(){ gP = vec3(0.0, -9999.0, 0.0); gN = vec3(0.0, 1.0, 0.0); vCol = vec3(0.0); vLamp = vec3(0.0); vOpen = 1.0; }
 /** Whether a plant as tall as h, on ground at y, can be in the picture. */
@@ -134,11 +145,13 @@ function blades(rows: number[], wide: number, side: { value: number }, step: { v
           float quiver = sin(uTime * (2.4 + gR.y * 1.6) + gR.x * 6.28 + gW.x * 0.6);
           vec2 push = f * (0.18 + 0.4 * tuft.z + 0.3 * gR.x) + WIND * (gGust * 0.8 + quiver * (0.04 + 0.13 * gGust));
           vec2 off = gW - uPlayer.xz; float near = length(off), tread = smoothstep(1.1, 0.2, near) * step(abs(uPlayer.y - y0), 1.3);
-          push += off / max(near, 0.1) * tread * 1.3;
-          h *= 1.0 - 0.4 * tread;
+          float lay = bowed();
+          push = (push + off / max(near, 0.1) * tread * 1.3) * (1.0 + 2.5 * lay);
+          h *= 1.0 - max(0.4 * tread, 0.35 * lay);
           float reach = length(push); push *= h * min(1.0, 0.92 / max(reach, 0.01));
           vec3 p0 = vec3(gW.x, y0 - 0.015, gW.y), out3 = vec3(push.x, 0.0, push.y);
-          vec3 p2 = p0 + out3 + vec3(0.0, sqrt(max(h * h - dot(push, push), h * h * 0.12)), 0.0), p1 = p0 + vec3(0.0, h * 0.6, 0.0) + out3 * 0.12;
+          float rise = h * (1.0 - 0.9 * lay);
+          vec3 p2 = p0 + out3 + vec3(0.0, sqrt(max(h * h - dot(push, push), h * h * 0.12)) * (1.0 - 0.9 * lay), 0.0), p1 = p0 + vec3(0.0, rise * 0.6, 0.0) + out3 * mix(0.12, 0.45, lay);
           vec3 c = mix(mix(p0, p1, t), mix(p1, p2, t), t), way = normalize(mix(p1 - p0, p2 - p1, t) + vec3(0.0, 1e-4, 0.0));
           vec3 eye = normalize(cameraPosition - c), broad = vec3(-f.y, 0.0, f.x), flat3 = normalize(cross(way, eye));
           // A blade seen edge on turns a little towards the eye, or the field would flicker.
@@ -211,8 +224,9 @@ function cards(n: number, flowers: boolean, side: { value: number }, step: { val
           float quiver = sin(uTime * (1.9 + gR.y) + gR.x * 6.28);
           vec2 push = (WIND * (gGust * 0.42 + quiver * (0.03 + 0.07 * gGust)) + vec2(-f.y, f.x) * (gR.z - 0.5) * 0.5) * h * t * t;
           vec2 off = gW - uPlayer.xz; float near = length(off);
-          push += off / max(near, 0.1) * smoothstep(1.1, 0.2, near) * h * t * 0.7;
-          gP = vec3(gW.x, y0 - 0.03, gW.y) + vec3(f.x * position.x * h * 1.12 + push.x, h * t * (1.0 - 0.25 * dot(push, push) / (h * h)), f.y * position.x * h * 1.12 + push.y);
+          float lay = bowed();
+          push = (push + off / max(near, 0.1) * smoothstep(1.1, 0.2, near) * h * t * 0.7) * (1.0 + lay);
+          gP = vec3(gW.x, y0 - 0.03, gW.y) + vec3(f.x * position.x * h * 1.12 + push.x, h * t * (1.0 - 0.25 * min(1.0, dot(push, push) / (h * h))) * (1.0 - 0.9 * lay), f.y * position.x * h * 1.12 + push.y);
           gN = normalize(gUp + vec3(f.x, 0.0, f.y) * position.x * 0.9);
           vAt = (vec2(float(cell % 4), float(cell / 4)) + vec2(0.5 + position.x * 0.985 * (gR.y > 0.5 ? 1.0 : -1.0), 0.994 - t * 0.985)) / 4.0;
           vCol = gCol; vOpen = mix(0.28, 1.0, t);

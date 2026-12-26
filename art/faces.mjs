@@ -1,4 +1,4 @@
-// Photographs the game's own people for its pages: each companion's head and shoulders, each hero in meditation, and every weapon.
+// Photographs the game's own people for its pages: each companion's head and shoulders, each hero in meditation, every weapon, and the spirit beasts.
 //   npm run build && node art/faces.mjs [built folder] [names...]      writes src/assets/faces/*.webp
 import { mkdir, writeFile } from 'node:fs/promises';
 import { launch, ORIGIN } from '../tests/offline.mjs';
@@ -151,6 +151,28 @@ const STUDIO = async (names) => {
     const at = (o) => { const q = o.getWorldPosition(new V()).project(cam); return [Math.round((q.x * 0.5 + 0.5) * 400), Math.round((0.5 - q.y * 0.5) * 452)]; };
     out.gates = Object.fromEntries(Object.keys(B).filter((b) => !/tip|toe|foot|skirt|robe|hair|cape|sash|hem/i.test(b)).map((b) => [b, at(B[b])]));
     return url;
+  }
+  // The spirit beasts, grown, looking past whoever turns the page.
+  for (const id of ['wolf', 'fox', 'tiger', 'deer']) {
+    if (!want(`beast-${id}`)) continue;
+    P.mode = 'ground';
+    g.state.s.beasts = { [id]: { name: id, grown: 100, full: 0 } };
+    g.state.s.beast = id;
+    for (let i = 0; i < 300 && !g.pets.steed?.shown; i++) {
+      g.pets.update(0.05);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const q = g.pets.steed, yaw = sunny + 0.5;
+    q.pos.copy(spot);
+    q.yaw = yaw;
+    for (let i = 0; i < 90; i++) q.draw(1 / 60);
+    const { rig } = q.model;
+    rig.fade(0);
+    const [head, root] = ['head', 'chest'].map((n) => rig.bones[n].getWorldPosition(new V()));
+    const cam = new Cam(20, 1, 0.1, 60);
+    aim(cam, yaw, 0.55, head.clone().lerp(root, id === 'deer' ? 0.1 : 0.3), id === 'deer' ? 6.6 : 4.9);
+    out[`beast-${id}`] = shoot(rig.group, cam, 560, 420, 1.12);
+    rig.group.visible = false;
   }
   // Each weapon by itself: long ones aslant, so that they fill the page; the others upright.
   const LONG = { sword: 0.34, sabre: 0.34, spear: 0.4, twin: 0.34, flute: 0.4, bow: 0.12, fist: 0, fan: 0 };

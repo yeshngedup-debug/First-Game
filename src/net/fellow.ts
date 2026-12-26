@@ -4,6 +4,7 @@ import { REALMS } from '../data/content';
 import { artsOf, CHAINS, FORMS, type Blow } from '../data/arts';
 import { heroOf } from '../data/heroes';
 import { weaponOf } from '../data/weapons';
+import { Garb } from '../entities/garb';
 import { Humanoid, type ActName } from '../entities/humanoid';
 import { turnOf } from '../entities/styles';
 import type { Game } from '../game';
@@ -11,8 +12,13 @@ import { ArtFx, type Blade } from '../systems/artfx';
 import { VIOLET } from '../systems/arts';
 import { Aura } from '../systems/aura';
 import type { Enemy } from '../systems/enemies';
-import { ART_GLOW, lookOf, nearLens, type Actor } from '../systems/player';
+import { lookOf } from '../entities/looks';
+import { ART_GLOW, nearLens, type Actor } from '../systems/player';
 import type { Ward, Wielder } from '../systems/schools';
+import { Steed } from '../systems/pet';
+import { petOf } from '../data/pets';
+import { titleOf } from '../data/week';
+import { bodyHere, bringBody } from '../entities/beasts';
 import { StrokeFx } from '../systems/strokefx';
 import { el } from '../ui/ui';
 import * as P from './pose';
@@ -119,7 +125,7 @@ export class Fellow implements Actor, Wielder {
     return !!(this.flags & P.GONE);
   }
   /** Where words over the head go. */
-  crown = () => A.copy(this.pos).setY(this.pos.y + (this.mode === 'sit' ? 1.55 : 2.25));
+  crown = () => A.copy(this.pos).setY(this.pos.y + (this.mode === 'sit' ? 1.55 : 2.25) + 0.95 * this.perch);
   /** Beasts may aim at them. Whether a blow lands is settled on their own computer. */
   hurt() {}
   /** Shown to flinch, without anything being decided by it. */
@@ -194,10 +200,47 @@ export class Fellow implements Actor, Wielder {
     const { g } = this;
     this.worn = `${c.female}${c.look}`;
     this.human = new Humanoid(lookOf(c.female, c.look), this.arms);
+    this.garb = new Garb(this.human.rig);
     this.level();
     g.scene.add(this.human.group);
   }
+  /** Their spirit beast, near enough to be seen, and how far up on it they are. */
+  private steed: Steed | null = null;
+  private perch = 0;
+  private saddle = new THREE.Vector3();
+  get rides() {
+    return !!(this.flags & P.RIDE) && this.alive;
+  }
+  /** Keeps the body of their beast as it should be: there or not, and as big as it has grown. */
+  private stable() {
+    const { g } = this;
+    const m = /^([a-z]+)(\d+)$/.exec(this.card?.beast ?? '');
+    const def = m && petOf(m[1]);
+    const out = !!def && this.alive && !this.gone && (this.rides || (this.far < 60 && (this.mode === 'ground' || this.mode === 'air' || this.mode === 'sit')));
+    if (this.steed && (!def || !this.steed.fits(def.id, +m![2]) || this.far > 90)) {
+      this.steed.dispose();
+      this.steed = null;
+    }
+    if (def && out) {
+      void bringBody(def.id, g.state.s.play);
+      if (!this.steed && bodyHere(def.id)) {
+        this.steed = new Steed(g, def.id, +m[2]);
+        this.steed.set(this.pos.x + Math.cos(this.yaw) * 2.1, this.pos.y, this.pos.z - Math.sin(this.yaw) * 2.1, this.yaw);
+      }
+    }
+    if (!this.steed) return null;
+    this.steed.grown = +m![2];
+    this.steed.garb.wear(this.card?.coat ?? '');
+    if (this.steed.shown !== out) {
+      this.steed.shown = out;
+      if (out && !this.rides) this.steed.set(this.pos.x + Math.cos(this.yaw) * 2.1, this.pos.y, this.pos.z - Math.sin(this.yaw) * 2.1, this.yaw);
+      g.vfx.burst(A.copy(this.steed.pos).setY(this.steed.pos.y + 0.8), def!.color, { n: 16, speed: 3, up: 1, size: 0.24, life: 0.6, spread: 0.5, grav: 0 });
+    }
+    return out ? this.steed : null;
+  }
   strip() {
+    this.steed?.dispose();
+    this.steed = null;
     if (!this.human) return;
     this.human.group.removeFromParent();
     this.human.rig.dispose();
@@ -210,12 +253,14 @@ export class Fellow implements Actor, Wielder {
     this.human = this.aura = null;
     this.cues = [];
   }
+  private garb: Garb | null = null;
   private worn = '';
   /** Another weapon, or a new realm and with it another light. Whoever has become somebody else altogether is dressed anew. */
   level() {
     const { human, g, card: c } = this;
     if (!human || !c) return;
     if (this.worn !== `${c.female}${c.look}`) return this.strip();
+    this.garb?.wear(c.dress ?? '');
     human.setArm(this.arms);
     this.aura?.dispose();
     this.aura = new Aura(g, human, this.hue, 0.85);
@@ -243,7 +288,9 @@ export class Fellow implements Actor, Wielder {
     s.ph = (s.ph + dt * (0.4 + 0.3 * clamp(this.speed / 4.6)) * (1 + 1.4 * s.quick)) % 1;
     const { jolt } = human.rig;
     jolt.off();
-    human.animate(dt, { mode: this.mode === 'void' ? 'ground' : this.mode, speed: this.speed, vy: this.mode === 'void' ? 0 : this.vy, act: this.act, ground: this.under, swim: s });
+    const steed = this.stable();
+    const rides = this.rides && !!steed;
+    human.animate(dt, { mode: rides ? 'ride' : this.mode === 'void' ? 'ground' : this.mode, speed: this.speed, vy: this.mode === 'void' ? 0 : this.vy, act: this.act, ground: this.under, swim: s });
     if (this.alive) jolt.put(dt, 0);
     q.position.copy(this.pos);
     q.rotation.order = 'YXZ';
@@ -260,6 +307,23 @@ export class Fellow implements Actor, Wielder {
       q.position.y += 0.95 - A.y;
       q.position.z -= A.z;
     }
+    if (steed) {
+      if (rides) {
+        steed.pos.copy(this.pos);
+        [steed.yaw, steed.speed] = [yaw, this.speed];
+      } else {
+        if (steed.pos.distanceTo(this.pos) > 34) steed.set(this.pos.x + Math.cos(this.yaw) * 2.1, this.pos.y, this.pos.z - Math.sin(this.yaw) * 2.1, this.yaw);
+        steed.go(dt, this.pos.x + Math.cos(this.yaw) * 1.9 - Math.sin(this.yaw) * 1.3, this.pos.z - Math.sin(this.yaw) * 1.9 - Math.cos(this.yaw) * 1.3, this.speed < 0.5 ? 2.2 : 0.8, 24);
+      }
+      steed.draw(dt, {}, rides && this.mode === 'air');
+      steed.model.rig.fade(g.ui.talking ? 0 : nearLens(g, steed.pos) * 0.9);
+    }
+    this.perch = damp(this.perch, rides ? 1 : 0, 11, dt);
+    if (rides) {
+      q.rotation.x = steed!.lean * 0.55;
+      this.saddle.copy(human.rig.bones.hips.position).sub(B.set(0, 0.1, 0)).applyEuler(q.rotation).negate().add(steed!.seat).sub(this.pos);
+    }
+    if (this.perch > 0.01) q.position.addScaledVector(this.saddle, this.perch);
     q.updateMatrixWorld(true);
     const { form } = this;
     this.aura!.update(dt, { name: this.act?.name, t: this.act?.t ?? 1, at: form?.at, held: form?.from === 'blade' || form?.from === 'hand', ride: fly && !this.gone ? this.speed : 0 });
@@ -640,7 +704,7 @@ export class Fellows {
         ui.hud.prepend(f.tag);
       }
       const { tag } = f;
-      const note = hunted ? 'Hunted by Heaven' : c.away ? 'resting' : c.shield ? 'shielded by Heaven' : c.sin ? `Blood guilt ${c.sin}` : (c.sect?.name ?? '');
+      const note = hunted ? 'Hunted by Heaven' : c.away ? 'resting' : c.shield ? 'shielded by Heaven' : c.sin ? `Blood guilt ${c.sin}` : [titleOf(c.title ?? '')?.name, c.sect?.name].filter(Boolean).join(', ');
       const say = `${c.name}|${note}|${close}|${c.away}|${c.level}|${red}`;
       if (tag.dataset.v !== say) {
         tag.dataset.v = say;

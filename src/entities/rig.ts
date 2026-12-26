@@ -30,6 +30,8 @@ export class Rig {
   private slide = 0;
   /** A sheet that cannot thin out with the body, such as a painted face: it leaves halfway. */
   veil?: THREE.Object3D;
+  /** What is worn over the body. It cannot thin out either. */
+  worn: THREE.Object3D[] = [];
   /** Told when the body is made ready for somebody new. */
   onReset?: () => void;
 
@@ -136,6 +138,7 @@ export class Rig {
     this.fx.uFade.value = v;
     if (this.outline) this.outline.uFade.value = v;
     if (this.veil) this.veil.visible = v < 0.4;
+    for (const m of this.worn) m.visible = v < 0.4;
   }
   dispose() {
     (this.mesh.material as THREE.Material).dispose();

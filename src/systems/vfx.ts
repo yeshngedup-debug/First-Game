@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, lerp, rnd, smooth, TAU } from '../core/math';
-import { Builder, hdr, propMat, U } from '../world/materials';
+import { Builder, hdr, MARKS, propMat, U } from '../world/materials';
 import { Flakes } from './flakes';
 import { BLEND, lightMat, MISSILES, SHAPES, type Missile, type Shape } from './shapes';
 import { Spirits } from './spirits';
 import type { World } from '../world/world';
+import { N } from '../world/heightfield';
+import { HALF, SIZE } from '../world/layout';
 import { Sparks, type Throw } from './sparks';
 import { StrokeFx } from './strokefx';
 
@@ -81,9 +83,12 @@ export class Vfx {
       g,
       new THREE.ShaderMaterial({
         ...BLEND,
-        uniforms: { uPx: { value: 600 }, uDetail: U.uDetail, uNight: U.uNight },
-        vertexShader: `attribute vec3 aC; attribute vec3 aS; varying vec3 vC; varying float vA, vS; uniform float uPx;
-          void main(){ vC=aC; vA=aS.y; vS=aS.z; vec4 mv=modelViewMatrix*vec4(position,1.0); gl_Position=projectionMatrix*mv; gl_PointSize=min(aS.x*uPx/max(0.4,-mv.z),160.0); }`,
+        uniforms: { uPx: { value: 600 }, uDetail: U.uDetail, uNight: U.uNight, uLandTop: U.uLandTop, uVeilT: U.uVeilT, uVeil: U.uVeil },
+        vertexShader: `attribute vec3 aC; attribute vec3 aS; varying vec3 vC; varying float vA, vS; uniform float uPx; uniform highp sampler2D uLandTop; uniform sampler2D uVeilT; uniform vec4 uVeil;
+          // Dust lies in the shade of hills and clouds like the ground it came from.
+          float shade(vec3 w){ float s=textureLod(uLandTop,(w.xz+${HALF.toFixed(1)})/${SIZE.toFixed(1)}+${(0.5 / N).toFixed(7)},0.0).r; vec2 c=w.xz*0.00086+uVeil.xy;
+            float veil=smoothstep(0.5,0.66,textureLod(uVeilT,c,1.0).g*0.75+textureLod(uVeilT,c*2.7+0.3,1.0).g*0.25)*uVeil.z; return smoothstep(-2.6,-0.1,w.y-s)*(1.0-veil); }
+          void main(){ vC=aC; if(aS.y>1.5) vC*=mix(0.5,1.0,shade((modelMatrix*vec4(position,1.0)).xyz)); vA=aS.y; vS=aS.z; vec4 mv=modelViewMatrix*vec4(position,1.0); gl_Position=projectionMatrix*mv; gl_PointSize=min(aS.x*uPx/max(0.4,-mv.z),160.0); }`,
         fragmentShader: hdr(`varying vec3 vC; varying float vA, vS; uniform sampler2D uDetail; uniform float uNight; void main(){ vec2 p=gl_PointCoord-0.5; float d=length(p)*2.0; float a=smoothstep(1.0,0.0,d);
           // Dust does not shine: it only lies in front of things. Torn at its edges, lit from above, no two clouds alike.
           if(vA>1.5){ float k=vA-2.0, r=vS*6.2832; vec2 q=vec2(p.x*cos(r)-p.y*sin(r),p.x*sin(r)+p.y*cos(r)); float n=texture2D(uDetail,q*0.55+vec2(vS*7.3,vS*3.1)).r*0.65+texture2D(uDetail,q*1.5+vS*5.0).r*0.35;
@@ -152,7 +157,7 @@ export class Vfx {
   /** One soft speck of dust or mist. */
   puff(x: number, y: number, z: number, vx: number, vy: number, vz: number, color: string, size: number, life: number, drag: number) {
     const i = this.head;
-    this.spawn(x, y, z, vx, vy, vz, this.col(color), size, life, -0.4, drag);
+    this.spawn(x, y, z, vx, vy, vz, this.col(color).multiplyScalar(this.world.shine(x, y, z)), size, life, -0.4, drag);
     this.dust[i] = 1;
   }
   /** What one would stand on there. */
@@ -256,8 +261,48 @@ export class Vfx {
     this.run('ring', m, dur, (k) => (mat.uniforms.uK.value = 1 - (1 - k) * (1 - k)));
   }
 
-  /** Ground warning that fills as the blow nears. It hugs the terrain. */
-  circle(at: THREE.Vector3, r: number, dur: number, color = '#ff4a3a') {
+  /** Where warnings lie on the ground, each from one point to another and so wide about that line. The grass bows out of their way: see meadow.ts. */
+  private bowed: { x: number; z: number; x1: number; z1: number; r: number; t: number; dur: number }[] = [];
+  /** What is coming is felt before it lands: the grass goes flat under it, or it would hide the mark. */
+  private bow(x: number, z: number, r: number, dur: number, x1 = x, z1 = z) {
+    this.bowed.push({ x, z, x1, z1, r, t: 0, dur });
+  }
+  /** Tells the grass of the marks nearest to the hero. */
+  private press(dt: number) {
+    const all = this.bowed;
+    for (let i = all.length - 1; i >= 0; i--) if ((all[i].t += dt) > all[i].dur + 0.5) all.splice(i, 1);
+    const p = U.uPlayer.value;
+    const far = (q: { x: number; z: number }) => Math.hypot(q.x - p.x, q.z - p.z);
+    const near = all.length > MARKS ? [...all].sort((a, b) => far(a) - far(b)) : all;
+    const n = Math.min(MARKS, near.length);
+    for (let i = 0; i < n; i++) {
+      const q = near[i];
+      U.uBowAt.value[i].set(q.x, q.z, q.x1, q.z1);
+      U.uBowBy.value[i].set(q.r, smooth(0, 0.16, q.t) * (1 - smooth(q.dur, q.dur + 0.5, q.t)));
+    }
+    // What room is left goes to the nearest of those who would otherwise vanish in the tall grass.
+    const low = this.trod.sort((a, b) => far(a) - far(b)).slice(0, MARKS - n);
+    low.forEach((q, i) => {
+      U.uBowAt.value[n + i].set(q.x, q.z, q.x1, q.z1);
+      U.uBowBy.value[n + i].set(q.r, 0.72);
+    });
+    U.uBowN.value = n + low.length;
+    this.trod.length = 0;
+  }
+  /** Beasts too low to be seen over the grass, told anew with every frame: where they stand and how much they press down. */
+  private trod: { x: number; z: number; x1: number; z1: number; r: number }[] = [];
+  tread(x: number, z: number, r: number, x1 = x, z1 = z) {
+    this.trod.push({ x, z, x1, z1, r });
+  }
+  /** Warns of a bolt out of the sky at `at`, on the ground and, if `who` hangs above it, at their height too. True: they do. */
+  skyMark(at: THREE.Vector3, who: THREE.Vector3, r: number, dur: number, color: string) {
+    this.circle(at, r, dur, color);
+    if (who.y - at.y < 3) return false;
+    this.circle(tmp2.set(at.x, who.y - 0.1, at.z), r, dur, color, true);
+    return true;
+  }
+  /** Ground warning that fills as the blow nears. It hugs the terrain, or lies level in the air if it is meant for somebody up there. */
+  circle(at: THREE.Vector3, r: number, dur: number, color = '#ff4a3a', aloft = false) {
     const m = this.take('circle', () => {
       const q = new THREE.Mesh(new THREE.RingGeometry(0.001, 1, 28, 4).rotateX(-Math.PI / 2), this.fxMat(`float d=length(vU-0.5)*2.0; float a=0.26*step(d,uK)+0.95*smoothstep(0.93,0.965,d)*step(d,0.998)+0.35*smoothstep(uK-0.1,uK,d)*step(d,uK); gl_FragColor=vec4(uC*a,a*0.75);`));
       q.renderOrder = 3;
@@ -266,7 +311,17 @@ export class Vfx {
       q.frustumCulled = false;
       return q;
     });
-    this.drape(m, at, 0, r, r);
+    if (aloft) {
+      m.position.copy(at);
+      m.rotation.set(0, 0, 0);
+      m.scale.set(r, 1, r);
+      const p = m.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) p.setY(i, 0);
+      p.needsUpdate = true;
+    } else {
+      this.drape(m, at, 0, r, r);
+      this.bow(at.x, at.z, r, dur);
+    }
     const mat = this.tint(m, color);
     return this.run('circle', m, dur, (k) => (mat.uniforms.uK.value = k));
   }
@@ -280,6 +335,7 @@ export class Vfx {
       return q;
     });
     this.drape(m, at, yaw, w, len);
+    this.bow(at.x, at.z, w / 2, dur, at.x + Math.sin(yaw) * len, at.z + Math.cos(yaw) * len);
     const mat = this.tint(m, color);
     return this.run('lane', m, dur, (k) => (mat.uniforms.uK.value = k));
   }
@@ -295,6 +351,7 @@ export class Vfx {
       return q;
     });
     this.drape(m, at, yaw, r, r);
+    this.bow(at.x + Math.sin(yaw) * r * 0.35, at.z + Math.cos(yaw) * r * 0.35, r * 0.75, dur);
     const mat = this.tint(m, color);
     return this.run('fan', m, dur, (k) => (mat.uniforms.uK.value = k));
   }
@@ -409,6 +466,8 @@ export class Vfx {
     return m;
   }
 
+  /** Keeps what is let fly tied to whoever let it fly: see `carry` of the player. */
+  bind: <A extends unknown[], R>(f: (...a: A) => R) => (...a: A) => R = (f) => f;
   shot(kind: 'crescent' | 'sword' | 'orb' | Missile, o: Omit<Shot, 'mesh' | 'trail'> & { size?: number }) {
     const mesh = this.take(kind, () => {
       if (kind === 'sword') return StrokeFx.sword();
@@ -433,7 +492,7 @@ export class Vfx {
     mesh.position.copy(o.pos);
     mesh.userData.kind = kind;
     this.aim(mesh, o.dir, kind, o.roll);
-    const s: Shot = { ...o, mesh, trail: 0 };
+    const s: Shot = { ...o, step: o.step && this.bind(o.step), mesh, trail: 0 };
     this.shots.push(s);
     return s;
   }
@@ -479,6 +538,7 @@ export class Vfx {
     g.attributes.position.needsUpdate = g.attributes.aC.needsUpdate = g.attributes.aS.needsUpdate = true;
     this.steel.update(dt);
     this.flakes.update(dt);
+    this.press(dt);
     for (let i = this.timed.length - 1; i >= 0; i--) {
       const t = this.timed[i];
       t.t += dt;

@@ -4,7 +4,7 @@ import { bus } from '../core/state';
 import { GUARDIANS } from '../data/content';
 import { bodyHere, bringBody, enemyModel, type BeastAnim, type EnemyModel } from '../entities/beasts';
 import type { Game } from '../game';
-import { HALF, SECT, SHRINES, TOWN, VILLAGE, ZONES } from '../world/layout';
+import { HALF, SECT, FIRST_SHRINES, TOWN, VILLAGE, ZONES } from '../world/layout';
 
 type Kind = 'deer' | 'hare' | 'panda' | 'buffalo' | 'qilin';
 /** How a kind of animal lives. Metres and metres a second. */
@@ -261,7 +261,7 @@ export class Wildlife {
         const [X, Z] = [x + Math.cos(k * 1.047) * 8, z + Math.sin(k * 1.047) * 8];
         if (Math.abs(hf.at(X, Z) - h) > 3 || hf.depthAt(X, Z) > 0 || hf.lavaAt(X, Z) !== null) return false;
       }
-      return !g.enemies.camps.some((c) => Math.hypot(c.x - x, c.z - z) < (c.boss ? 70 : 42)) && !SHRINES.some((s) => Math.hypot(s.x - x, s.z - z) < 20);
+      return !g.enemies.camps.some((c) => Math.hypot(c.x - x, c.z - z) < (c.boss ? 70 : 42)) && !FIRST_SHRINES.some((s) => Math.hypot(s.x - x, s.z - z) < 20);
     };
     for (const [kind, x, z] of HOME)
       for (let r = 0; r < 60; r += 6) {

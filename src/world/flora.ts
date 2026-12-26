@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clamp, hash2, noise2, Rng, smooth, TAU } from '../core/math';
 import { FarWoods } from './farwoods';
 import { snowline, type Biome, type Heightfield } from './heightfield';
-import { BONES, DRUM, HALF, ISLES, LAKE, onSlope, PADDIES, PADS, PILLAR, poolsWide, RIFT, SECT, SHRINES, SIZE, SLOPE, TOMB, TOWN, VILLAGE, WATERS, type Isle, type Water } from './layout';
+import { BONES, DRUM, HALF, ISLES, LAKE, onSlope, PADDIES, PADS, PILLAR, poolsWide, RIFT, SECT, FIRST_SHRINES, SIZE, SLOPE, TOMB, TOWN, VILLAGE, WATERS, type Isle, type Water } from './layout';
 import { GROVE, groveDepth, groveMat } from './grove';
 import { lushAt, overIsle, tarnAt, turfAt } from './isles';
 import { blob, boulder, Builder, leafMat, propMat } from './materials';
@@ -287,7 +287,7 @@ export class Flora {
   private grounds = new Map<string, { free: [number, number, number][]; own: Own[] }>();
 
   /** `clear` lists ground to leave free as x, z and reach; `more` are trees and boulders set by hand. */
-  constructor(private hf: Heightfield, private grown: Shapes | null, wild: Shapes | null, more: Own[] = [], clear: [number, number, number][] = []) {
+  constructor(private hf: Heightfield, readonly grown: Shapes | null, readonly wild: Shapes | null, more: Own[] = [], clear: [number, number, number][] = []) {
     for (const q of clear) for (const dx of [-24, 0, 24]) for (const dz of [-24, 0, 24]) {
       const k = this.plotOf(q[0] + dx, q[1] + dz);
       this.kept.set(k, [...(this.kept.get(k) ?? []), q]);
@@ -503,7 +503,7 @@ export class Flora {
           const [d, s] = onSlope(x, z);
           if (Math.abs(d) < SLOPE.half + 16 && Math.abs(s) < poolsWide(d) + 7) continue;
         }
-        if (this.taken(x, z, 3) || CLEAR.some((q) => (x - q.x) ** 2 + (z - q.z) ** 2 < (q.r + 3) ** 2) || SHRINES.some((q) => (q.x - x) ** 2 + (q.z - z) ** 2 < 81)) continue;
+        if (this.taken(x, z, 3) || CLEAR.some((q) => (x - q.x) ** 2 + (z - q.z) ** 2 < (q.r + 3) ** 2) || FIRST_SHRINES.some((q) => (q.x - x) ** 2 + (q.z - z) ** 2 < 81)) continue;
         const kind = this.choose(biome, x, z, y, hf.slopeAt(x, z).ny, p, pool);
         if (kind) put(x, y - 0.1, z, kind === 'rock' ? s * rng.range(0.6, 1.7) : s, kind, Math.floor(hash2(Math.round(x * 5), Math.round(z * 5)) * 997));
       }
@@ -580,7 +580,7 @@ export class Flora {
         const sl = hf.slopeAt(x, z);
         if (sl.ny < 0.82 || hf.vergeAt(x, z) < 0.7 || hf.heatAt(x, z) > 0.03 || this.used(x, z, 0)) continue;
         if (this.taken(x, z, -5) || CLEAR.some((q) => Math.hypot(x - q.x, z - q.z) < q.r - 5) || Math.hypot(x - RIFT.x, z - RIFT.z) < 40) continue;
-        if (SHRINES.some((a) => Math.hypot(a.x - x, a.z - z) < 5) || PADS.some((a) => Math.hypot(a[0] - x, a[1] - z) < a[2] + 1)) continue;
+        if (FIRST_SHRINES.some((a) => Math.hypot(a.x - x, a.z - z) < 5) || PADS.some((a) => Math.hypot(a[0] - x, a[1] - z) < a[2] + 1)) continue;
         const biome = hf.biomeAt(x, z);
         const pick = (hash2(Math.round(x * 3), Math.round(z * 3)) + patch) % 1;
         let k: Scrub;
@@ -642,6 +642,7 @@ export class Flora {
         const [p, s, spin] = [rng.next(), rng.range(0.75, 1.3), rng.range(0, TAU)];
         const patch = hash2(Math.floor(x / 20) + 7, Math.floor(z / 20));
         if (p > 0.3 + patch * 0.5 || !overIsle(q, x, z, 1.2)) continue;
+        if (q.arena && Math.hypot(x - q.x, z - q.z) < q.r * 0.74) continue;
         const wet = q.grand && !tarnAt(x, z) && [0, 1, 2, 3].some((k) => tarnAt(x + Math.cos(k * 1.571) * 2.4, z + Math.sin(k * 1.571) * 2.4));
         if (!wet && lushAt(q, x, z) < 0.9) continue;
         const pick = (hash2(Math.round(x * 3), Math.round(z * 3)) + patch) % 1;
@@ -740,6 +741,23 @@ export class Flora {
   }
   invalidate() {
     this.lx = 1e9;
+  }
+
+  /** How deep a spot lies in the shade of the trees about it, 0 to 1. `light` points towards the sun. */
+  shade(x: number, y: number, z: number, light: THREE.Vector3) {
+    const ci = Math.floor((x + HALF) / TC), cj = Math.floor((z + HALF) / TC);
+    let k = 0;
+    for (let j = cj - 1; j <= cj + 1; j++)
+      for (let i = ci - 1; i <= ci + 1; i++) {
+        if (i < 0 || j < 0 || i >= TN || j >= TN) continue;
+        for (const t of this.plot(i, j).trees) {
+          if (KINDS[t.kind] === 'rock' || KINDS[t.kind] === 'dead' || KINDS[t.kind] === 'charred') continue;
+          // The crown hangs some five metres up, and its shade falls away from the sun.
+          const up = Math.min(14, (t.y + 5 * t.s - y) / Math.max(0.25, light.y));
+          k += smooth(4.2 * t.s, 1.8 * t.s, Math.hypot(x + light.x * up - t.x, z + light.z * up - t.z));
+        }
+      }
+    return Math.min(1, k);
   }
 
   /** Push a circle out of nearby trunks. */

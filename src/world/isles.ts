@@ -101,6 +101,19 @@ export function overIsle(q: Isle, x: number, z: number, inside = 0.2) {
 /** The isle whose top lies under someone at this height, if any. */
 export const isleUnder = (x: number, y: number, z: number, slack = 4) => ISLES.find((q) => y > q.top - slack && overIsle(q, x, z));
 
+/** Holds somebody on an isle, so many metres inside its rim: the air there will not let them through. True while they press against it. */
+export function holdOn(q: Isle, at: { x: number; z: number }, vel?: { x: number; z: number }, inside = 2.6) {
+  const [dx, dz] = [at.x - q.x, at.z - q.z], off = Math.hypot(dx, dz) || 1, rim = rimAt(q, Math.atan2(dz, dx)) - inside;
+  if (off <= rim) return false;
+  const [nx, nz] = [dx / off, dz / off], out = vel ? vel.x * nx + vel.z * nz : 0;
+  at.x = q.x + nx * rim;
+  at.z = q.z + nz * rim;
+  if (!vel || out <= 0) return false;
+  vel.x -= nx * out;
+  vel.z -= nz * out;
+  return true;
+}
+
 /** How deep the water of a tarn or its stream stands over a spot of the palace isle, and at what height; null where it is dry. */
 export function tarnAt(x: number, z: number): { y: number; deep: number } | null {
   const [lx, lz] = [x - PALACE.x, z - PALACE.z];
@@ -120,6 +133,9 @@ export function tarnAt(x: number, z: number): { y: number; deep: number } | null
 export function lushAt(q: Isle, x: number, z: number) {
   if (!overIsle(q, x, z, 0.3)) return 0;
   const [lx, lz] = [x - q.x, z - q.z];
+  // Where people fight, the grass is worn short.
+  if (q.paved) return smooth(q.paved + 0.3, q.paved + 3, Math.hypot(lx, lz));
+  if (q.arena) return 0.25 + 0.75 * smooth(15, 30, Math.hypot(lx, lz));
   if (!q.grand) return q.main && Math.hypot(lx, lz) < 6 ? 0.3 : 1;
   if (tarnAt(x, z)) return 0;
   return smooth(-0.6, -3, paved(lx, lz)) * smooth(1.6, 3.6, trail(lx, lz));
@@ -143,10 +159,12 @@ export function rockAt(q: Isle, x: number, z: number): [number, number] | null {
 
 const C = { deep: new THREE.Color('#74924a'), pale: new THREE.Color('#93a95a'), dry: new THREE.Color('#a9a661'), dirt: new THREE.Color('#a59878'), wet: new THREE.Color('#5a6a45') };
 const mix = new THREE.Color();
+const own = new THREE.Color();
 /** Colour of the turf at a spot, in linear light. */
 function tint(q: Isle, x: number, z: number, y: number) {
   const n = noise2(x * 0.035 + 7, z * 0.035) * 0.5 + 0.5;
   mix.copy(C.deep).lerp(C.pale, clamp(n * 0.8 + 0.25));
+  if (q.tone) mix.lerp(own.set(q.tone), 0.62);
   if (q.grand) {
     const [lx, lz] = [x - q.x, z - q.z];
     mix.lerp(C.dry, smooth(0.45, 0.95, noise2(x * 0.017, z * 0.017 + 3) * 0.5 + 0.5) * 0.5);

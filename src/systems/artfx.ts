@@ -292,6 +292,8 @@ export class ArtFx {
     const m = this.v.take('lotus', () => {
       const pos: number[] = [];
       const idx: number[] = [];
+      /** How near the rim of the petal, 0 to 1. */
+      const rim: number[] = [];
       const [nu, nv] = [12, 6];
       // Both sides of a petal: broad above the middle, pointed, hollow like a spoon, its tip curling out.
       for (const side of [1, -1]) {
@@ -301,6 +303,7 @@ export class ArtFx {
           const w = 0.3 * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.72)), 0.75) * (1 - u * 0.12) + 0.03 * (1 - u);
           const cup = 0.16 * Math.sin(Math.PI * u) * (1 - v * v) + 0.05 * u * u;
           pos.push(v * w, u - 0.02, -cup * 1.2 + 0.24 * u * u * u + side * 0.02 * (1 - v * v) * (1 - u * u));
+          rim.push(Math.max(Math.abs(v), u ** 5));
           if (i < nu && j < nv) {
             const a = base + i * (nv + 1) + j, b = a + 1, c = a + nv + 1, d = c + 1;
             if (side > 0) idx.push(a, b, d, a, d, c);
@@ -310,14 +313,17 @@ export class ArtFx {
       }
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('aRim', new THREE.Float32BufferAttribute(rim, 1));
       g.setIndex(idx);
       g.computeVertexNormals();
+      // Clear ice: whoever stands among the petals has to see who else does. Only the rims, the veins and what lies edge on to the eye are bright.
       const q = new THREE.InstancedMesh(g, new THREE.ShaderMaterial({
-        ...OVER, side: THREE.DoubleSide, depthWrite: true, uniforms: { uK: { value: 1 }, uDetail: U.uDetail, uSun: U.uSunDir },
-        vertexShader: 'varying vec3 vN, vW, vP; void main(){ vP = position; vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }',
-        fragmentShader: hdr(`varying vec3 vN, vW, vP; uniform float uK; uniform vec3 uSun; uniform sampler2D uDetail; void main(){ vec3 e = normalize(cameraPosition - vW), n = normalize(vN); if (dot(n, e) < 0.0) n = -n; float f = pow(1.0 - dot(n, e), 2.2);
+        ...OVER, side: THREE.FrontSide, uniforms: { uK: { value: 1 }, uDetail: U.uDetail, uSun: U.uSunDir },
+        vertexShader: 'attribute float aRim; varying float vR; varying vec3 vN, vW, vP; void main(){ vP = position; vR = aRim; vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }',
+        fragmentShader: hdr(`varying float vR; varying vec3 vN, vW, vP; uniform float uK; uniform vec3 uSun; uniform sampler2D uDetail; void main(){ vec3 e = normalize(cameraPosition - vW), n = normalize(vN); if (dot(n, e) < 0.0) n = -n; float f = pow(1.0 - dot(n, e), 2.2);
           float vein = smoothstep(0.05, 0.0, abs(texture2D(uDetail, vP.xy * vec2(1.4, 0.5)).r - 0.5)) * 0.5, s = pow(max(0.0, dot(reflect(-uSun, n), e)), 40.0), lit = 0.42 + 0.4 * max(0.0, dot(n, uSun)) + 0.18 * n.y;
-          vec3 c = mix(vec3(0.16, 0.5, 0.82), vec3(0.82, 0.96, 1.0), clamp(vP.y * 0.75 + f * 0.5 + vein * 0.6, 0.0, 1.0)) * lit * 0.9 + vec3(0.6, 0.9, 1.0) * f * 0.5 + s; c += vec3(0.25, 0.75, 1.0) * exp(-vP.y * 5.0) * 0.9; float a = (0.66 + 0.34 * f) * uK; gl_FragColor = vec4(c * a, a); }`, 1.7),
+          vec3 c = mix(vec3(0.16, 0.5, 0.82), vec3(0.82, 0.96, 1.0), clamp(vP.y * 0.75 + f * 0.5 + vein * 0.6, 0.0, 1.0)) * lit * 0.9 + vec3(0.6, 0.9, 1.0) * f * 0.5 + s; c += vec3(0.25, 0.75, 1.0) * exp(-vP.y * 5.0) * 0.9;
+          float line = smoothstep(0.86, 0.99, vR); c = mix(c, vec3(0.86, 0.97, 1.0), line * 0.7); float a = clamp(0.11 + 0.4 * f + 0.55 * line + 0.22 * vein + 0.5 * s + 0.3 * exp(-vP.y * 7.0), 0.0, 1.0) * uK; gl_FragColor = vec4(c * a, a); }`, 1.7),
       }), 27);
       q.frustumCulled = false;
       q.renderOrder = 6;

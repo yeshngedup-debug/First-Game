@@ -3,7 +3,7 @@ dist
 artifacts
 
 # The realm's book: every player's journey
-data
+/data
 
 # Local assistant skills: third-party, and linked by absolute path
 .agents

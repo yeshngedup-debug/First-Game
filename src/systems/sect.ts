@@ -349,15 +349,12 @@ export class Sect {
     if (!this.s.founded || site.why || !site.at) return false;
     const { chest } = g.realm.sect ?? { chest: {} as Record<string, number> };
     const paid = Object.fromEntries(Object.entries(site.cost).map(([i, n]) => [i, Math.max(0, n - (g.realm.on ? (chest[i] ?? 0) : 0))] as const).filter(([, n]) => n > 0));
-    if (!g.state.pay(paid)) {
+    if (!(g.realm.on ? g.realm.deal(paid, { t: 'sect', k: 'settle', at: site.at, rough: site.rough, paid }) : g.state.pay(paid))) {
       g.audio.play('deny');
       return false;
     }
     g.survey.stop();
-    if (g.realm.on) {
-      g.realm.send({ t: 'sect', k: 'settle', at: site.at, rough: site.rough, paid });
-      return true;
-    }
+    if (g.realm.on) return true;
     this.s.at = site.at;
     g.world.neighbours([]);
     this.stand(true);
@@ -372,12 +369,10 @@ export class Sect {
   }
   found(name: string, site: Site) {
     const { g } = this;
-    if (this.s.founded || site.why || !site.at || !g.state.pay(site.cost)) return false;
+    if (this.s.founded || site.why || !site.at) return false;
+    if (!(g.realm.on ? g.realm.deal(site.cost, { t: 'sect', k: 'found', name, at: site.at, rough: site.rough, paid: site.cost }) : g.state.pay(site.cost))) return false;
     g.survey.stop();
-    if (g.realm.on) {
-      g.realm.send({ t: 'sect', k: 'found', name, at: site.at, rough: site.rough, paid: site.cost });
-      return true;
-    }
+    if (g.realm.on) return true;
     this.s.at = site.at;
     this.s.founded = true;
     this.s.name = name;
@@ -428,9 +423,7 @@ export class Sect {
       }
       // The chest pays first. What it lacks comes out of the bag.
       const paid = Object.fromEntries(Object.entries(cost).map(([i, n]) => [i, Math.max(0, n - (g.realm.sect?.chest[i] ?? 0))] as const).filter(([, n]) => n > 0));
-      if (!g.state.pay(paid)) return false;
-      g.realm.send({ t: 'sect', k: 'build', id, paid });
-      return true;
+      return g.realm.deal(paid, { t: 'sect', k: 'build', id, paid });
     }
     if (this.blocked(id) || !g.state.pay(cost)) {
       g.audio.play('deny');

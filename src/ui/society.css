@@ -89,6 +89,8 @@
 .item.plea b { font-size: 1.2rem; }
 .grid.ties { align-items: start; }
 .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3rem; }
+.four { grid-template-columns: repeat(4, 1fr); gap: 2.2rem; }
+.five { grid-template-columns: repeat(5, 1fr); gap: 1.7rem; }
 .ladder { list-style: none; padding: 0; }
 .ladder li { display: grid; grid-template-columns: 2rem 1fr auto; align-items: baseline; gap: 0.6rem; padding: 0.5rem 0; border-bottom: 0.06rem solid rgba(80, 60, 20, 0.24); }
 .ladder i { font: 400 1.2rem 'Marcellus', serif; color: #8d5f16; }

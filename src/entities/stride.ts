@@ -538,6 +538,7 @@ export class Stride {
     else if (a.mode === 'swim') this.swim(p, dt, a, armed, !!act);
     else if (a.mode === 'sit') this.sit(p);
     else if (a.mode === 'bench') this.bench(p, a.high ?? 0.48);
+    else if (a.mode === 'ride') this.ride(p, a.speed);
     else {
       this.dead += dt;
       (this.fine ? REST : FALL).read(p, this.dead / 1.05);
@@ -1083,6 +1084,21 @@ export class Stride {
     put(p, 'handR', -0.02, -0.35 + b * 0.003, 0.23, 0.25, -0.5, 0);
     put(p, 'palmL', 0.6, 0.25, 0);
     put(p, 'palmR', 0.6, 0.25, 0);
+  }
+
+  /** Astride a beast: knees to its sides, hands on the scruff of its neck, and lower over it the faster it goes. */
+  private ride(p: Pose, speed: number) {
+    const b = Math.sin(this.t * 1.2), k = smooth(4, 19, speed), slow = Math.sin(this.t * 0.41) * (1 - k);
+    put(p, 'hips', 0, 0, 0, 0.04 + 0.2 * k, 0, 0);
+    put(p, 'spine', 0.03 + 0.12 * k, 0.03 * slow, 0);
+    put(p, 'chest', -0.04 - b * 0.016 + 0.05 * k, 0.05 * slow, 0);
+    put(p, 'head', 0.03 - 0.3 * k + b * 0.008, 0.22 * slow - clamp(this.spin * 0.08, -0.25, 0.25), 0);
+    put(p, 'footL', 0.17, 0.33, 0.1 - 0.12 * k, 0.12 + 0.2 * k, 0.3, 0.95);
+    put(p, 'footR', 0.17, 0.33, 0.1 - 0.12 * k, 0.12 + 0.2 * k, 0.3, 0.95);
+    put(p, 'handL', -0.1, -0.38 + 0.06 * k, 0.33 + 0.08 * k, 0.2, -0.45, 0);
+    put(p, 'handR', -0.1, -0.4 + 0.06 * k, 0.31 + 0.08 * k, 0.2, -0.45, 0);
+    put(p, 'palmL', 0.35, 0.3, 0);
+    put(p, 'palmR', 0.35, 0.3, 0);
   }
 
   /** Puts the pose on the bones: trunk by angle, limbs by where their ends must be. */

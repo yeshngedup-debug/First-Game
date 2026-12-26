@@ -99,7 +99,8 @@ export function groveMat(dress: Dress, sheet: 'trees' | 'herbs' = 'trees') {
           // A dark seam at every joint, with the white bloom that gathers under it.
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.68, 0.5), smoothstep(0.80, 0.94, at) * 0.55);
           diffuseColor.rgb *= mix(0.35, 1.0, smoothstep(0.012, 0.035, node));
-          kRough = 0.36; kSt = st;`
+          kRough = 0.36; kSt = st;
+          ${dress.glow ? 'glowK = smoothstep(0.075, 0.0, node) * pow(0.5 + 0.5 * sin(uTime * 1.6 - st.y * 0.9 + vKO.x), 2.0) * 0.5;' : ''}`
               : `kSt = st;
           vec3 bc = skinC(${page('bark')}, st); vec4 bd = skinD(${page('bark')}, st);
           diffuseColor.rgb = uBark * bc; kLean = bd.xy * 1.15; kRough = bd.z;

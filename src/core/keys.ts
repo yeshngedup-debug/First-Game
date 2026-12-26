@@ -2,7 +2,7 @@
 export type Act =
   | 'north' | 'south' | 'west' | 'east' | 'lookL' | 'lookR' | 'lookU' | 'lookD'
   | 'attack' | 'dodge' | 'guard' | 'lock' | 'blood' | 'jump' | 's0' | 's1' | 's2' | 's3' | 's4' | 's5' | 's6' | 's7' | 's8' | 's9' | 'heal'
-  | 'use' | 'sit' | 'fly' | 'rise' | 'home'
+  | 'use' | 'sit' | 'fly' | 'ride' | 'rise' | 'home' | 'photo'
   | 'menu' | 'dao' | 'bag' | 'sect' | 'bonds' | 'people' | 'map' | 'chat' | 'yes' | 'no';
 export type Pair = [string, string];
 
@@ -20,6 +20,7 @@ export const ACTIONS: Action[] = [
   { id: 'east', name: 'Right', group: 'Moving', keys: ['KeyD', ''] },
   { id: 'jump', name: 'Jump, glide, rise, leap out of water', group: 'Moving', keys: ['Space', ''] },
   { id: 'fly', name: 'Fly, Void Step', group: 'Moving', keys: ['KeyF', ''] },
+  { id: 'ride', name: 'Ride your spirit beast', group: 'Moving', keys: ['KeyL', ''] },
   { id: 'lookL', name: 'Look left', group: 'Moving', keys: ['ArrowLeft', ''] },
   { id: 'lookR', name: 'Look right', group: 'Moving', keys: ['ArrowRight', ''] },
   { id: 'lookU', name: 'Look up', group: 'Moving', keys: ['ArrowUp', ''] },
@@ -44,6 +45,7 @@ export const ACTIONS: Action[] = [
   { id: 'sit', name: 'Meditate, dive, sink', group: 'The world', keys: ['KeyC', ''] },
   { id: 'rise', name: 'Break through', group: 'The world', keys: ['KeyR', ''] },
   { id: 'home', name: 'Go to your sect in danger, or to a war', group: 'The world', keys: ['KeyG', ''] },
+  { id: 'photo', name: 'Take a picture', group: 'The world', keys: ['KeyI', ''] },
   { id: 'menu', name: 'Open or close the scroll', group: 'Pages', keys: ['Tab', ''] },
   { id: 'dao', name: 'Path', group: 'Pages', keys: ['KeyK', ''] },
   { id: 'bag', name: 'Bag', group: 'Pages', keys: ['KeyB', ''] },

@@ -37,6 +37,8 @@ export const page = (name: Skinned) => SKINS.indexOf(name).toFixed(1);
 export const LAMPS = 16;
 /** How many paved courts the ground can show at once. */
 export const COURTS = 3;
+/** Under how many marks of coming blows the grass lies down at once. */
+export const MARKS = 8;
 export const U = {
   uTime: { value: 0 },
   uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.4) },
@@ -48,6 +50,10 @@ export const U = {
   uNight: { value: 0 },
   uDoom: { value: 0 },
   uPlayer: { value: new THREE.Vector3() },
+  /** Where the grass lies flat under the marks of coming blows: from where to where, how wide and how flat, and how many there are. */
+  uBowAt: { value: Array.from({ length: MARKS }, () => new THREE.Vector4()) },
+  uBowBy: { value: Array.from({ length: MARKS }, () => new THREE.Vector2()) },
+  uBowN: { value: 0 },
   /** How far off single blades of grass still stand: up to there the soil lies in their shade. */
   uSward: { value: 30 },
   uRim: { value: new THREE.Color(1, 0.95, 0.85) },
@@ -524,7 +530,7 @@ function uberEdit(toon: boolean, leaf = false) {
         totalEmissiveRadiance += body * face * (0.1 + 0.5 * smoothstep(0.32, 0.75, mist)) * (0.92 + 0.16 * sin(uTime * 1.3 + vKW.x));
         totalEmissiveRadiance += mix(kGem, vec3(1.0), 0.25) * veil * near * 0.42;
         totalEmissiveRadiance += mix(kGem, vec3(1.0), 0.4) * pow(1.0 - cn, 3.6) * 0.8;
-        if (cd < 4.2 && fract(sin(dot(floor(gl_FragCoord.xy * 0.5), vec2(12.9898, 78.233))) * 43758.5453) > smoothstep(1.4, 4.2, cd)) discard;
+        if (vKind < 7.2 && cd < 4.2 && fract(sin(dot(floor(gl_FragCoord.xy * 0.5), vec2(12.9898, 78.233))) * 43758.5453) > smoothstep(1.4, 4.2, cd)) discard;
       }
       if (uFlash > 0.0) {
         // Struck: light runs along the edges of the body and lifts its own colours, so that the movement under it can still be read.
@@ -554,6 +560,8 @@ export interface FxUniforms {
   uFlashC: { value: THREE.Color };
   /** Colour of the cloth that takes a dye. */
   uDye: { value: THREE.Color };
+  /** A colour for all of somebody's silk and cloth, and how strongly it covers what was painted there. */
+  uCloth: { value: THREE.Vector4 };
 }
 /** Cloth that ripples: how far, at which moment, and how much a robe spread on the ground is rumpled; the run of bones that carries it, and how much of it lies on the ground. */
 export interface Ripple {
@@ -574,7 +582,7 @@ const RIPPLE = {
     // Spread on the ground: outward in the cut is upward now, so this lays soft folds in it.
     hemO += vec3(sin(hemA), 0.0, cos(hemA)) * (sin(hemA * 9.0 + sin(hemA * 4.0)) * 0.8 + sin(hemA * 17.0 + 1.0) * 0.3 - (aFx.y < -0.5 ? 0.6 : 0.0)) * hemB * uWave.z;`,
 };
-const still = (): FxUniforms => ({ uFlash: { value: 0 }, uFade: { value: 0 }, uFlashC: { value: new THREE.Color(1, 0.9, 0.75) }, uDye: { value: new THREE.Color(1, 1, 1) } });
+const still = (): FxUniforms => ({ uFlash: { value: 0 }, uFade: { value: 0 }, uFlashC: { value: new THREE.Color(1, 0.9, 0.75) }, uDye: { value: new THREE.Color(1, 1, 1) }, uCloth: { value: new THREE.Vector4(0, 0, 0, 0) } });
 
 export const propMat = patch(new THREE.MeshStandardMaterial({ vertexColors: true }), 'prop', uberEdit(false), { ...still() });
 export const leafMat = patch(
@@ -801,9 +809,14 @@ export function creatureMat(map?: THREE.Texture, tint = '#fff', glow = true, rip
         if (!glow) {
           // Linings are seen only from inside the garment.
           s.vertexShader = inject(inject(s.vertexShader, 'common', 'varying float vIn;'), 'begin_vertex', 'vIn = aFx.y < -0.5 ? 1.0 : 0.0;');
-          s.fragmentShader = inject(inject(s.fragmentShader, 'common', 'varying float vIn; uniform vec3 uDye; float gBare;'), 'color_fragment', `if (vIn > 0.5 && !gl_FrontFacing) discard;
+          s.fragmentShader = inject(inject(s.fragmentShader, 'common', 'varying float vIn; uniform vec3 uDye; uniform vec4 uCloth; float gBare;'), 'color_fragment', `if (vIn > 0.5 && !gl_FrontFacing) discard;
           // Pale cloth takes the dye; the bare throat painted on the same sheet does not.
-          if (vKUv.x > 5.5) { gBare = smoothstep(0.15, 0.205, (diffuseColor.r - diffuseColor.g) / max(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)), 0.02)); diffuseColor.rgb *= mix(uDye, vec3(1.0), gBare); }`);
+          if (vKUv.x > 5.5) { gBare = smoothstep(0.15, 0.205, (diffuseColor.r - diffuseColor.g) / max(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)), 0.02)); diffuseColor.rgb *= mix(uDye, vec3(1.0), gBare); }
+          if (uCloth.a > 0.0 && (vKUv.x < 0.5 || abs(vKUv.x - 4.0) < 0.5 || vKUv.x > 5.5)) {
+            // Folds and weave stay as they were painted. Gold thread takes no dye, and neither does skin.
+            float cL = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)), cG = smoothstep(0.32, 0.6, (diffuseColor.r - diffuseColor.b) / max(cL, 0.03)) * smoothstep(0.1, 0.24, cL);
+            diffuseColor.rgb = mix(diffuseColor.rgb, uCloth.rgb * (0.1 + 1.5 * sqrt(cL)) * 0.82, uCloth.a * (1.0 - cG) * (vKUv.x > 5.5 ? 1.0 - gBare : 1.0));
+          }`);
         }
         if (!glow) {
           s.fragmentShader = inject(s.fragmentShader, 'lights_fragment_end', GLOSS);
@@ -812,7 +825,8 @@ export function creatureMat(map?: THREE.Texture, tint = '#fff', glow = true, rip
         // Light round the edge takes the colour of what it falls on, or black hair and black silk would turn khaki.
         if (!glow) s.fragmentShader = s.fragmentShader.replace('outgoingLight += uRim * rimT', 'rimT *= smoothstep(0.0, 0.42, dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11))); outgoingLight += uRim * mix(diffuseColor.rgb, vec3(1.0), 0.35) * rimT');
         // People wear jade and sky blue that must not light up, and open sleeves and skirts seen from within.
-        if (glow) s.fragmentShader = inject(s.fragmentShader, 'emissivemap_fragment', 'totalEmissiveRadiance += diffuseColor.rgb / diffuse * max(smoothstep(0.1, 0.3, (diffuseColor.g - diffuseColor.r) / diffuse.g), smoothstep(0.45, 0.7, (diffuseColor.r - diffuseColor.b) / diffuse.r) * 0.6) * (0.75 + 0.3 * sin(uTime * 2.4));');
+        if (glow) s.fragmentShader = inject(s.fragmentShader, 'emissivemap_fragment', 'totalEmissiveRadiance += diffuseColor.rgb / diffuse * max(smoothstep(0.1, 0.3, (diffuseColor.g - diffuseColor.r) / diffuse.g), smoothstep(0.45, 0.7, (diffuseColor.r - diffuseColor.b) / diffuse.r) * 0.6) * (0.75 + 0.3 * sin(uTime * 2.4));\n// A dyed coat, after its lights have been found: they keep their own colour.\nif (uCloth.a > 0.0) diffuseColor.rgb = mix(diffuseColor.rgb, uCloth.rgb * (0.05 + 1.6 * dot(diffuseColor.rgb, vec3(0.42, 0.46, 0.12))), uCloth.a);');
+        if (glow) s.fragmentShader = inject(s.fragmentShader, 'common', 'uniform vec4 uCloth;');
       },
       { ...fx, ...ripple, ...(glow ? {} : skinTone(skin)) },
     );
@@ -1001,7 +1015,7 @@ export interface PartOpts {
   r?: V3;
   s?: V3 | number;
   /**
-   * 0 plain, 1 roof tiles, 2 lit at night, 3 masonry, 4 foliage, 5 always glowing, 6 rock (6.3 keeps its own colour), 7 crystal, 8 fur along z, 8.5 fur along y,
+   * 0 plain, 1 roof tiles, 2 lit at night, 3 masonry, 4 foliage, 5 always glowing, 6 rock (6.3 keeps its own colour), 7 crystal (7.3 also stays whole before the eye), 8 fur along z, 8.5 fur along y,
    * 9 timber, 9.5 boards, 10 plaster, 11 bronze, 12 brocade, 13 silk, 14 bark (14.5 without moss), 15 bamboo, 16 turf.
    */
   kind?: number;

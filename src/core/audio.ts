@@ -26,6 +26,8 @@ export class Audio {
   private step = 0;
   private note = 5;
   private tune = 0;
+  /** How far up the ladder the last thing picked up was, and when. */
+  private rung = { n: 0, t: 0 };
   mood: Mood = 'calm';
   vMusic = 0.7;
   vSound = 0.9;
@@ -308,7 +310,27 @@ export class Audio {
       case 'bolt': this.tone(t, 760 * r, 260, 0.22, 0.16, 'sawtooth'); return;
       case 'thunder': this.hiss(t, 3200, 0.13, 1, this.sfx, 900, 0.5); this.hiss(t + 0.03, 420, 1.3, 1, this.sfx, 50, 0.4); this.tone(t, 70, 30, 0.9, 0.8, 'sine', true); return;
       case 'rumble': this.hiss(t, 300, 1.9, 0.42, this.sfx, 45, 0.4); this.tone(t, 58, 30, 1.4, 0.3, 'sine', true); return;
+      // A handful thrown up; something precious; one thing after another put away, each a step higher; and a chest that will not keep still.
+      case 'toss': this.hiss(t, 700 * r, 0.2, 0.16, this.sfx, 2600, 1.4); this.tone(t + 0.02, 1500 * r, 1900 * r, 0.09, 0.035, 'sine', true); return;
+      case 'rare': [1174, 1568, 2093, 2637].forEach((f, i) => { this.tone(t + i * 0.055, f, f, 1.1 - i * 0.15, 0.075, 'sine', true); this.tone(t + i * 0.055, f * 2.01, f * 2, 0.5, 0.02, 'sine', true); }); return;
+      case 'gain': {
+        const q = this.rung;
+        q.n = t - q.t > 0.7 ? 0 : Math.min(11, q.n + 1);
+        q.t = t;
+        const f = 659 * [1, 1.125, 1.25, 1.5, 1.667][q.n % 5] * 2 ** Math.floor(q.n / 5);
+        this.tone(t, f, f * 1.004, 0.3, 0.12, 'sine', true); this.tone(t, f * 2, f * 2, 0.14, 0.04, 'triangle', true); this.hiss(t, f * 2, 0.05, 0.08, this.sfx, f * 3, 4); return;
+      }
+      case 'rattle': for (let i = 0; i < 4; i++) { this.tone(t + i * 0.075, (170 + (i % 2) * 40) * r, 110, 0.06, 0.2, 'triangle'); this.hiss(t + i * 0.075, 2600 * r, 0.03, 0.12, this.sfx, 1200, 2); } return;
       case 'pickup': this.tone(t, 880 * r, 1320 * r, 0.12, 0.12, 'sine', true); return;
+      // A stalk nipped off; a cane cut through, and the length of it coming down; stone that splits and rings; jade that hums; blossom shaken off; old hinges; and something growing.
+      case 'snip': this.hiss(t, 3400 * r, 0.05, 0.4, this.sfx, 1500, 2.4); this.hiss(t + 0.07, 900 * r, 0.2, 0.2, this.sfx, 2400, 0.8); this.tone(t + 0.12, 660 * r, 990 * r, 0.24, 0.09, 'sine', true); return;
+      case 'hew': this.hiss(t, 1100 * r, 0.16, 0.5, this.sfx, 5200, 1.5); for (const [i, f] of [820, 690, 930].entries()) { this.tone(t + 0.05 + i * 0.045, f * r, f * 0.86, 0.13, 0.26, 'triangle', true); this.hiss(t + 0.05 + i * 0.045, 2600, 0.04, 0.44, this.sfx, 1200, 3); } return;
+      case 'timber': this.tone(t, 260 * r, 150, 0.14, 0.24, 'triangle', true); this.tone(t + 0.07, 390 * r, 300, 0.1, 0.1, 'triangle', true); this.hiss(t, 1300, 0.45, 0.3, this.sfx, 3800, 0.6); return;
+      case 'knock': this.tone(t, 128 * r, 46, 0.3, 0.8); this.hiss(t, 900, 0.22, 0.75, this.sfx, 180, 0.7); this.hiss(t + 0.02, 4800, 0.05, 0.5, this.sfx, 2600, 2); for (let i = 0; i < 6; i++) { const f = 1500 + Math.random() * 2300; this.tone(t + 0.03 + i * 0.05, f, f * 0.98, 0.5, 0.05, 'sine', true); } for (let i = 0; i < 5; i++) this.hiss(t + 0.25 + i * 0.07 + Math.random() * 0.04, 1700, 0.04, 0.2, this.sfx, 700, 2); return;
+      case 'coax': this.tone(t, 392, 784, 0.75, 0.09, 'sine', true); this.tone(t + 0.1, 588, 1176, 0.7, 0.07, 'sine', true); this.hiss(t, 1800, 0.7, 0.12, this.sfx, 6200, 4); return;
+      case 'rustle': this.hiss(t, 3800 * r, 0.3, 0.3, this.sfx, 2200, 0.7); this.hiss(t + 0.14, 4600, 0.5, 0.2, this.sfx, 2600, 0.6); this.tone(t, 240, 170, 0.06, 0.2, 'triangle'); this.tone(t + 0.16, 784, 1046, 0.3, 0.1, 'sine', true); return;
+      case 'creak': for (let i = 0; i < 5; i++) this.tone(t + i * 0.05, (150 + i * 22) * r, (170 + i * 26) * r, 0.055, 0.07, 'sawtooth'); this.tone(t + 0.36, 120, 60, 0.16, 0.45, 'triangle'); this.hiss(t + 0.36, 900, 0.08, 0.3, this.sfx, 300); return;
+      case 'sprout': for (let i = 0; i < 4; i++) this.tone(t + i * 0.13, 523 * [1, 1.25, 1.5, 2][i], 530 * [1, 1.25, 1.5, 2][i], 0.5, 0.05, 'sine', true); this.hiss(t, 1400, 0.6, 0.07, this.sfx, 3600, 1); return;
       case 'pick': this.hiss(t, 1500, 0.13, 0.32, this.sfx, 600); this.tone(t + 0.05, 660, 990, 0.2, 0.13, 'sine', true); return;
       case 'chest': [523, 659, 784, 1046].forEach((f, i) => this.tone(t + i * 0.09, f, f, 0.6, 0.14, 'triangle', true)); return;
       case 'stage': [392, 523, 659, 784].forEach((f, i) => this.tone(t + i * 0.1, f, f, 1, 0.16, 'triangle', true)); this.hiss(t, 400, 0.9, 0.4, this.sfx, 3600); return;

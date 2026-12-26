@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { rnd, TAU } from '../core/math';
 import { bus } from '../core/state';
 import { PASSAGES, WONDERS } from '../data/content';
+import { MAT_QI } from '../data/home';
 import type { Game } from '../game';
 import { MESA, PILLAR, SHRINES, zone } from '../world/layout';
 import { bathAt, geysersNear } from '../world/features';
@@ -14,6 +15,10 @@ const A = new THREE.Vector3();
 const B = new THREE.Vector3();
 /** Seconds of play before a thing can be done again. */
 const REST = { drum: 420, tomb: 600, soup: 120, bell: 15, eldest: 240, heart: 240 };
+/** Whoever has failed may soon try again. */
+const AGAIN = 45;
+/** So that nobody has to guess: 40 seconds, 3 minutes. */
+const span = (s: number) => (s < 90 ? `${Math.ceil(s / 5) * 5} seconds` : `${Math.ceil(s / 60)} minutes`);
 
 /** What the far places are for: finding them, using what stands there, and the weather they keep. */
 export class Wonders {
@@ -47,6 +52,7 @@ export class Wonders {
     const out: [string, number][] = [];
     if (poolAt(p.x, p.y, p.z)) out.push(['Jade Pool', 1]);
     if (bathAt(p)) out.push(['Hot spring', 0.9]);
+    if (g.home.rests) out.push(['Your own mat', MAT_QI - 1]);
     const tree = Math.hypot(p.x - SUN_TREE.x, p.z - SUN_TREE.z);
     if (tree < 112) out.push(['Ten suns', night ? 1.2 : 0.8]);
     if (Math.hypot(p.x - 1100, p.z - 742) < 48) out.push(['Moon Spring', night ? 1.3 : 0.5]);
@@ -80,7 +86,7 @@ export class Wonders {
   private resting(id: keyof typeof REST, say: string) {
     const left = (this.ready[id] ?? 0) - this.g.state.s.play;
     if (left <= 0) return false;
-    bus.emit('toast', say, 'info');
+    bus.emit('toast', `${say}. Come back in ${span(left)}`, 'info');
     this.g.audio.play('deny');
     return true;
   }
@@ -106,7 +112,7 @@ export class Wonders {
   /** What the oldest tree has to say. The first time it takes a while. */
   private hearken() {
     const { g } = this;
-    if (this.resting('eldest', 'It is thinking. Trees take their time')) return;
+    if (this.resting('eldest', 'It is thinking, and trees take their time')) return;
     this.ready.eldest = g.state.s.play + REST.eldest;
     const { deck } = g.world.wilds;
     g.audio.play('breath');
@@ -143,7 +149,7 @@ export class Wonders {
   /** The bell under the clouds: a note one can sit down in. */
   private toll() {
     const { g } = this;
-    if (this.resting('bell', 'It is still humming. Let it finish')) return;
+    if (this.resting('bell', 'It is still humming')) return;
     this.ready.bell = g.state.s.play + REST.bell;
     const at = g.world.cloister.bell.clone().setY(g.world.cloister.bell.y + 1.5);
     g.world.cloister.ring(() => {
@@ -160,7 +166,7 @@ export class Wonders {
   }
   private sip() {
     const { g } = this;
-    if (this.resting('soup', 'The pot is empty. It will fill again on its own')) return;
+    if (this.resting('soup', 'The pot is empty, and fills again on its own')) return;
     this.ready.soup = g.state.s.play + REST.soup;
     const s = g.state.s;
     s.hp = g.state.maxHp;
@@ -195,8 +201,7 @@ export class Wonders {
   // The thunder drum -----------------------------------------------------------------
   private beat() {
     const { g } = this;
-    if (g.tribulation.active || this.resting('drum', 'The skin is still humming. Give it time')) return;
-    this.ready.drum = g.state.s.play + REST.drum;
+    if (g.tribulation.active || this.resting('drum', 'The skin is still humming')) return;
     this.storm = { left: 14, next: 2.4, read: 0 };
     g.sky.stormTarget = 1;
     g.shake = 0.6;
@@ -209,17 +214,18 @@ export class Wonders {
     const { g } = this;
     const p = g.player;
     const at = new THREE.Vector3(x, g.world.ground(x, z, p.pos.y + 3), z);
-    g.vfx.circle(at, r, delay, '#9fc4ff');
+    const high = g.vfx.skyMark(at, p.pos, r, delay, '#9fc4ff');
     g.later(delay, () => {
       const run = this.storm;
       if (!run) return;
-      g.vfx.bolt(B.set(x + rnd.range(-14, 14), at.y + 75, z + rnd.range(-14, 14)), at, '#b9d4ff', 1, 0.36);
+      g.vfx.bolt(B.set(x + rnd.range(-14, 14), Math.max(at.y, p.pos.y) + 75, z + rnd.range(-14, 14)), at, '#b9d4ff', 1, 0.36);
       g.vfx.ring(A.copy(at).setY(at.y + 0.2), '#d8e6ff', r * 1.6, 0.45);
       g.audio.play('thunder');
       g.sky.flash = 0.4;
       g.shake = Math.max(g.shake, 0.45);
       const d = Math.hypot(p.pos.x - x, p.pos.z - z);
-      if (d < r && p.pos.y - at.y < 7) p.hurt(g.state.maxHp * 0.13, at);
+      if (high) g.vfx.ring(A.copy(at).setY(p.pos.y), '#d8e6ff', r * 1.4, 0.4);
+      if (d < r) p.hurt(g.state.maxHp * 0.13, at);
       else if (d < r + 5 && p.alive) {
         // Standing close is what tempers the body.
         run.read++;
@@ -235,8 +241,9 @@ export class Wonders {
     const gone = !p.alive || Math.hypot(p.pos.x - SPOTS.drum.x, p.pos.z - SPOTS.drum.z) > 60;
     if (gone) {
       this.storm = null;
+      this.ready.drum = g.state.s.play + AGAIN;
       g.sky.stormTarget = 0;
-      if (p.alive) bus.emit('toast', 'The storm lets you go', 'info');
+      if (p.alive) bus.emit('toast', `The storm lets you go. The drum can be beaten again in ${span(AGAIN)}`, 'info');
       return;
     }
     storm.next -= dt;
@@ -252,6 +259,7 @@ export class Wonders {
     }
     const { read } = storm;
     this.storm = null;
+    this.ready.drum = g.state.s.play + REST.drum;
     g.sky.stormTarget = 0;
     const first = !this.did('drum');
     this.deed('drum');
@@ -268,7 +276,7 @@ export class Wonders {
   // The tomb -----------------------------------------------------------------------------
   private challenge() {
     const { g } = this;
-    if (this.resting('tomb', 'The swords are quiet. They will want to see you again later')) return;
+    if (this.resting('tomb', 'The swords are quiet for now')) return;
     if (g.state.level < 6) {
       bus.emit('toast', 'It will not move. Come back stronger', 'warn');
       g.audio.play('deny');
@@ -287,7 +295,8 @@ export class Wonders {
     if (!p.alive || Math.hypot(p.pos.x - SPOTS.tomb.x, p.pos.z - SPOTS.tomb.z) > 90) {
       for (const e of t.foes) e.banish();
       this.trial = null;
-      if (p.alive) bus.emit('toast', 'Ten thousand swords watch you go', 'info');
+      this.ready.tomb = g.state.s.play + AGAIN;
+      if (p.alive) bus.emit('toast', `Ten thousand swords watch you go. They will stand up again in ${span(AGAIN)}`, 'info');
       return;
     }
     if (t.foes.some((e) => !e.dead)) return;
@@ -302,6 +311,7 @@ export class Wonders {
       const a = (i / n) * TAU + t.wave;
       const e = g.enemies.spawn('wraith', lv, SPOTS.tomb.x + Math.cos(a) * 15, SPOTS.tomb.z + Math.sin(a) * 15);
       e.st = 'chase';
+      e.own = true;
       g.vfx.beam(e.pos, '#9fe0ff', 1.2, 16, 0.9);
       return e;
     });

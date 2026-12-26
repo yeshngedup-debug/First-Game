@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { bus, type Save } from '../core/state';
 import { fmt } from '../core/math';
-import { ITEMS, PENDANT, REALMS } from '../data/content';
+import { ITEMS, PENDANT, REALMS, type Cost } from '../data/content';
 import type { Land } from '../data/sects';
 import type { Fray } from '../data/war';
 import type { Game } from '../game';
+import type { Weekly } from '../systems/week';
 import type { Ground } from '../world/layout';
 import { DAY_LENGTH } from '../world/sky';
 import { Blood } from './blood';
@@ -14,7 +15,7 @@ import { Fellows } from './fellow';
 import { Herd } from './herd';
 
 /** Goes up together with the same number in server/realm.mjs. */
-const PROTO = 4;
+const PROTO = 5;
 const TOKEN = 'ninefold-realm-token';
 /** What was played last, by the number of the soul: it counts if the realm could not be told in time. */
 const COPY = 'ninefold-soul-';
@@ -28,6 +29,14 @@ export interface Card {
   look: number;
   /** The weapon they carry, or nothing if it is still the one they grew up with. */
   arm: string;
+  /** The spirit beast that walks with them and how grown it is, as in `wolf70`, or nothing. */
+  beast?: string;
+  /** What they and their beast wear, as one word each. */
+  dress?: string;
+  coat?: string;
+  /** The title under their name, and how many lives lie behind them. */
+  title?: string;
+  life?: number;
   level: number;
   wins: number;
   sect: { id: number; name: string; rank: Rank } | null;
@@ -74,8 +83,8 @@ export interface SectDoc {
 }
 export interface SectRow { id: number; name: string; renown: number; might: number; palace: boolean; notice: string; n: number; halls: number; master: string; asked: boolean }
 export interface StallRow { id: number; item: string; n: number; price: number; mine: boolean; who: string }
-export interface TopRow { id: number; name: string; level: number; wins: number; sect: string; on: boolean }
-export interface Top { path: TopRow[]; duel: TopRow[]; sects: { name: string; renown: number; might: number; palace: boolean; n: number }[] }
+export interface TopRow { id: number; name: string; level: number; wins: number; tower?: number; bouts?: number; title?: string; life?: number; sect: string; on: boolean }
+export interface Top { path: TopRow[]; duel: TopRow[]; tower?: TopRow[]; ring?: TopRow[]; saint?: { name: string; n: number } | null; sects: { name: string; renown: number; might: number; palace: boolean; n: number }[] }
 export interface Said { c: 'world' | 'near' | 'team' | 'sect' | 'to' | 'news'; from?: number; name?: string; x: string; to?: number; toName?: string; tone?: string }
 export type AskKind = 'team' | 'sect' | 'dao' | 'pupil' | 'master' | 'spar';
 export interface Offer { id: number; k: AskKind; from: number; name: string; sect: string; until: number }
@@ -97,6 +106,7 @@ interface In {
   rift: RiftNow | null;
   pupils: string[];
   fate: number;
+  week: Weekly;
 }
 
 /** Why the realm would not let somebody in, in words for them. */
@@ -139,6 +149,8 @@ export class Realm {
   sects: SectRow[] | null = null;
   stalls: StallRow[] | null = null;
   top: Top | null = null;
+  /** The ring and the colossus, as the realm counts them. */
+  week: Weekly | null = null;
   /** Where others in the same house find this world, if it runs on this very computer. */
   home: string[] = [];
   /** Goes up with every change that a page of the scroll might show. */
@@ -285,6 +297,8 @@ export class Realm {
     this.sect = m.sect;
     this.lands = m.lands;
     this.wars.told(m.wars);
+    this.week = m.week;
+    this.g.week?.hear();
     this.offers = [];
     this.team = { lead: 0, all: [] };
     this.mates.clear();
@@ -298,6 +312,8 @@ export class Realm {
     // Somebody played on elsewhere while this window was cut off, or the realm itself has settled something: theirs is the later story.
     if (m.fate !== this.g.state.s.fate) return this.reload();
     if (m.save && m.save.t > this.sent + 1500 && m.save.t > this.gone) return this.reload();
+    // They have traded elsewhere: what is still in this bag has another owner by now.
+    if ((m.save?.deals ?? 0) > this.g.state.s.deals) return this.reload();
     this.g.sect.hear(m.sect, '');
     this.g.sect.around();
     this.g.state.save();
@@ -309,7 +325,7 @@ export class Realm {
     let save: Save | null = m.save;
     try {
       const here = JSON.parse(store.get(COPY + m.me.id) ?? 'null') as Save | null;
-      if (here && (here.fate ?? 0) === m.fate && (!save || here.t > save.t + 1500)) save = here;
+      if (here && (here.fate ?? 0) === m.fate && (here.deals ?? 0) >= (save?.deals ?? 0) && (!save || here.t > save.t + 1500)) save = here;
     } catch { /* a damaged copy is no copy */ }
     this.sent = save?.t ?? 0;
     this.g.state.adopt(save, m.me.female, m.me.look);
@@ -330,6 +346,7 @@ export class Realm {
     if (this.on) {
       this.g.sect.hear(this.sect, '');
       this.g.sect.around();
+      this.g.week.hear();
     }
     for (const m of q ?? []) this.hear(m);
   }
@@ -342,9 +359,7 @@ export class Realm {
   }
   /** Straight in again, without the title. */
   reload() {
-    this.g.state.lock();
-    sessionStorage.setItem('ninefold-enter', '1');
-    location.reload();
+    this.g.again('here');
   }
   private put(why: string) {
     this.state = 'over';
@@ -408,6 +423,11 @@ export class Realm {
     this.blood.clear();
     this.rest();
   }
+  /** Goes where nobody else can follow. The realm is told that there is nothing to see. */
+  hide() {
+    this.told = '';
+    this.fellows.clear();
+  }
   say(c: Said['c'], x: string, to?: number) {
     this.send({ t: 'say', c, x, to });
   }
@@ -419,10 +439,20 @@ export class Realm {
     this.ver++;
     this.send({ t: 'answer', id: o.id, yes });
   }
-  /** Out of the bag first: the realm sends it back if nothing comes of it. */
+  /**
+   * Goods leave the bag, and the realm is told what for: it sends them back if nothing comes of it.
+   * The lighter bag is written down before the word goes out. Otherwise a second window, opened a moment later, would still find everything in it.
+   */
+  deal(cost: Cost, m: object) {
+    const { state } = this.g;
+    if (!this.live || !state.pay(cost)) return false;
+    state.s.deals++;
+    state.save();
+    this.send(m);
+    return true;
+  }
   give(to: number, item: string, n: number) {
-    if (this.held() || !this.g.state.pay({ [item]: n })) return;
-    this.send({ t: 'give', to, item, n });
+    return !this.held() && this.deal({ [item]: n }, { t: 'give', to, item, n });
   }
   /** Whoever Heaven hunts cannot bring their goods to safety. */
   held() {
@@ -459,8 +489,8 @@ export class Realm {
     this.still += dt;
     if (this.beat < 1 / 12) return;
     this.beat %= 1 / 12;
-    const p = g.player.pose();
-    const x = p.join();
+    const p = g.home.inside ? null : g.player.pose();
+    const x = String(p?.join());
     // Whoever stands still says so once a second.
     if (x === this.told && this.still < 1) return;
     this.told = x;
@@ -542,6 +572,8 @@ export class Realm {
       case 'team':
         this.team = { lead: m.lead, all: m.all };
         for (const id of this.mates.keys()) if (!this.mate(id) && this.me.dao?.id !== id) this.mates.delete(id);
+        // Nobody tells of the climbs of those who have gone their own way.
+        for (const id of g.tower.calls.keys()) if (!this.mate(id) && this.me.id !== id) g.tower.calls.delete(id);
         return;
       case 'asked':
         this.offers.push({ id: m.id, k: m.k, from: m.from, name: m.name, sect: m.sect, until: performance.now() + 45_000 });
@@ -595,6 +627,15 @@ export class Realm {
       case 'stalls':
         this.stalls = m.l;
         return ui.panels.fresh();
+      case 'tower':
+        return g.tower.hear(m);
+      case 'week':
+        this.week = m.w;
+        g.week.hear();
+        return ui.panels.fresh();
+      case 'titan':
+        this.ver--;
+        return g.week.told(m);
       case 'top':
         this.top = m;
         return ui.panels.fresh();
@@ -614,7 +655,10 @@ export class Realm {
   private vow(a: number, b: number) {
     const { g } = this;
     // The pendants come from whoever asked.
-    if (a === this.id) g.state.pay(PENDANT);
+    if (a === this.id && g.state.pay(PENDANT)) {
+      g.state.s.deals++;
+      g.state.save();
+    }
     const [p, q] = [this.at(a), this.at(b)];
     if (!p || !q || !this.g.started) return;
     const mid = p.clone().add(q).multiplyScalar(0.5);

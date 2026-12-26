@@ -3,9 +3,12 @@ import { bus } from '../core/state';
 import { angleDelta, clamp, damp, dampAngle, Facing, fmt, lerp, rnd, smooth } from '../core/math';
 import { ANSWER, artsOf, CHAINS, FORMS, RANGED, type Blow, type Form, type Source } from '../data/arts';
 import { REALMS, SKILLS, STAGES, STEP, VOID } from '../data/content';
+import type { Way } from '../data/paths';
 import { heroOf } from '../data/heroes';
 import { ARTS } from '../core/keys';
-import { Humanoid, type Act, type Look } from '../entities/humanoid';
+import { Garb } from '../entities/garb';
+import { Humanoid, type Act } from '../entities/humanoid';
+import { lookOf } from '../entities/looks';
 import { turnOf } from '../entities/styles';
 import type { Game } from '../game';
 import type { Solid } from '../world/architecture';
@@ -35,30 +38,22 @@ export interface Actor {
 
 /** How far to dissolve an ally who has stepped between the lens and the player. */
 export const nearLens = (g: Game, p: THREE.Vector3) => {
+  // Whoever takes a picture may come as close as they like.
+  if (g.photo.on) return 0;
   const c = g.cam.cam.position;
   return smooth(2.6, 1.5, Math.hypot(c.x - p.x, c.y - p.y - 1, c.z - p.z)) * 0.88;
 };
 
-/** In the order of HEROES. The colours dress a stand-in if a sculpted file cannot be used. */
-export const BROTHERS: Look[] = [
-  { female: false, robe: '#e9efe9', trim: '#2f7f7a', inner: '#2b4a52', hair: '#1c1a20', eye: '#3f8f86', style: 'knot', figure: 'cloud' },
-  { female: false, robe: '#2c2d35', trim: '#a8863c', inner: '#e8e2d4', hair: '#1a171c', eye: '#8a5a34', style: 'long', figure: 'night' },
-  { female: false, robe: '#dcdbe4', trim: '#2a2c38', inner: '#3b4350', hair: '#141822', eye: '#5f7fc4', style: 'tail', figure: 'blade' },
-  { female: false, robe: '#2b2b30', trim: '#d08a2c', inner: '#8a3a22', hair: '#1c1614', eye: '#b4761c', style: 'tail', figure: 'tiger' },
-];
-export const SISTERS: Look[] = [
-  { female: true, robe: '#f1ece4', trim: '#b8455a', inner: '#5a2c3c', hair: '#211a1e', eye: '#a0584a', style: 'long', figure: 'sister' },
-  { female: true, robe: '#a82c22', trim: '#e0a63c', inner: '#5c1a18', hair: '#1e1210', eye: '#b4481c', style: 'long', figure: 'ember' },
-  { female: true, robe: '#2a3054', trim: '#c4cce8', inner: '#1c2040', hair: '#c4c8d8', eye: '#7a78c8', style: 'long', figure: 'moon' },
-  { female: true, robe: '#22625c', trim: '#d8942c', inner: '#e8dcc4', hair: '#2e1e18', eye: '#22887c', style: 'tail', figure: 'falcon' },
-];
-/** How somebody who walks the path looks. */
-export const lookOf = (female: boolean, look: number): Look => (female ? SISTERS : BROTHERS)[look] ?? (female ? SISTERS : BROTHERS)[0];
 /** Seconds after the guard goes up in which a blow is turned back, and how short that gets when the guard is only being waved about. */
 const [WARD, HASTY] = [0.2, 0.09];
+/** So many seconds after a dodge a blow still counts as slipped at the last moment. The same for everybody, however soon they can dodge again. */
+const READ = 0.33;
 /** From how high up a blow becomes a stoop, and how fast that comes down. */
 const [HIGH, STOOP] = [2.3, 40];
 interface Mark { t: number; f: () => void }
+/** Taking something from the land; and whatever else is dropped at once for a step or a blow. */
+const TAKING = /^(pluck|hew|knock|reach|coax|unlid)$/;
+const IDLE = /^(bow|wave|pluck|hew|knock|reach|coax|unlid)$/;
 /** Arts that shine in a colour of their own, whatever the realm. */
 export const ART_GLOW: Record<string, string> = { lotus: '#a8e8ff', palm: '#ffcf6a', thunder: '#a8d4ff', sever: VIOLET, dharma: '#ffcf6a', domain: '#6fd6ff', heaven: '#ffbf4a' };
 const A = new THREE.Vector3();
@@ -97,6 +92,8 @@ export class Player implements Actor, Wielder {
   private distant: Enemy | null = null;
   private ripple = 0;
   dodgeCd = 0;
+  /** While it lasts, a blow that would have landed counts as read. */
+  private readT = 0;
   /** Something has hold of the hero for this long yet. Only a dodge breaks free. */
   caught = 0;
   iframe = 0;
@@ -132,6 +129,7 @@ export class Player implements Actor, Wielder {
   private lunge = 0;
   private sure = false;
   private arrayT = 0;
+  private arrayFull = 10;
   /** For each guardian sword, how much is left of its thrust. */
   private stab = new Array<number>(8).fill(0);
   private arrayHit = 0;
@@ -144,7 +142,7 @@ export class Player implements Actor, Wielder {
   /** Whom the present movement is meant for. */
   private meant: Enemy | null = null;
   /** Seconds left of what keeps this body safe or makes it stronger. */
-  wards: Record<Ward, number> = { iron: 0, bell: 0, might: 0 };
+  wards: Record<Ward, number> = { iron: 0, bell: 0, might: 0, still: 0 };
   private fireT = 0;
   /** Seconds the guard has been up, or -1; since it last came down; how long a blow is turned; and until it may go up again. */
   private wardT = -1;
@@ -184,6 +182,8 @@ export class Player implements Actor, Wielder {
     this.orbit.visible = false;
     g.scene.add(this.orbit);
   }
+  /** Colours and finery, as they were last chosen. */
+  garb!: Garb;
   /** `arm`: what to hold, if it is only somebody trying on another life. */
   setLook(female: boolean, look: number, arm = this.g.state.s.arm) {
     if (this.human) {
@@ -192,6 +192,8 @@ export class Player implements Actor, Wielder {
       this.human.rig.dispose();
     }
     this.human = new Humanoid(lookOf(female, look), arm);
+    this.garb = new Garb(this.human.rig);
+    this.garb.wear(this.g.state.s.dress.me ?? '');
     this.g.scene.add(this.human.group);
     this.suit();
   }
@@ -238,7 +240,7 @@ export class Player implements Actor, Wielder {
   bless(kind: Ward | 'heal', much: number) {
     if (!this.alive) return;
     if (kind !== 'heal') {
-      this.wards[kind] = Math.max(this.wards[kind], much);
+      this.wards[kind] = Math.max(this.wards[kind], much * (kind === 'still' ? 1 : this.lasting));
       return;
     }
     const { g } = this;
@@ -275,7 +277,8 @@ export class Player implements Actor, Wielder {
     return this.mode === 'fly' || this.mode === 'void';
   }
   get flySpeed() {
-    return [0, 25, 31, 37, 54][this.g.state.s.realm] ?? 66;
+    const { state } = this.g;
+    return ([0, 25, 31, 37, 54][state.s.realm] ?? 66) * (state.gift('feet') ? 1.1 : 1);
   }
   /** How long one breath lasts, in seconds. From Nascent Soul on nobody needs one, nor does whoever carries the tide pearl. */
   get lungs() {
@@ -285,11 +288,57 @@ export class Player implements Actor, Wielder {
     return !!this.act && this.act.name !== 'hurt';
   }
   private do(name: Act['name'], dur: number, marks: Mark[] = []) {
+    this.dismount();
     this.release();
     this.turns = (this.turns + 1) % 1000;
     this.act = { name, t: 0, dur, e: 0 };
     this.marks = marks.sort((a, b) => a.t - b.t);
     this.art = null;
+  }
+  /** On the back of the spirit beast. Whatever else the body is asked to do, it does on its own feet. */
+  riding = false;
+  /** How far up on it the body is, and where its back was. */
+  private perch = 0;
+  private saddle = new THREE.Vector3();
+  mount() {
+    if (this.riding) return;
+    this.lower();
+    this.sit(false);
+    [this.riding, this.act, this.errand] = [true, null, null];
+    this.human.draw(false);
+    this.g.audio.play('jump');
+  }
+  dismount() {
+    if (!this.riding) return;
+    this.riding = false;
+    this.speed = Math.min(this.speed, 7);
+  }
+  /** Something to take, a few steps off. */
+  private errand: { at: THREE.Vector3; near: number; left: number; go: () => void } | null = null;
+  get toiling() {
+    return !!this.errand || (!!this.act && TAKING.test(this.act.name));
+  }
+  /**
+   * Walks up to something and takes it: `f` happens when the hand closes, `at` of the way through. On foot the whole body does it; from the air
+   * or the water it comes by qi. A step to anywhere else calls it off, unless the hand has closed already.
+   */
+  toil(name: Act['name'], to: THREE.Vector3, near: number, dur: number, at: number, f: () => void, begin?: () => void) {
+    if (this.mode === 'swim') this.do('cast', 0.55, [{ t: 0.5, f }]);
+    if (this.mode === 'swim') return begin?.();
+    if (this.mode !== 'ground') return f();
+    this.human.draw(false);
+    this.errand = {
+      at: to.clone(), near, left: 1.1, go: () => {
+        // Unlike an art that was paid for, this is lost when it is broken off early.
+        this.do(name, dur, [{ t: at, f: () => this.act === mine && mine!.t >= at && f() }]);
+        const mine = this.act;
+        begin?.();
+      },
+    };
+  }
+  /** Where the right hand is. */
+  hand(p: THREE.Vector3) {
+    return this.human.rig.bones.handR.localToWorld(p.set(0, -0.08, 0));
   }
   /** What the present movement will do, and when. */
   private marks: Mark[] = [];
@@ -424,6 +473,10 @@ export class Player implements Actor, Wielder {
 
   toggleFly() {
     const { g } = this;
+    if ((g.tower.on || g.ring.on) && this.mode !== 'fly') {
+      bus.emit('toast', g.ring.on ? 'Whoever flies has lost. That is the oldest rule of the ring' : 'The bells let nobody leave the ground here', 'warn');
+      return;
+    }
     if (this.canStep && this.mode !== 'fly') return this.step();
     if (this.mode === 'fly') {
       this.mode = 'air';
@@ -486,7 +539,7 @@ export class Player implements Actor, Wielder {
     const { g } = this;
     if (!this.alive) return;
     if (this.iframe > 0) {
-      if (this.dodgeCd > 0.42 && g.slow <= 0) {
+      if (this.readT > 0 && g.slow <= 0) {
         // The blow would have landed: reward the read.
         g.slow = 0.55;
         this.sure = true;
@@ -506,6 +559,7 @@ export class Player implements Actor, Wielder {
     if (g.state.blessed('blacktortoise')) dmg *= 0.9;
     if (g.state.hero.id === 'tiger') dmg *= 0.9;
     if (this.wards.iron > 0) dmg *= 0.6;
+    if (this.wards.still > 0) dmg *= 0.7;
     if (this.wards.bell > 0) {
       // The bell sounds, and little of it comes through.
       dmg *= 0.3;
@@ -561,7 +615,7 @@ export class Player implements Actor, Wielder {
     const { g, act, pos, human } = this;
     const duel = g.realm.duel;
     const flags = (human.drawn ? P.DRAWN : 0) | (g.tribulation.active ? P.STORM : 0) | (g.arts.giant ? P.DHARMA : 0) | (g.arts.slowing ? P.DOMAIN : 0) | (this.arrayT > 0 ? P.RING : 0)
-      | (g.realm.blood.intent ? P.WRATH : 0) | (this.slain ? P.SLAIN : 0) | (this.gone > 0 ? P.GONE : 0) | (this.lie > 0.5 ? P.LYING : 0) | (this.quick > 0.5 ? P.QUICK : 0);
+      | (g.realm.blood.intent ? P.WRATH : 0) | (this.riding ? P.RIDE : 0) | (this.slain ? P.SLAIN : 0) | (this.gone > 0 ? P.GONE : 0) | (this.lie > 0.5 ? P.LYING : 0) | (this.quick > 0.5 ? P.QUICK : 0);
     return [
       pos.x, pos.y, pos.z, this.yaw % (Math.PI * 2), P.MODES.indexOf(this.alive ? this.mode : 'dead'), this.speed, this.vel.y, clamp(duel ? duel.hp : g.state.s.hp / g.state.maxHp),
       act ? Math.max(0, P.ACTS.indexOf(act.name)) : 0, this.turns, act?.t ?? 0, act?.dur ?? 0, this.aimD, flags,
@@ -732,16 +786,24 @@ export class Player implements Actor, Wielder {
     this.caught = 0;
     this.wardT = -1;
     this.lock = null;
+    this.dismount();
+    const slayer = g.realm.on ? g.realm.blood.slayer() : '';
     if (g.tribulation.active) {
-      g.tribulation.fail();
-      return;
+      // Heaven spares whom it strikes down itself, but nobody who falls by another player's blade.
+      if (!slayer) return g.tribulation.fail();
+      g.tribulation.stop();
+    }
+    // A bout is over before anybody dies of it.
+    if (g.ring.on) {
+      if (!slayer) return g.ring.lose();
+      g.ring.stop();
     }
     if (g.state.blessed('vermilion') && g.state.s.play >= this.embers) return this.rekindle();
     g.state.s.hp = 0;
     this.alive = false;
     this.marks = [];
     // With somebody near who could help, there is time to wait for a hand.
-    this.slain = g.realm.on ? g.realm.blood.slayer() : '';
+    this.slain = slayer;
     this.helped = g.realm.on && !this.slain && g.realm.fellows.list.some((f) => f.alive && !f.away && f.far < 60);
     // In a war one is soon back on one's feet.
     this.war = !!this.slain && g.realm.wars.mine?.s === 'battle';
@@ -802,11 +864,14 @@ export class Player implements Actor, Wielder {
   }
   private respawn() {
     const { g } = this;
+    // Whoever falls in the court of bells wakes at the foot of the pagoda.
+    const bells = g.tower.on;
     let best = SHRINES[0];
     let bd = 1e9;
     for (const q of SHRINES) {
       if (!g.state.s.shrines.includes(q.id)) continue;
-      const d = Math.hypot(q.x - this.pos.x, q.z - this.pos.z) + (q.sky ? 400 : 0);
+      // One that floats far above does not count as near, and neither does the ground for whoever fell in the upper heavens.
+      const up = this.pos.y - (q.sky ?? 0), d = Math.hypot(q.x - this.pos.x, q.z - this.pos.z) + (q.sky ? (up < -60 ? 400 : 0) : up > 780 ? 900 : 0);
       if (d < bd) {
         bd = d;
         best = q;
@@ -816,7 +881,8 @@ export class Player implements Actor, Wielder {
     if (post) {
       this.teleport(post.x, post.z, post.y);
       g.realm.wars.face();
-    } else this.teleport(best.x + 2.6, best.z + 2.6, best.sky ? best.sky + 4 : 0);
+    } else if (bells) g.tower.leave(true);
+    else this.teleport(best.x + 2.6, best.z + 2.6, best.sky ? best.sky + 4 : 0);
     this.war = false;
     g.state.s.hp = g.state.maxHp * (post ? 1 : 0.7);
     this.spirit = g.state.maxSpirit;
@@ -852,14 +918,75 @@ export class Player implements Actor, Wielder {
     if (t) this.yaw = Math.atan2(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
     return t;
   }
+  /** The art that is at work just now, if it is one: what it lets fly, and what it leaves behind, goes on striking in its name. */
+  work: string | null = null;
+  /** How much of one's health the art at work has given back already. */
+  private drunk = 0;
+  /** Enemies an art has opened up, and until when. */
+  private opened = new WeakMap<Enemy, number>();
+  /** Does something later, in the name of the art that is at work now. */
+  carry<A extends unknown[], R>(f: (...a: A) => R): (...a: A) => R {
+    const { work } = this;
+    return work ? (...a) => this.inName(work, () => f(...a)) : f;
+  }
+  /** Does something in the name of an art. */
+  inName<R>(work: string, f: () => R) {
+    const was = this.work;
+    this.work = work;
+    try {
+      return f();
+    } finally {
+      this.work = was;
+    }
+  }
+  /** What an art costs, and how long it rests, the way it has been taught. */
+  costOf(k: { id: string; cost: number }) {
+    return Math.round(k.cost * (this.g.state.way(k.id) === 'light' ? 0.5 : 1));
+  }
+  restOf(k: { id: string; cd: number }) {
+    return k.cd * (this.g.state.way(k.id) === 'swift' ? 0.7 : 1);
+  }
+  /** How many times as long as others the art at work goes on. */
+  get lasting() {
+    return this.work && this.g.state.way(this.work) === 'long' ? 1.5 : 1;
+  }
+  /** What the way of an art adds to a blow before it lands. */
+  private edge(e: Enemy, way: Way | null) {
+    const open = (this.opened.get(e) ?? 0) > this.g.time ? 1.15 : 1;
+    return open * (way === 'keen' ? 1.3 : way === 'crush' && e.boss ? 1.45 : way === 'mercy' && e.hp < e.maxHp / 3 ? 1.8 : 1);
+  }
+  /** And what it does once the blow has landed. */
+  private after(e: Enemy, way: Way, dmg: number) {
+    const { g } = this;
+    if (way === 'drain' && this.drunk < 0.119) {
+      this.drunk += 0.02;
+      this.bless('heal', 0.02);
+    }
+    if (way === 'surge' && e.dead) {
+      const i = artsOf(this.human.arm ?? 'sword').findIndex((k) => k.id === this.work);
+      if (i >= 0) this.cds[i] = Math.max(0, this.cds[i] - 3);
+    }
+    if (e.dead) return;
+    if (way === 'frost') e.chill(e.boss ? 0.8 : 0.6, 3);
+    if (way === 'mark') this.opened.set(e, g.time + 6);
+    const again = (sec: number, k: number, color: string) => g.later(sec, () => {
+      if (e.dead) return;
+      e.hurt(dmg * k, this.pos, false);
+      g.vfx.burst(e.center(new THREE.Vector3()), color, { n: 7, speed: 3, up: 1.5, size: 0.2, life: 0.45 });
+    });
+    if (way === 'burn') for (let i = 1; i < 4; i++) again(i * 0.7, 0.11, '#ff9a4a');
+    if (way === 'echo' && rnd.chance(0.25)) again(0.14, 1, '#e6f2ff');
+  }
   /** Damage one enemy with crit, numbers and feedback. */
   strike(e: Enemy, mult: number, heavy = false, way?: THREE.Vector3) {
     const { g } = this;
+    const taught = this.work ? g.state.way(this.work) : null;
     const crit = this.sure || rnd.chance(g.state.crit);
-    const might = (this.wards.might > 0 ? 1.25 : 1) * (g.state.hero.id === 'falcon' && e.pos.distanceTo(this.pos) > 9 ? 1.18 : 1);
+    const might = this.edge(e, taught) * (this.wards.might > 0 ? 1.25 : 1) * (g.state.hero.id === 'falcon' && e.pos.distanceTo(this.pos) > 9 ? 1.18 : 1);
     const dmg = g.state.atk * mult * might * rnd.range(0.92, 1.08) * (crit ? 2 : 1);
     this.calm = 0;
     e.hurt(dmg, this.pos, crit, heavy, way);
+    if (taught) this.after(e, taught, dmg);
     if (e.dead && g.state.hero.id === 'ember') this.bless('heal', 0.05);
     if (crit) {
       this.sure = false;
@@ -933,7 +1060,7 @@ export class Player implements Actor, Wielder {
       return;
     }
     if (this.cds[i] > 0 || !this.alive) return;
-    if (this.spirit < k.cost) {
+    if (this.spirit < this.costOf(k)) {
       bus.emit('toast', 'Not enough spirit', 'warn');
       g.audio.play('deny');
       return;
@@ -943,8 +1070,11 @@ export class Player implements Actor, Wielder {
       return;
     }
     if (this.mode === 'sit') this.sit(false);
-    this.spirit -= k.cost;
-    this.cds[i] = k.cd;
+    this.spirit -= this.costOf(k);
+    this.cds[i] = this.restOf(k);
+    this.work = k.id;
+    this.drunk = 0;
+    if (g.state.way(k.id) === 'guard') this.bless('still', 4);
     this.calm = Math.min(this.calm, 1);
     this.human.draw(true);
     const col = this.hue;
@@ -1008,16 +1138,16 @@ export class Player implements Actor, Wielder {
       marks.push({ t: 0.22, f: () => {
         g.audio.play('rain');
         let n = 0;
-        stroke.rain(at, 5, 20, col, (art.at - 0.22) * art.dur, (p) => {
+        stroke.rain(at, 5, 20, col, (art.at - 0.22) * art.dur, this.carry((p) => {
           if (n++ % 5 === 2) stroke.crater(p, 1.7, col, 1.1);
           g.vfx.burst(p, col, { n: 7, speed: 6, up: 3, size: 0.22, life: 0.4 });
           for (const e of g.enemies.within(p, 1.9)) this.strike(e, 0.54);
           g.shake = Math.max(g.shake, 0.1);
-        });
+        }));
       } }, { t: art.at, f: () => jolt(0.7) });
     } else if (k.id === 'array') {
       marks.push({ t: 0, f: () => stroke.sigil(floor().setY(A.y + 0.12).clone(), 2.9, col, art.dur + 0.5, undefined, (p) => p.copy(floor().setY(A.y + 0.12))) }, { t: art.at, f: () => {
-        this.arrayT = 10;
+        this.arrayT = this.arrayFull = 10 * this.lasting;
         g.audio.play('array');
         jolt(0.8);
         g.vfx.ring(A.copy(this.pos).setY(this.pos.y + 0.8), col, 4.5, 0.5);
@@ -1028,7 +1158,7 @@ export class Player implements Actor, Wielder {
       marks.push({ t: 0, f: () => {
         g.audio.play('dharma');
         const { yaw } = this;
-        stroke.palm(at, yaw, 6.4, '#ffbf45', art.at * art.dur, () => {
+        stroke.palm(at, yaw, 6.4, '#ffbf45', art.at * art.dur, this.carry(() => {
           g.audio.play('palm');
           g.shake = Math.max(g.shake, 1);
           g.hitstop = 0.09;
@@ -1039,7 +1169,7 @@ export class Player implements Actor, Wielder {
           g.vfx.ring(A.copy(at).setY(at.y + 0.4), '#ffd98a', 17, 0.8);
           g.vfx.burst(at, '#ffd98a', { n: 60, speed: 15, up: 6, size: 0.45, life: 0.9, spread: 5 });
           for (const e of g.enemies.within(at, 9.4)) this.strike(e, 6.5, true);
-        });
+        }));
       } });
     } else if (k.id === 'heaven') {
       // The great sword keeps its own time, and the hero's arms follow it.
@@ -1090,7 +1220,8 @@ export class Player implements Actor, Wielder {
         g.arts.cast(k.id, t);
       } });
     }
-    this.do(art.act, art.dur, marks);
+    this.do(art.act, art.dur, marks.map((m) => ({ ...m, f: this.carry(m.f) })));
+    this.work = null;
     this.art = art;
     bus.emit('cast', k.id);
   }
@@ -1110,6 +1241,7 @@ export class Player implements Actor, Wielder {
       this.vel.copy(this.dashV).multiplyScalar(0.7);
       this.dashT = 0.34;
       this.dodgeCd = 0.8;
+      this.readT = READ;
       this.iframe = 0.36;
       this.sprint = 2;
       this.quick = this.lie = 1;
@@ -1124,6 +1256,7 @@ export class Player implements Actor, Wielder {
       this.dashV.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)).multiplyScalar(62);
       this.dashT = this.gone = 0.12;
       this.dodgeCd = hero.id === 'blade' ? 0.46 : 0.62;
+      this.readT = READ;
       this.iframe = 0.36;
       this.hits = 9;
       this.act = null;
@@ -1134,6 +1267,7 @@ export class Player implements Actor, Wielder {
     if (this.mode === 'fly') this.dashV.y = this.vel.y * 0.5;
     this.dashT = 0.24;
     this.dodgeCd = hero.id === 'blade' ? 0.54 : 0.75;
+    this.readT = READ;
     this.iframe = 0.36;
     this.do('dodge', 0.32);
     this.hits = 9;
@@ -1154,9 +1288,10 @@ export class Player implements Actor, Wielder {
     this.stepCd = Math.max(0, this.stepCd - dt);
     if (this.gone > 0 && (this.gone -= dt) <= 0) this.arrive();
     this.dodgeCd = Math.max(0, this.dodgeCd - dt);
+    this.readT = Math.max(0, this.readT - dt);
     this.iframe = Math.max(0, this.iframe - dt);
     this.caught = Math.max(0, this.caught - dt);
-    for (const k of ['iron', 'bell', 'might'] as const) this.wards[k] = this.alive ? Math.max(0, this.wards[k] - dt) : 0;
+    for (const k of ['iron', 'bell', 'might', 'still'] as const) this.wards[k] = this.alive ? Math.max(0, this.wards[k] - dt) : 0;
     this.comboT = Math.max(0, this.comboT - dt);
     this.wardOld += dt;
     this.wardCd = Math.max(0, this.wardCd - dt);
@@ -1185,12 +1320,30 @@ export class Player implements Actor, Wielder {
     // Recovery: quick once a fight has ended, and quickest up to the chin in hot water.
     if (this.calm > 5) s.hp = Math.min(state.maxHp, s.hp + state.maxHp * 0.025 * dt * (bathAt(this.pos) ? 7 : this.mode === 'sit' ? 3 : 1));
     if (state.boon('shen') && this.calm < 5) s.hp = Math.min(state.maxHp, s.hp + state.maxHp * 0.008 * dt);
-    this.spirit = Math.min(state.maxSpirit, this.spirit + (this.mode === 'sit' ? 18 : this.mode === 'fly' ? 0 : 5 + state.level * 0.35) * (state.blessed('azuredragon') ? 1.4 : 1) * (state.hero.id === 'moon' ? 1.35 : 1) * dt);
+    this.spirit = Math.min(state.maxSpirit, this.spirit + (this.mode === 'sit' ? 18 : this.mode === 'fly' ? 0 : 5 + state.level * 0.35) * (state.blessed('azuredragon') ? 1.4 : 1) * (state.hero.id === 'moon' ? 1.35 : 1) * (state.gift('river') ? 1.15 : 1) * dt);
 
     const cy = g.cam.yaw;
-    const mx = Math.sin(cy) * input.my - Math.cos(cy) * input.mx;
-    const mz = Math.cos(cy) * input.my + Math.sin(cy) * input.mx;
-    const mag = this.caught > 0 ? 0 : Math.min(1, Math.hypot(mx, mz));
+    let mx = Math.sin(cy) * input.my - Math.cos(cy) * input.mx;
+    let mz = Math.cos(cy) * input.my + Math.sin(cy) * input.mx;
+    let mag = this.caught > 0 ? 0 : Math.min(1, Math.hypot(mx, mz));
+    const { errand } = this;
+    if (errand) {
+      A.copy(errand.at).sub(this.pos);
+      const d = Math.hypot(A.x, A.z);
+      errand.left -= dt;
+      if (mag > 0.2 || this.mode !== 'ground' || (this.act && !/^(bow|wave)$/.test(this.act.name))) this.errand = null;
+      else if (d > errand.near + 0.06 && errand.left > 0) [mx, mz, mag] = [(A.x / d) * 0.55, (A.z / d) * 0.55, 0.55];
+      else {
+        this.errand = null;
+        if (d > 0.05) this.yaw = Math.atan2(A.x, A.z);
+        // Too close to bend down: the step back is part of the movement.
+        const back = Math.min(0.9, errand.near - d);
+        const [bx, bz] = [this.pos.x - Math.sin(this.yaw) * back, this.pos.z - Math.cos(this.yaw) * back];
+        // Never over an edge.
+        if (back > 0.1 && Math.abs(world.ground(bx, bz, this.pos.y + 0.6) - this.pos.y) < 0.5) this.vel.set(-Math.sin(this.yaw) * back * 15, this.vel.y, -Math.cos(this.yaw) * back * 15);
+        errand.go();
+      }
+    }
 
     if (this.mode === 'sit') {
       this.sitTime += dt;
@@ -1206,6 +1359,8 @@ export class Player implements Actor, Wielder {
       this.keep -= dt;
       if (this.held && (this.keep > 0.29 - dt || this.keep <= 0)) this.step();
     }
+    if (input.take('ride')) g.pets.ride();
+    if (this.riding && ((this.mode !== 'ground' && this.mode !== 'air') || this.errand || g.ui.talking || g.tower.on || g.ring.on)) this.dismount();
     if (input.take('lock')) {
       this.lock = this.lock ? null : this.seek();
       g.audio.play(this.lock ? 'ui' : 'deny');
@@ -1241,8 +1396,8 @@ export class Player implements Actor, Wielder {
     const click = input.take('attack');
     const want = click || input.held.has('attack');
     const swinging = this.act && this.act.name.startsWith('slash');
-    if (this.act && mag > 0.2 && /^(bow|wave)$/.test(this.act.name)) this.act = null;
-    const loose = !this.act || /^(dodge|guard|parry|bow|wave)$/.test(this.act.name);
+    if (this.act && mag > 0.2 && IDLE.test(this.act.name)) this.act = null;
+    const loose = !this.act || /^(dodge|guard|parry)$/.test(this.act.name) || IDLE.test(this.act.name);
     const flier = this.foe(12)?.def.flying;
     this.fireT = Math.max(0, this.fireT - dt);
     if (this.mode === 'fly' || this.mode === 'swim') {
@@ -1347,7 +1502,7 @@ export class Player implements Actor, Wielder {
       this.arrayT -= dt;
       this.arrayHit -= dt;
       const t = this.arrayT * 1.9;
-      const on = smooth(0, 0.4, this.arrayT) * smooth(10, 9.5, this.arrayT);
+      const on = smooth(0, 0.4, this.arrayT) * smooth(this.arrayFull, this.arrayFull - 0.5, this.arrayT);
       this.arraySwords.forEach((m, i) => {
         const a = t + (i / this.arraySwords.length) * Math.PI * 2;
         this.stab[i] = Math.max(0, this.stab[i] - dt / 0.46);
@@ -1367,7 +1522,7 @@ export class Player implements Actor, Wielder {
       if (this.arrayHit <= 0) {
         this.arrayHit = 0.36;
         for (const e of g.enemies.within(A.copy(this.pos).setY(this.pos.y + 1), 3.4)) {
-          this.strike(e, 0.55);
+          this.inName('array', () => this.strike(e, 0.55));
           // Whichever sword is nearest does it.
           const at = Math.atan2(e.pos.z - this.pos.z, e.pos.x - this.pos.x), n = this.arraySwords.length;
           const i = ((Math.round(((at - t) / (Math.PI * 2)) * n) % n) + n) % n;
@@ -1383,11 +1538,20 @@ export class Player implements Actor, Wielder {
     }
     this.target = this.lock ?? g.enemies.pick(this.pos, this.aloft ? g.cam.yaw : this.yaw, this.aloft ? 42 : this.canStep ? 24 : 18);
 
+    this.show(dt);
+  }
+  /** Only the body, while everything else stands still: it may be asked to pose. */
+  hold(dt: number) {
+    this.show(dt);
+  }
+  private show(dt: number) {
+    const { g } = this;
     // Standing on nothing looks like standing.
     const hover = this.mode === 'void';
+    const pose = g.photo.pose;
     const { jolt } = this.human.rig;
     jolt.off();
-    this.human.animate(dt, { mode: this.mode === 'void' ? 'ground' : this.mode, speed: this.speed, vy: hover ? 0 : this.vel.y, whirl: this.whirl, act: this.act, ground: hover ? this.level : this.under, swim: { lie: this.lie, ph: this.stroke, quick: this.quick } });
+    this.human.animate(dt, { mode: this.riding ? 'ride' : pose ? pose.mode : this.mode === 'void' ? 'ground' : this.mode, speed: pose ? 0 : this.speed, vy: hover ? 0 : this.vel.y, whirl: this.whirl, act: pose ? pose.act : this.act, ground: hover ? this.level : this.under, swim: { lie: this.lie, ph: this.stroke, quick: this.quick } });
     jolt.put(g.raw, 0);
     this.place(dt);
   }
@@ -1460,19 +1624,22 @@ export class Player implements Actor, Wielder {
     const grounded = this.mode === 'ground' || this.mode === 'sit';
     // Running flat out for a moment breaks into a cloud-stepping sprint.
     this.sprint = mag > 0.9 && this.calm > 2 && !this.busy ? this.sprint + dt : 0;
+    const { riding } = this;
     // From Foundation Establishment on, such a runner does not break the surface of water, as long as the spirit lasts.
-    this.wade = !(state.s.realm > 0 && this.sprint > 0.7 && this.spirit > 1);
-    const top = (this.sprint > 0.7 ? 11.5 + state.s.realm * 1.2 : 6.6) * (state.hero.id === 'blade' ? 1.12 : 1) * (this.wade ? 1 - 0.45 * clamp(this.wet / 1.3) : 1);
+    this.wade = riding || !(state.s.realm > 0 && this.sprint > 0.7 && this.spirit > 1);
+    const run = riding ? Math.min(23, 15 + state.s.realm * 1.4) * (g.pets.def?.pace ?? 1) : this.sprint > 0.7 ? 11.5 + state.s.realm * 1.2 : 6.6;
+    const top = run * (state.hero.id === 'blade' ? 1.12 : 1) * (state.gift('feet') ? 1.1 : 1) * (this.wade ? 1 - 0.45 * clamp(this.wet / 1.3) : 1);
     const slow = this.guarding ? 0.4 : this.act && this.act.name !== 'dodge' && this.act.name !== 'hurt' ? (this.human.arm && RANGED.has(this.human.arm) && !this.art ? 0.5 : 0.22) : 1;
     const stoops = this.act?.name === 'stoop';
     if (this.mode === 'sit') mag = 0;
     const glide = this.mode === 'glide';
     const tx = mx * (glide ? 11 : top) * slow;
     const tz = mz * (glide ? 11 : top) * slow;
-    const k = grounded ? (mag > 0.1 ? 11 : 15) : glide ? 2.6 : 4;
+    // A big animal needs a moment to get going, and to come round.
+    const k = riding ? (grounded ? (mag > 0.1 ? 3.4 : 4.6) : 1.2) : grounded ? (mag > 0.1 ? 11 : 15) : glide ? 2.6 : 4;
     this.vel.x = damp(this.vel.x, tx, k, dt);
     this.vel.z = damp(this.vel.z, tz, k, dt);
-    this.look(mx, mz, mag, 13, dt);
+    this.look(mx, mz, mag, riding ? 5.5 : 13, dt);
     if (g.cam.talk && this.mode === 'ground') {
       // Face to face, and not nose to nose.
       g.cam.talk.getWorldPosition(A).sub(this.pos);
@@ -1481,9 +1648,9 @@ export class Player implements Actor, Wielder {
       if (Math.hypot(A.x, A.z) < APART) [this.vel.x, this.vel.z] = [-Math.sin(to) * 1.2, -Math.cos(to) * 1.2];
     }
 
-    if (this.mode !== 'sit' && !stoops && (grounded || this.jumps < 2) && input.take('jump')) {
+    if (this.mode !== 'sit' && !stoops && (grounded || (this.jumps < 2 && !riding)) && input.take('jump')) {
       if (grounded) {
-        this.vel.y = 9.6;
+        this.vel.y = riding ? 11.4 : 9.6;
         this.mode = 'air';
         this.jumps = 1;
         g.audio.play('jump');
@@ -1509,7 +1676,7 @@ export class Player implements Actor, Wielder {
         [this.vel.x, this.vel.z] = d > 0.01 ? [(dx / d) * v, (dz / d) * v] : [0, 0];
       }
     } else if (this.mode === 'air' || this.mode === 'glide') {
-      this.mode = input.held.has('jump') && this.vel.y < 0 && this.jumps >= 1 ? 'glide' : 'air';
+      this.mode = input.held.has('jump') && this.vel.y < 0 && this.jumps >= 1 && !riding ? 'glide' : 'air';
       this.vel.y -= (this.mode === 'glide' ? 10 : 25) * dt;
       if (this.mode === 'glide') this.vel.y = Math.max(this.vel.y, -2.1);
       if (this.lifted && !g.tribulation.active) {
@@ -1546,7 +1713,7 @@ export class Player implements Actor, Wielder {
       return true;
     };
     if (len > 0 && !tryMove(dx, dz) && !tryMove(dx, 0)) tryMove(0, dz);
-    world.collide(this.pos, this.radius);
+    world.collide(this.pos, riding ? 0.6 : this.radius);
     if (this.gone <= 0) g.enemies.push(this.pos, this.radius);
     const h = world.ground(this.pos.x, this.pos.z, Math.max(this.pos.y, y0) + 0.1, this.wade);
     const wet = world.onWater;
@@ -1920,7 +2087,7 @@ export class Player implements Actor, Wielder {
         bus.emit('toast', 'Your spirit is spent. Hold jump to glide down', 'warn');
         return;
       }
-    } else this.spirit = Math.min(state.maxSpirit, this.spirit + 3 * (state.blessed('azuredragon') ? 1.4 : 1) * (state.hero.id === 'moon' ? 1.35 : 1) * dt);
+    } else this.spirit = Math.min(state.maxSpirit, this.spirit + 3 * (state.blessed('azuredragon') ? 1.4 : 1) * (state.hero.id === 'moon' ? 1.35 : 1) * (state.gift('river') ? 1.15 : 1) * dt);
     const top = this.flySpeed;
     // Flying follows the eye: look up to climb, down to dive.
     const climb = -Math.sin(g.cam.pitch - 0.2) * input.my;
@@ -2005,7 +2172,7 @@ export class Player implements Actor, Wielder {
     const swim = this.mode === 'swim';
     if (!fly && !swim) this.bank = damp(this.bank, 0, 8, dt);
     q.position.copy(this.pos);
-    q.visible = this.gone <= 0;
+    q.visible = this.gone <= 0 && !this.g.photo.hide;
     q.rotation.order = 'YXZ';
     const pitch = fly ? clamp(-this.vel.y / Math.max(20, this.flySpeed), -0.6, 0.6) * 0.75 : swim ? this.tilt : 0;
     q.rotation.set(lerp(q.rotation.x, pitch, 1 - Math.exp(-(swim ? 5 : 7) * dt)), this.facing.to(this.yaw, 26, 26, dt) + turnOf(this.human.arm ?? 'sword', this.act?.name, this.act?.t ?? 0) + whirlOf(this.whirl), this.bank);
@@ -2017,6 +2184,16 @@ export class Player implements Actor, Wielder {
       q.position.y += (0.95 - A.y) * this.afloat;
       q.position.z -= A.z * this.afloat;
     }
+    const beast = this.riding ? this.g.pets.carry(dt, this.pos, q.rotation.y, this.speed, this.mode === 'air') : null;
+    // Its body may still be on the way, or gone.
+    if (this.riding && !beast) this.dismount();
+    this.perch = damp(this.perch, beast ? 1 : 0, 11, dt);
+    if (beast) {
+      q.rotation.x = beast.lean * 0.55;
+      // One sits on the bones below the hips.
+      this.saddle.copy(this.human.rig.bones.hips.position).sub(D.set(0, 0.1, 0)).applyEuler(q.rotation).negate().add(beast.seat).sub(this.pos);
+    }
+    if (this.perch > 0.01) q.position.addScaledVector(this.saddle, this.perch);
     q.updateMatrixWorld(true);
     const { act, art } = this;
     this.aura.update(dt, { name: act?.name, t: act?.t ?? 1, at: art?.at, held: art?.from === 'blade' || art?.from === 'hand', ride: fly ? this.speed : 0 });
@@ -2074,6 +2251,8 @@ export class CamRig {
   private wide = 58;
   /** In a fight the eye stands a little to the right of the hero, so that whoever is in front of him can be seen. */
   private beside = 0;
+  /** How far the eye has risen with somebody on the back of a beast. */
+  private mount = 0;
   /** How far the mouse has just been flicked, to look to another enemy. */
   private flick = 0;
   private flicked = 0;
@@ -2153,9 +2332,10 @@ export class CamRig {
     const portrait = cam.aspect < 1;
     const swim = p.mode === 'swim';
     this.stageT -= dt;
-    const want = this.dist + (this.stageT > 0 ? this.stageK : 0) + (g.arts.giant ? 4 : 0) + (p.mode === 'fly' ? 2.4 : fly ? 1.4 : 0) + 1.1 * this.beside + (p.mode === 'sit' ? -1.2 : 0) + (swim ? 0.6 : 0) + (portrait ? 1.2 : 0) + g.enemies.bossNear * 2.5;
+    const want = this.dist + (this.stageT > 0 ? this.stageK : 0) + (g.arts.giant ? 4 : 0) + (p.mode === 'fly' ? 2.4 : fly ? 1.4 : 0) + 1.1 * this.beside + (p.mode === 'sit' ? -1.2 : 0) + (swim ? 0.6 : 0) + 2.1 * this.mount + (portrait ? 1.2 : 0) + g.enemies.bossNear * 2.5;
     this.d = this.hard ? want : damp(this.d, want, 3, dt);
-    A.copy(p.pos).setY(p.pos.y + (p.mode === 'sit' ? 0.9 : swim ? 1.15 : 1.5));
+    this.mount = damp(this.mount, p.riding ? 1 : 0, 4, dt);
+    A.copy(p.pos).setY(p.pos.y + (p.mode === 'sit' ? 0.9 : swim ? 1.15 : 1.5) + 0.95 * this.mount);
     if (this.hard) this.focus.copy(A);
     else {
       this.focus.x = damp(this.focus.x, A.x, fly || this.punch > 0 ? 14 : 17, dt);

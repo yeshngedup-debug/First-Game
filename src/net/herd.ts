@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { bus } from '../core/state';
 import { rnd, Rng, TAU } from '../core/math';
 import { BOSSES, type Boss } from '../data/content';
+import { LAIR } from '../data/week';
 import type { Game } from '../game';
 import type { Enemy, Row } from '../systems/enemies';
 import { HOME, SHRINES, SECT, TOWN, VILLAGE } from '../world/layout';
@@ -48,6 +49,7 @@ export class Herd {
   /** Through the gate, for the first time or again: who moves what is not known yet. */
   renew(rift: RiftNow | null) {
     this.first = rift;
+    this.g.tower?.again();
     this.asked = '';
     this.scan = 0;
     for (const q of this.packs.values()) [q.told, q.by] = [false, 0];
@@ -60,6 +62,10 @@ export class Herd {
       this.take(q);
     }
     this.blows.clear();
+  }
+  /** Asks once more for what is near: the realm may have refused it, and think otherwise now. */
+  ask() {
+    this.asked = '';
   }
   /** Out of the world. */
   none() {
@@ -114,12 +120,15 @@ export class Herd {
     const { g } = this;
     const p = g.player.pos;
     const out: string[] = [];
-    const near = (id: string, x: number, z: number, a = NEAR, b = FAR) => {
-      if (Math.hypot(x - p.x, z - p.z) < (this.packs.has(id) ? b : a)) out.push(id);
+    const near = (id: string, x: number, z: number, a = NEAR, b = FAR, y = p.y) => {
+      if (Math.hypot(x - p.x, z - p.z, y - p.y) < (this.packs.has(id) ? b : a)) out.push(id);
     };
     if (!g.started) return out;
+    if (g.tower.pack) out.push(g.tower.pack);
     // Beasts keep away from ground that a sect has settled.
-    g.enemies.camps.forEach((c, i) => !g.world.landAt(c.x, c.z, 104) && near(`c${i}`, c.x, c.z));
+    g.enemies.camps.forEach((c, i) => !g.world.landAt(c.x, c.z, 104) && near(`c${i}`, c.x, c.z, NEAR, FAR, c.sky));
+    const w = g.week?.lair;
+    if (w) near(w, LAIR.x, LAIR.z, 230, 270);
     const { sect } = g.realm.me;
     if (sect && g.sect.at) near(`s${sect.id}`, HOME.x, HOME.z, 170, 190);
     if (this.rift.now) near(`e${this.rift.now.id}`, this.rift.at.x, this.rift.at.z, 170, 200);
@@ -144,7 +153,7 @@ export class Herd {
         g.realm.send({ t: 'near', g: want });
       }
       // What was here before the gate opened belongs to nobody.
-      for (const e of [...g.enemies.list]) if (!e.pack && !e.dead) g.enemies.drop(e);
+      for (const e of [...g.enemies.list]) if (!e.pack && !e.own && !e.dead) g.enemies.drop(e);
       const now = clock();
       for (const e of [...g.enemies.list]) if (e.far && !e.dead && now - e.told > (e.net ? 0.9 : 3)) g.enemies.drop(e);
     }

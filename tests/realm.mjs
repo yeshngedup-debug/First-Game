@@ -40,8 +40,12 @@ class Player {
   }
   async open() {
     this.browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', '--mute-audio'] });
-    const ctx = await this.browser.newContext({ serviceWorkers: 'block', viewport: { width: 1024, height: 576 } });
-    this.page = await ctx.newPage();
+    this.ctx = await this.browser.newContext({ serviceWorkers: 'block', viewport: { width: 1024, height: 576 } });
+    await this.window();
+  }
+  /** Another window of the same browser. From here on it is the one that is played in. */
+  async window() {
+    this.page = await this.ctx.newPage();
     this.page.setDefaultTimeout(15000);
     this.page.on('console', (m) => m.type() === 'error' && errors.push(`${this.name}: ${m.text().slice(0, 400)}`));
     this.page.on('pageerror', (e) => errors.push(`${this.name}: ${(e.stack || e.message).slice(0, 600)}`));
@@ -290,7 +294,7 @@ try {
   await wait(400);
   await meet();
   await both((p) => p.key('KeyC'));
-  ok('side by side they draw in more qi', await wei.until(() => game.meditation.sources().some((q) => /Dao|together/i.test(q[0])), null, 5000), await wei.run(() => game.meditation.sources()));
+  ok('side by side they draw in more qi', await wei.until(() => game.meditation.sources().some((q) => q[0] === 'Two breaths as one'), null, 5000), await wei.run(() => game.meditation.sources()));
   await both((p) => p.key('KeyC'));
   await both((p) => p.until(() => game.player.mode === 'ground'));
 
@@ -402,6 +406,199 @@ try {
   const now = await goods();
   ok('after loading the page again everything is where it was', now[0] === had[0] && now[1] >= had[1] && now[2] >= had[2], [had, now]);
 
+  part('Goods change hands only once');
+  // What the realm would hand to a second window. Nobody but the players themselves touches their lotus blossoms.
+  const kept = (n) => realm.shelf.saves.read(n)?.items ?? {};
+  const her = await lan.run(() => game.realm.me.id);
+  await both((p) => p.run(() => {
+    game.state.s.items.lotus = 0;
+    game.state.save();
+  }));
+  await wei.run(() => {
+    game.state.add('lotus', 100, true);
+    game.state.save();
+  });
+  await wei.until(() => game.realm.live);
+  const blossoms = () => Promise.all([wei, lan].map((p) => p.run(() => game.state.count('lotus'))));
+  await wei.run((n) => game.realm.give(n, 'lotus', 40), her);
+  ok('a gift arrives', await lan.until(() => game.state.count('lotus') === 40), await blossoms());
+  ok('and the realm knows at once that the giver has it no more', kept(id).lotus === 60, kept(id).lotus);
+
+  // The way it was once copied: a second window, opened straight after the gift.
+  const first = wei.page;
+  await wei.window();
+  await wei.page.click('.way.go');
+  await wei.inside();
+  const after = await blossoms();
+  ok('a second window does not bring a gift back', after[0] === 60 && after[1] === 40, after);
+  ok('and the first window is out', await first.waitForFunction(() => game.realm.state === 'over', null, { timeout: 5000 }).then(() => true, () => false));
+  await first.close();
+
+  // A window that was cut off went on with the full bag, and was played for longer than the one that traded.
+  await wei.run((n) => {
+    const old = structuredClone(game.state.s);
+    game.realm.give(n, 'lotus', 10);
+    game.state.lock();
+    localStorage.setItem('ninefold-soul-' + game.realm.me.id, JSON.stringify({ ...old, t: Date.now() + 60_000 }));
+  }, her);
+  await lan.until(() => game.state.count('lotus') === 50);
+  await wei.page.reload();
+  await wei.page.waitForSelector('.way.go', { timeout: 60000 });
+  await wei.page.click('.way.go');
+  await wei.inside();
+  const late = await blossoms();
+  ok('nor does an outdated copy of the journey', late[0] === 50 && late[1] === 50, late);
+
+  await wei.run(() => {
+    const page = document.createElement('div');
+    page.innerHTML = '<input data-f="n" value="20"><input data-f="price" value="30">';
+    game.ui.society.act('wares', 'lotus', 0, page);
+    game.ui.society.act('setout', '', 0, page);
+  });
+  ok('goods on a stall are out of the bag', (await wei.until(() => game.realm.stalls?.length === 1)) && kept(id).lotus === 30, kept(id).lotus);
+  await lan.run(() => {
+    game.state.s.items.stone = 5000;
+    game.state.save();
+    game.realm.send({ t: 'stalls' });
+  });
+  await lan.until(() => game.realm.stalls?.length === 1);
+  await lan.run(() => game.ui.society.act('take', '', game.realm.stalls[0].id, document.body));
+  // A few stones may come in from the work of the disciples in the same moment.
+  ok('whoever buys them has paid', (await lan.until(() => game.state.count('lotus') === 70)) && kept(her).stone < 5000 && kept(her).lotus === 70, kept(her));
+  await wei.run(() => game.ui.society.act('donate', 'lotus', 5, document.body));
+  ok('and what lies in the sect chest is in nobody\'s bag', (await wei.until(() => game.realm.sect?.chest.lotus === 5)) && kept(id).lotus === 25, kept(id).lotus);
+  await wei.run((n) => game.realm.give(n, 'lotus', 26), her);
+  await wait(400);
+  const none = await blossoms();
+  ok('nobody gives what they do not have', none[0] === 25 && none[1] === 70, none);
+
+  part('Spirit beasts, jobs, pictures, and the Frozen Pagoda');
+  await wei.run(async () => {
+    const g = game, s = g.state.s;
+    s.realm = Math.max(s.realm, 1);
+    s.hp = g.state.maxHp;
+    g.pets.hatch('wolf');
+    s.beasts.wolf.grown = 100;
+    s.stone = 0;
+    g.state.save();
+  });
+  await meet();
+  const wolf = (f) => lan.until(f, null, 20000);
+  ok('one sees the beast that walks beside the other', await wolf(() => { const f = game.realm.fellows.list[0]; return f.card.beast === 'wolf100' && f.steed?.shown && f.steed.pos.distanceTo(f.pos) < 9; }), await lan.run(() => game.realm.fellows.list[0]?.card));
+  await wei.until(() => game.pets.steed?.shown, null, 20000);
+  await wei.run(() => { game.player.calm = 9; });
+  await wei.key('KeyL');
+  ok('and sees them up on its back', (await wei.until(() => game.player.riding)) && (await wolf(() => { const f = game.realm.fellows.list[0]; return f.rides && f.steed?.shown && f.human.group.position.distanceTo(f.steed.seat) < 1.6; })));
+  const run0 = await wei.run(() => game.player.pos.toArray());
+  await wei.page.keyboard.down('KeyW');
+  await wait(1500);
+  await wei.page.keyboard.up('KeyW');
+  ok('and riding off', await wolf((q) => 1) && (await lan.until((q) => Math.hypot(game.realm.fellows.list[0].pos.x - q[0], game.realm.fellows.list[0].pos.z - q[2]) > 6, run0)));
+  await wei.key('KeyL');
+  ok('until they get off again', await lan.until(() => !game.realm.fellows.list[0].rides));
+
+  const fame = () => [...realm.sects.values()].find((q) => q.name === 'Azure Peak Sect').renown;
+  await wei.until(() => game.board.tasks.length === 3, null, 5000);
+  const fame0 = fame();
+  await wei.run(() => { for (const q of game.board.tasks) if (!q.done) game.board.finish(q); });
+  ok('jobs off the board raise the good name of the sect for both', (await both((p) => p.until((n) => game.state.s.sect.renown >= n, fame0 + 15))).every(Boolean) && fame() === fame0 + 15, [fame0, fame()]);
+
+  await wei.run(() => { game.player.calm = 9; });
+  await wei.key('KeyI');
+  ok('one may take a picture while the world goes on', await wei.until(() => game.photo.on));
+  await wei.run(() => { const i = document.querySelector('[data-k=hour]'); i.value = 0.8; i.oninput(); });
+  await wait(300);
+  await wei.run(() => { game.player.iframe = 0; game.player.hurt(1, game.player.pos.clone().setX(game.player.pos.x + 1)); });
+  ok('a blow ends that at once, and the hour is that of the world again', (await wei.until(() => !game.photo.on && game.input.enabled)) && (await wei.until(() => Math.abs(game.sky.time - game.realm.day) < 0.01)), await wei.run(() => [game.photo.on, game.input.enabled, game.sky.time, game.realm.day, game.player.calm, game.player.alive, game.player.iframe]));
+
+  await both((p) => p.run((d) => { game.state.s.realm = Math.max(game.state.s.realm, 1); game.state.s.tower = 0; game.state.s.hp = game.state.maxHp; game.player.iframe = 1e9; game.player.teleport(58 + d, -456); }, p === wei ? 0 : 2));
+  await both((p) => p.run(() => game.enemies.bring(['wolf', 'boar', 'fox', 'tiger'])));
+  await wei.until(() => /Ring the bells/.test(document.querySelector('.hud').innerText));
+  await wei.key('KeyE');
+  await wei.page.click('[data-a=climb]');
+  ok('one rings, and the friend hears of it', (await wei.until(() => game.tower.on && game.player.pos.y > 500)) && (await lan.until(() => game.tower.calls.size === 1)));
+  await lan.until(() => /Ring the bells/.test(document.querySelector('.hud').innerText));
+  await lan.key('KeyE');
+  await lan.page.click('[data-a=climb][data-v=mate]');
+  ok('and comes up after them', (await lan.until(() => game.tower.on && game.player.pos.y > 500)) && (await wei.until(() => game.realm.fellows.list[0]?.pos.y > 500)));
+  const up = () => both((p) => p.run(() => ({ floor: game.tower.run?.floor, foes: game.tower.foes.map((e) => e.nid).sort((a, b) => a - b) })));
+  ok('both stand before the same enemies', (await both((p) => p.until(() => game.tower.foes.length > 0, null, 15000))).every(Boolean) && (await lan.until((n) => game.tower.foes.length === n, (await up())[0].foes.length)) && JSON.stringify((await up())[0]) === JSON.stringify((await up())[1]), await up());
+  // Whoever does not move them strikes the last blows.
+  const slay = (p) => p.run(() => { for (const e of game.tower.foes) e.hurt(1e12, game.player.pos); });
+  await slay(lan);
+  ok('and the floor counts for both, whoever struck', (await both((p) => p.until(() => game.state.s.tower === 1 && game.tower.run.floor === 2, null, 8000))).every(Boolean), await both((p) => p.run(() => [game.state.s.tower, game.tower.run?.floor])));
+  await both((p) => p.until(() => game.tower.run.floor === 2 && game.tower.foes.length > 0, null, 15000));
+  await wei.run(() => game.tower.leave());
+  ok('if one goes home the other fights on', (await wei.until(() => !game.tower.on && game.player.pos.y < 300)) && (await lan.until(() => game.tower.on && game.tower.foes.length > 0 && game.tower.foes.every((e) => !e.far), null, 8000)));
+  await slay(lan);
+  ok('and climbs higher than the first', (await lan.until(() => game.state.s.tower === 2, null, 8000)) && (await wei.run(() => game.state.s.tower === 1)));
+  await wei.until(() => game.tower.calls.get(game.realm.id) === 3);
+  await wei.run(() => game.ui.panels.open('tower'));
+  ok('whoever rang the first bell can go back up to them', /Your friends are at floor 3/.test(await wei.run(() => document.querySelector('.scroll').innerText)) && !(await wei.run(() => game.tower.begin(1))));
+  await wei.page.click('[data-a=climb][data-v=mate]');
+  ok('and stands beside them again', (await wei.until(() => game.tower.on && game.player.pos.y > 500 && game.tower.run.floor === 3)) && (await both((p) => p.until(() => game.tower.foes.length > 0 && game.tower.run.floor === 3, null, 15000))).every(Boolean));
+  await wei.run(() => game.tower.leave());
+  await wei.until(() => !game.tower.on);
+  await lan.run(() => { game.tower.leave(); game.state.save(); });
+  ok('then the bells are still', (await wei.until(() => game.tower.calls.size === 0)) && !realm.climbs.size);
+  await wait(300);
+  await wei.run(() => { game.realm.send({ t: 'top' }); game.ui.panels.open('tower'); });
+  ok('the pagoda tells who has been highest', await wei.until(() => /Lan Yue/.test(document.querySelector('.ladder li')?.textContent ?? '')), await wei.run(() => document.querySelector('.ladder')?.textContent));
+  await wei.page.screenshot({ path: 'artifacts/r-pagoda.png' });
+  await wei.run(() => game.ui.panels.close());
+
+  part('Swords, a ring, a colossus, a cave, and clothes');
+  await both((p) => p.run(() => { const s = game.state.s; s.realm = Math.max(s.realm, 3); s.stage = 1; s.hp = game.state.maxHp; s.items.stone = 9000; game.player.iframe = 1e9; void game.enemies.bring(['wraith', game.week.boss.kind, ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => 'duel' + i)]); }));
+  await wei.run(() => game.player.teleport(-1146.5, 502));
+  await wei.until(() => /Take hold of the sword/.test(document.querySelector('.hud').innerText));
+  await wei.key('KeyE');
+  // They belong to nobody but the one who took hold of the sword, and the realm knows nothing of them.
+  let waves = 0;
+  for (let i = 0; i < 3; i++) {
+    if (!(await wei.until(() => game.wonders.trial?.foes.some((e) => !e.dead), null, 9000))) break;
+    await wait(1500);
+    if (!(await wei.run(() => game.wonders.trial?.foes.some((e) => !e.dead && game.enemies.list.includes(e))))) break;
+    waves++;
+    await wei.run(() => game.wonders.trial.foes.forEach((e) => e.hurt(1e12, game.player.pos)));
+    await wait(500);
+  }
+  ok('the swords stand up three times, in the shared world too', waves === 3 && (await wei.until(() => !game.wonders.trial && game.state.s.deeds.includes('tomb'), null, 9000)), [waves, await wei.run(() => [game.wonders.trial?.wave, game.state.s.deeds])]);
+
+  await wei.run(() => { const b = game.ring.begin(); return b; });
+  ok('a rival steps into the ring, and stays', (await wei.until(() => game.ring.run?.foe, null, 9000)) && (await wait(1500), await wei.run(() => game.enemies.list.includes(game.ring.run?.foe) && !game.ring.run.foe.dead)));
+  await wait(3500);
+  await wei.run(() => game.ring.run.foe.hurt(1e15, game.player.pos));
+  ok('a bout that is won goes into the book of the realm', await wei.until(() => game.week.bouts === 1 && game.realm.week.bouts === 1, null, 5000) && realm.week.rows()[0]?.n === 1, [realm.week.d.ring]);
+  await wei.run(() => { game.ring.leave(); });
+  await lan.run(() => { game.realm.send({ t: 'top' }); game.ui.panels.open('ring'); });
+  ok('where everybody can read it', await lan.until(() => /Wei Long/.test(document.querySelector('.ladder li')?.textContent ?? '')), await lan.run(() => document.querySelector('.scroll')?.innerText.slice(0, 300)));
+  await lan.page.screenshot({ path: 'artifacts/r-ring.png' });
+  await lan.run(() => game.ui.panels.close());
+
+  await both((p) => p.run((d) => { const b = game.week.boss; game.player.teleport(b.x + 26, b.z + d); }, p === wei ? 0 : 4));
+  const titan = () => both((p) => p.run(() => { const e = game.enemies.list.find((q) => q.titan && !q.dead); return e && { nid: e.nid, far: !!e.far, hp: Math.round(e.hp) }; }));
+  const there = (await both((p) => p.until(() => game.enemies.list.some((e) => e.titan && !e.dead), null, 12000))).every(Boolean);
+  const seen2 = await titan();
+  ok('both stand before the same colossus', there && seen2[0].nid === seen2[1].nid && seen2[0].far !== seen2[1].far, seen2);
+  const full = realm.week.d.hp;
+  await both((p) => p.run(() => { const e = game.enemies.list.find((q) => q.titan); for (let i = 0; i < 40; i++) e.hurt(game.state.atk, game.player.pos); }));
+  ok('what each of them strikes off is gone for both', (await wei.until((n) => game.week.hp < n - 60, full, 5000)) && (await lan.until((n) => game.week.hp < n - 60, full, 5000)) && Object.keys(realm.week.d.by).length === 2, [full, realm.week.d.hp, realm.week.d.by]);
+  await wei.page.screenshot({ path: 'artifacts/r-colossus.png' });
+  for (const id of Object.keys(realm.week.d.by)) realm.week.d.by[id] += 60;
+  realm.week.d.hp = 5;
+  const purse = await both((p) => p.run(() => game.state.count('stone')));
+  await wait(1100);
+  await lan.run(() => { const e = game.enemies.list.find((q) => q.titan); for (let i = 0; i < 30; i++) e.hurt(game.state.atk, game.player.pos); });
+  ok('it falls for both, and each has a share', realm.week && (await both((p) => p.until((n) => !game.week.awake && !game.enemies.list.some((e) => e.titan && !e.dead) && game.state.s.titles.includes('colossus') && game.state.count('stone') > n, purse[p === wei ? 0 : 1], 25000))).every(Boolean) && (await wei.until(() => !game.realm.week.owed.length)), [purse, realm.week.d.owed, await both((p) => p.run(() => [game.week.awake, game.state.s.titles, game.state.count('stone'), game.state.s.week]))]);
+
+  await both((p) => p.run((d) => { game.player.teleport(60 + d, 420); }, p === wei ? 0 : 3));
+  await wei.run(() => { const s = game.state.s; s.wear = ['jade', 'hat']; s.dress.me = 'jade.hat..'; s.title = 'colossus'; game.player.garb.wear(s.dress.me); game.state.save(); });
+  ok('the other sees what one wears, and the title under the name', await lan.until(() => { const f = game.realm.fellows.list[0]; return f?.human?.rig.worn.length === 1 && f.card.title === 'colossus' && /Colossus-Feller/.test(document.body.innerText); }, null, 8000), await lan.run(() => { const f = game.realm.fellows.list[0]; return [f?.card, f?.human?.rig.worn.length]; }));
+  await wei.run(() => { game.state.s.home.own = true; game.home.enter(); });
+  ok('nobody can follow anybody into their cave, or see them there', (await wei.until(() => game.home.inside && !game.realm.fellows.list.length)) && (await lan.until(() => !game.realm.fellows.list.length, null, 9000)), await lan.run(() => game.realm.fellows.list.map((f) => f.pos.toArray())));
+  await wei.run(() => game.home.leave());
+  ok('outside again they meet', (await both((p) => p.until(() => game.realm.fellows.list[0]?.human, null, 9000))).every(Boolean));
+
   part('War between sects, and the Sky Palace');
   await lan.run(() => game.realm.send({ t: 'sect', k: 'leave' }));
   await lan.until(() => !game.state.s.sect.founded);
@@ -463,6 +660,11 @@ try {
   ok('the strongest sect may claim the Sky Palace', await wei.until(() => /Claim the Sky Palace/.test(document.querySelector('.hud').innerText), null, 14000));
   await wei.key('KeyE');
   ok('and lives there from now on, for all to see', (await both((p) => p.until(() => game.realm.lands.some((q) => q.palace && q.name === 'Azure Peak Sect')))).every(Boolean));
+
+  part('A second life');
+  await lan.run(() => { const s = game.state.s; [s.realm, s.stage] = [9, 0]; s.deeds.push('up:seat'); s.items.herb = 21; s.hp = game.state.maxHp; window.old = true; game.rebirth('eyes'); });
+  ok('whoever begins again wakes in Jade Hollow, in the same world', (await lan.until(() => !window.old && window.game?.started && game.input.enabled && game.realm.live, null, 60000)) && (await lan.run(() => { const s = game.state.s, p = game.player.pos; return s.life === 1 && s.realm === 0 && s.items.herb === 21 && Math.hypot(p.x - 48, p.z - 384) < 8; })), await lan.run(() => { const s = game.state?.s; return [s?.life, s?.realm, s?.items.herb, game.player?.pos.toArray()]; }));
+  ok('and everybody hears of it', realm.souls.get(victim.id).life === 1 && (await wei.until(() => /Lan Yue has let go of everything/.test(document.querySelector('.chat')?.textContent ?? '') || game.realm.said?.some((q) => /let go of everything/.test(q.x)), null, 5000)));
   ok('no errors in either window', !errors.length, errors);
 } catch (e) {
   bad++;

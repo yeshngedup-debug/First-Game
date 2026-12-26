@@ -12,7 +12,7 @@ import { stoneSpikes } from './shapes';
 import { propMat } from '../world/materials';
 
 /** What keeps somebody safe or makes them stronger for a while. */
-export type Ward = 'iron' | 'bell' | 'might';
+export type Ward = 'iron' | 'bell' | 'might' | 'still';
 /** Whoever fights: the player, or somebody else as this computer sees them. */
 export interface Wielder {
   /** Nothing while somebody is too far off to be drawn. */
@@ -69,7 +69,8 @@ export class Schools {
     for (const f of all) f.end?.();
   }
   private field(dur: number, f: Field['f'], end?: () => void) {
-    this.fields.push({ t: 0, dur, f, end });
+    const { player } = this.g;
+    this.fields.push({ t: 0, dur, f: player.carry(f), end: end && player.carry(end) });
   }
 
   // Small tools ---------------------------------------------------------------------------------------

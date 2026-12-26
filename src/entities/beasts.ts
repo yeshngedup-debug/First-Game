@@ -3,6 +3,7 @@ import { clamp, damp, lerp, smooth } from '../core/math';
 import type { Body } from '../data/content';
 import { blob, Builder, type PartOpts } from '../world/materials';
 import { loadCreature, MODELS, type Creature } from '../world/models';
+import { Duelist } from './duelist';
 import { Fiend, Flit, FIEND_BONES, FLIT_BONES, STYLES } from './fiend';
 import { SKITTER_BONES, Skitter, SLITHER_BONES, Slither, SOAR_BONES, Soar, Wyrm, WYRM_BONES } from './critters';
 import { FIGURES } from './figure';
@@ -670,7 +671,7 @@ export function dropBody(b: string) {
     if (t && unseen.includes(t)) unseen.splice(unseen.indexOf(t), 1);
   }
 }
-function model(body: Exclude<Body, 'cultivator'>, boss: boolean): Model {
+function model(body: Exclude<Body, 'cultivator' | 'duelist'>, boss: boolean): Model {
   const key = body + (boss ? '*' : '');
   let m = cache.get(key);
   if (!m) {
@@ -758,12 +759,19 @@ abstract class Ghost implements EnemyModel {
 }
 /** Stiff as a board, arms held out, it goes by leaps. */
 class Hopper extends Ghost {
+  /** How far the knees have given after a leap. They take a moment to do it, however hard it came down. */
+  private sag = 0;
+  animate(dt: number, a: BeastAnim) {
+    const land = a.land ?? 0;
+    this.sag = damp(this.sag, land, land > this.sag ? 26 : 90, dt);
+    super.animate(dt, a);
+  }
   constructor() {
     super('corpse', new Humanoid({ female: false, robe: '#22386a', trim: '#7fa5b8', inner: '#33405c', hair: '#17191d', eye: '#b4c2b8', style: 'long', skin: '#b4c0b2', figure: 'corpse' }, 'none'));
   }
   protected pose(a: BeastAnim, live: number, b: Record<string, THREE.Bone>) {
     const { t, wind, hit, hurt } = this;
-    const hop = a.hop ?? 0, land = a.land ?? 0;
+    const hop = a.hop ?? 0, land = this.sag;
     const twitch = Math.sin(t * 31) * Math.max(0, Math.sin(t * 1.9) - 0.93) * 2;
     // The knees hardly give, only when it comes down or gathers itself.
     const give = (land * 0.5 + wind * 0.5) * live, up = clamp(hop * 3) * live;
@@ -821,8 +829,9 @@ class Mourner extends Ghost {
     this.trail((0.05 + go * 0.4 - cast * 0.15 + call_ * 0.05) * live, 0.06 * live);
   }
 }
-export function enemyModel(body: Body, boss: boolean): EnemyModel {
+export function enemyModel(body: Body, boss: boolean, who = 0, arms = ''): EnemyModel {
   if (body === 'cultivator') return new Fallen();
+  if (body === 'duelist') return new Duelist(who, arms);
   if (body === 'corpse' && FIGURES.corpse) return new Hopper();
   if (body === 'bride' && FIGURES.bride) return new Mourner();
   return new BeastModel(body, boss);
@@ -839,7 +848,7 @@ class BeastModel implements EnemyModel {
   tread(f?: () => void) {
     if (this.mover) this.mover.onStep = f;
   }
-  constructor(public body: Exclude<Body, 'cultivator'>, boss = false) {
+  constructor(public body: Exclude<Body, 'cultivator' | 'duelist'>, boss = false) {
     const m = model(body, boss);
     this.kind = m.kind;
     this.tails = m.bones.filter((b) => b[0][0] === 't' && /\d/.test(b[0])).length;

@@ -106,6 +106,8 @@ export class Tribulation {
   private next = 0;
   private t = 0;
   private tail = 0;
+  /** Bolts still to come before the sky closes a ring round the cultivator again. */
+  private shape = 3;
   constructor(private g: Game) {}
 
   /** Reason the attempt cannot start, or null. */
@@ -117,15 +119,29 @@ export class Tribulation {
     if (!g.state.atPeak) return `Fill your qi at ${STAGES[3]} stage first`;
     if (!g.state.count(REALMS[s.realm].pill!)) return 'You need the breakthrough pill';
     if (g.invasion.fighting && (!g.realm.on || g.invasion.pack)) return 'Not while demons are at the gate';
+    // The storm heals whoever steps into it. It must be no way out of a fight with another player.
+    if (g.realm.blood.mine) return 'Heaven hunts you already. It will not judge you twice';
+    if (g.realm.duel || g.realm.blood.hot) return 'Not in the middle of a fight';
+    // It would be a free breath between two bells, and a way to lose without losing.
+    if (g.tower.on || g.ring.on || g.wonders.storm || g.wonders.trial) return 'One trial at a time. Finish this one, or leave it';
+    if (g.home.inside) return 'Heaven cannot see you in here. Step out under the open sky';
     if (g.enemies.threat(g.player.pos, 20)) return 'Enemies are too close';
+    if (g.player.aloft) return 'Come down first. Heaven judges those who stand on the ground';
+    if (g.player.mode === 'swim') return 'Not in the water';
     return null;
+  }
+  /** The storm passes without an answer. */
+  stop() {
+    this.active = false;
+    this.g.sky.stormTarget = 0;
   }
   begin() {
     const { g } = this;
     if (this.active || this.blocked()) return;
-    if (g.player.aloft) return;
     g.player.sit(false);
+    g.player.dismount();
     this.active = true;
+    this.shape = 3;
     this.total = this.left = REALMS[g.state.s.realm + 1].bolts;
     this.next = 3.4;
     this.t = 0;
@@ -137,19 +153,36 @@ export class Tribulation {
   }
   private strike(x: number, z: number, r: number, delay: number) {
     const { g } = this;
-    const at = new THREE.Vector3(x, g.world.ground(x, z, g.player.pos.y + 3), z);
-    g.vfx.circle(at, r, delay, '#b9a4ff');
+    const p = g.player;
+    const at = new THREE.Vector3(x, g.world.ground(x, z, p.pos.y + 3), z);
+    const high = g.vfx.skyMark(at, p.pos, r, delay, '#b9a4ff');
     g.later(delay, () => {
       if (!this.active) return;
-      g.vfx.bolt(B.set(x + rnd.range(-14, 14), at.y + 75, z + rnd.range(-14, 14)), at, '#b9a4ff', 1.1, 0.38);
+      g.vfx.bolt(B.set(x + rnd.range(-14, 14), Math.max(at.y, p.pos.y) + 75, z + rnd.range(-14, 14)), at, '#b9a4ff', 1.1, 0.38);
       g.vfx.ring(A.copy(at).setY(at.y + 0.2), '#d8ccff', r * 1.7, 0.45);
       g.vfx.burst(at, '#d8ccff', { n: 24, speed: 9, up: 5, size: 0.32, life: 0.5 });
       g.audio.play('thunder');
       g.sky.flash = 0.42;
       g.shake = Math.max(g.shake, 0.55);
-      const p = g.player;
-      if (Math.hypot(p.pos.x - x, p.pos.z - z) < r && p.pos.y - at.y < 7) p.hurt(g.state.maxHp * 0.24, at);
+      if (high) g.vfx.ring(A.copy(at).setY(p.pos.y), '#d8ccff', r * 1.4, 0.4);
+      // It comes down out of the clouds: whoever hangs in its way is found before the ground is.
+      if (Math.hypot(p.pos.x - x, p.pos.z - z) < r) p.hurt(g.state.maxHp * 0.24, at);
     });
+  }
+  /**
+   * A ring of bolts with one way out of it, and a moment later the sky falls on its middle. Whoever has seen the gap has time to walk through it.
+   * Heaven knows this one from the Golden Core on.
+   */
+  private ring(delay: number) {
+    const { pos, yaw } = this.g.player;
+    const [x, z] = [pos.x, pos.z];
+    const n = 7, gap = yaw + rnd.range(0.5, 1.4) * (rnd.chance(0.5) ? 1 : -1);
+    for (let i = 1; i < n; i++) {
+      const a = gap + (i / n) * TAU;
+      this.strike(x + Math.sin(a) * 6.4, z + Math.cos(a) * 6.4, 3, delay + 0.25);
+    }
+    this.strike(x, z, 4.2, delay + 0.6);
+    return n;
   }
   update(dt: number) {
     if (!this.active) return;
@@ -159,15 +192,25 @@ export class Tribulation {
     const p = g.player;
     if (this.left > 0 && this.next <= 0) {
       const k = 1 - this.left / this.total;
-      const delay = 1.15 - k * 0.32;
-      // The first bolt hunts where you are heading; the rest close the exits.
-      const lead = rnd.range(0, 0.55);
-      this.strike(p.pos.x + p.vel.x * lead, p.pos.z + p.vel.z * lead, 3.3, delay);
+      // The first times it has a little patience.
+      const delay = 1.15 - k * 0.32 + ([0.4, 0.25, 0.1][g.state.s.realm] ?? 0);
+      if (g.state.s.realm > 1 && this.left > 8 && --this.shape <= 0) {
+        this.shape = rnd.int(3, 5);
+        this.left -= this.ring(delay);
+        this.next = 2.3;
+        return;
+      }
+      // The first bolt falls where you will be if you just keep on, now and then where you are; the rest close the exits.
+      const lead = rnd.chance(0.88) ? delay * rnd.range(0.82, 1.04) : rnd.range(0, 0.3);
+      const [x, z] = [p.pos.x + p.vel.x * lead, p.pos.z + p.vel.z * lead];
+      this.strike(x, z, 3.3, delay);
       const extra = Math.min(this.left - 1, Math.floor(k * 3 + g.state.s.realm * 0.6));
+      // Beside the first one, not on top of it: there is always a way through, and never the same one.
+      const side = rnd.range(0, TAU);
       for (let i = 0; i < extra; i++) {
-        const a = rnd.range(0, TAU);
-        const r = rnd.range(4.5, 9);
-        this.strike(p.pos.x + Math.cos(a) * r, p.pos.z + Math.sin(a) * r, 3.1, delay + 0.12 * i);
+        const a = side + (i / Math.max(3, extra)) * TAU + rnd.range(-0.3, 0.3);
+        const r = rnd.range(6.8, 10);
+        this.strike(x + Math.cos(a) * r, z + Math.sin(a) * r, 3.1, delay + 0.1 * (i % 4));
       }
       this.left -= 1 + extra;
       this.next = 1.55 - k * 0.55;

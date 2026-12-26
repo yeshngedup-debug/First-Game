@@ -20,6 +20,7 @@ const WIDE = 17;
 export class Arts {
   fx: ArtFx;
   private dharmaT = 0;
+  private dharmaFull = DHARMA;
   private domainT = 0;
   private open = 0;
   private heart = new THREE.Vector3();
@@ -80,7 +81,7 @@ export class Arts {
       const r = 5.4;
       g.audio.play('freeze');
       g.vfx.circle(at, r, 0.4, ICE);
-      this.fx.lotus(at, r, 1.65, () => {
+      this.fx.lotus(at, r, 1.65, p.carry(() => {
         g.audio.play('shatter');
         g.shake = Math.max(g.shake, 0.45);
         A.copy(at).setY(at.y + 1.6);
@@ -88,7 +89,7 @@ export class Arts {
         g.vfx.ring(A.setY(at.y + 0.3), ICE, r * 1.9, 0.6);
         g.vfx.burst(A, '#e8faff', { n: 46, speed: 11, up: 4, size: 0.26, life: 0.8, spread: 2.5 });
         for (const e of g.enemies.within(at, r + 0.8)) p.strike(e, 3, true);
-      });
+      }));
       g.later(0.3, () => {
         for (const e of g.enemies.within(at, r)) {
           e.chill(0, e.boss ? 0.7 : 1.45);
@@ -136,7 +137,7 @@ export class Arts {
         for (const e of g.enemies.within(at, 9.5)) p.strike(e, 6, true);
       });
     } else if (id === 'dharma') {
-      this.dharmaT = DHARMA;
+      this.dharmaT = this.dharmaFull = DHARMA * p.lasting;
       g.audio.play('dharma');
       g.vfx.beam(p.pos, GOLD, 4, 60, 1.6);
       for (let i = 0; i < 3; i++) g.later(i * 0.16, () => g.vfx.ring(A.copy(p.pos).setY(p.pos.y + 0.3), GOLD, 8 + i * 4, 0.8));
@@ -144,7 +145,7 @@ export class Arts {
       for (const e of g.enemies.within(p.pos, 8)) p.strike(e, 1.5, true);
       g.shake = Math.max(g.shake, 0.6);
     } else if (id === 'domain') {
-      this.domainT = DOMAIN;
+      this.domainT = DOMAIN * p.lasting;
       this.heart.copy(p.pos).setY(g.world.ground(p.pos.x, p.pos.z, p.pos.y + 1));
       if (p.pos.y - this.heart.y > 4) this.heart.y = p.pos.y - 0.1;
       g.audio.play('domain');
@@ -169,7 +170,7 @@ export class Arts {
       this.fx.rift(B.clone(), new THREE.Vector3(-dz * 0.25, 1, dx * 0.25), 190, 3.2, GOLD, 0.2);
       g.vfx.beam(from, GOLD, 3, 90, 1.5);
       g.later(0.9, () => g.audio.play('heavy'));
-      this.fx.heaven(from, yaw, LEN, () => {
+      this.fx.heaven(from, yaw, LEN, p.carry(() => {
         g.audio.play('palm');
         g.audio.play('thunder');
         g.sky.flash = 0.7;
@@ -194,7 +195,7 @@ export class Arts {
           const along = x * dx + z * dz;
           if (along > -2 && along < LEN + 4 && Math.abs(x * dz - z * dx) < 6.5 + e.radius && Math.abs(e.pos.y - from.y) < 24) p.strike(e, 18, true);
         }
-      });
+      }));
     }
   }
 
@@ -241,7 +242,7 @@ export class Arts {
     }
     if (this.dharmaT > 0) {
       this.dharmaT = p.alive ? Math.max(0, this.dharmaT - dt) : 0;
-      this.fx.dharma(p.human, p.pos, p.yaw, smooth(DHARMA, DHARMA - 0.8, this.dharmaT) * smooth(0, 0.7, this.dharmaT));
+      this.fx.dharma(p.human, p.pos, p.yaw, smooth(this.dharmaFull, this.dharmaFull - 0.8, this.dharmaT) * smooth(0, 0.7, this.dharmaT));
     }
     if (this.domainT > 0 || this.open > 0) {
       this.domainT = p.alive ? Math.max(0, this.domainT - dt) : 0;
@@ -278,7 +279,7 @@ export class Arts {
       b.dir.copy(f.at).sub(f.from).normalize();
       b.pos.lerpVectors(f.from, f.at, k * k);
       if (k < 1) continue;
-      if (!e.dead && live) g.player.strike(e, 0.85);
+      if (!e.dead && live) g.player.inName('domain', () => g.player.strike(e, 0.85));
       g.vfx.burst(f.at, FIELD, { n: 6, speed: 6, size: 0.2, life: 0.3 });
       // Spent, it sinks into the ground and rises again where it stood.
       b.flying = false;

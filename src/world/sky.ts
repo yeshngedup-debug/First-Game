@@ -22,12 +22,12 @@ const key = (t: number, zenith: string, horizon: string, glow: string, cloud: st
 });
 const KEYS: Key[] = [
   key(0.0, '#10204a', '#34567a', '#6a8cb0', '#5a7492', '#a9c8ff', 1.7, '#7f9fd8', '#3a485c', 1.7),
-  key(0.2, '#1f3358', '#61738c', '#c98d6e', '#7d8ba4', '#c6b8d8', 1.3, '#8ba0ca', '#43464f', 1.6),
+  key(0.2, '#1f3358', '#61738c', '#c98d6e', '#7d8ba4', '#c6b8d8', 1.6, '#93a6cc', '#4a4c54', 1.75),
   key(0.27, '#4f8fbd', '#f0cfb0', '#ffc27a', '#fbe3cc', '#ffcb94', 2.7, '#c2d4ea', '#8a7c62', 1.55),
   key(0.36, '#3d8ed0', '#cfe8ee', '#fff3d2', '#ffffff', '#fff1d6', 3.6, '#cbe5fa', '#98936a', 1.75),
   key(0.6, '#3a87c8', '#d3e8e6', '#fff0c6', '#fffdf5', '#ffefcd', 3.6, '#c8e1f5', '#98926a', 1.75),
   key(0.7, '#4d6f96', '#eab987', '#ff9e58', '#f5cda5', '#ffae68', 2.6, '#b7b8d0', '#7d6450', 1.4),
-  key(0.77, '#28365a', '#8c6d7c', '#e37e5c', '#8a7d96', '#c9a4b8', 1.3, '#8890bc', '#48404a', 1.55),
+  key(0.77, '#28365a', '#8c6d7c', '#e37e5c', '#8a7d96', '#d6adb4', 1.7, '#9a9cc4', '#5a4e54', 1.75),
   key(0.84, '#10204a', '#34567a', '#6a8cb0', '#5a7492', '#a9c8ff', 1.7, '#7f9fd8', '#3a485c', 1.7),
   key(1.0, '#10204a', '#34567a', '#6a8cb0', '#5a7492', '#a9c8ff', 1.7, '#7f9fd8', '#3a485c', 1.7),
 ];
@@ -36,6 +36,8 @@ export const DAY_LENGTH = 780;
 /** How much stronger the sun is, and how much weaker the sky, than the colours above were first chosen for: deeper shade, more shape. */
 const SUN_K = 1.5;
 const SHADE_K = 0.66;
+/** The least light there is under an open sky: as much as a clear midnight has. */
+const LEAST = 1.58;
 
 /**
  * The air of each outer land: the colour the distance takes, how strongly, how much sun gets through, how thick the haze is,
@@ -254,6 +256,11 @@ export class Sky {
     const swap = smooth(0, 0.3, Math.abs(night - 0.5));
     this.sun.intensity = (lerp(lerp(a.sunI, b.sunI, k), DOOM.sunI, d) * (1 - st * 0.72) * air.sun * (0.25 + 0.75 * swap) + this.flash * 5) * SUN_K;
     this.hemi.intensity = lerp(lerp(a.hemiI, b.hemiI, k), DOOM.hemiI, d) * (1 - st * 0.35) * 1.25 * lerp(1, air.sun, 0.4) * lerp(SHADE_K, 0.95, night);
+    // The sun goes down behind hills long before the moon has any strength, and the lower it stands the less ground it reaches. The glow of the whole sky fills in, or dusk would be darker than midnight.
+    const bright = (c: THREE.Color) => c.r * 0.21 + c.g * 0.72 + c.b * 0.07;
+    const direct = this.sun.intensity * bright(this.sun.color) * this.light.y, glow = this.hemi.intensity * bright(this.hemi.color);
+    const least = LEAST * (1 - d) * (1 - st * 0.45) * lerp(1, air.sun, 0.6) - direct * lerp(0.3, 0.82, smooth(0.2, 0.45, this.light.y));
+    if (glow > 0 && glow < least) this.hemi.intensity *= least / glow;
     U.uNight.value = night;
     U.uDoom.value = doom;
     // The visual sun arcs; the light that casts shadows stays a little above the ground.

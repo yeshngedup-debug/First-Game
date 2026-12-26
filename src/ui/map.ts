@@ -1,8 +1,9 @@
 import chart from '../assets/ui/chart.webp?url';
-import { BOSSES, GUARDIANS, WONDERS } from '../data/content';
+import { ALL_BOSSES, GUARDIANS, WONDERS } from '../data/content';
 import { SKYSEAT } from '../data/war';
 import type { Game } from '../game';
-import { HALF, HOME, SHRINES, SIZE } from '../world/layout';
+import { LAIR } from '../data/week';
+import { CAVE, HALF, HOME, RING, SHRINES, SIZE } from '../world/layout';
 
 /** The painted chart of the world, and the round window on it that the compass shows. */
 export class MapArt {
@@ -38,7 +39,10 @@ export class MapArt {
       ink(fill);
     };
     for (const q of SHRINES) gem(q.x, q.z, 8.6, s.shrines.includes(q.id) ? '#8ff5df' : '#8d9890');
-    for (const b of BOSSES) if (!(b.id in s.bosses)) gem(b.x, b.z, 7, GUARDIANS.find((q) => q.id === b.id)?.color ?? '#d8432f');
+    for (const b of ALL_BOSSES) if (!(b.id in s.bosses)) gem(b.x, b.z, 7, GUARDIANS.find((q) => q.id === b.id)?.color ?? '#d8432f');
+    gem(RING.x, RING.z, 7, '#ffcf9a');
+    if (this.g.week?.awake) gem(LAIR.x, LAIR.z, 9, '#9fe4ff');
+    if (this.g.home?.own) gem(CAVE.x, CAVE.z, 7, '#e8d2ff');
     for (const w of WONDERS) {
       if (s.found.includes(w.id)) dot(w.x, w.z, 6, '#ffd36a');
       else if (s.deeds.includes(`heard:${w.id}`)) dot(w.x, w.z, 4.6, '#fff4d8');

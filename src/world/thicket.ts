@@ -35,16 +35,16 @@ interface Lay {
   round?: THREE.Vector3;
 }
 /** Sprays from the herb sheet set round a root. */
-class Tuft {
-  private pos: number[] = [];
-  private nor: number[] = [];
-  private uv: number[] = [];
-  private tree: number[] = [];
-  private ix: number[] = [];
+export class Tuft {
+  protected pos: number[] = [];
+  protected nor: number[] = [];
+  protected uv: number[] = [];
+  protected tree: number[] = [];
+  protected ix: number[] = [];
 
-  /** A spray growing from `at` towards `way`, its flat side turned to `face`. */
-  add(cell: Cell, at: THREE.Vector3, way: THREE.Vector3, face: THREE.Vector3, long: number, wide: number, { rows = 1, bow = 0, open = [0.6, 1], loose = 0.6, fold = 0, round }: Lay = {}) {
-    const c = CELL[cell];
+  /** A spray growing from `at` towards `way`, its flat side turned to `face`. A number is a square of the sheet of trees. */
+  add(cell: Cell | number, at: THREE.Vector3, way: THREE.Vector3, face: THREE.Vector3, long: number, wide: number, { rows = 1, bow = 0, open = [0.6, 1], loose = 0.6, fold = 0, round }: Lay = {}) {
+    const c = typeof cell === 'number' ? cell : CELL[cell];
     const dir = way.clone().normalize();
     const side = face.clone().cross(dir).normalize();
     const p = at.clone();

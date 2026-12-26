@@ -3,7 +3,8 @@ import { bus } from '../core/state';
 import { ARTS, type Act } from '../core/keys';
 import { clamp, damp, fmt } from '../core/math';
 import { artsOf } from '../data/arts';
-import { AFF_BOND, AFF_COMPANION, ITEMS, REALMS, SKILLS, STAGES } from '../data/content';
+import { AFTER } from '../data/paths';
+import { AFF_BOND, AFF_COMPANION, ITEMS, rankOf, rarity, REALMS, SKILLS, STAGES } from '../data/content';
 import { HEROES } from '../data/heroes';
 import { SCHOOLS } from '../data/weapons';
 import type { Game } from '../game';
@@ -74,7 +75,7 @@ const castOf = (female: boolean, look: number) => {
     <section class="bio"><b>${h.title}</b><p>${h.line}</p><small><u>${SCHOOLS[h.arm].name}</u>${SCHOOLS[h.arm].way} ${SCHOOLS[h.arm].ride}</small><small><u>${h.gift}</u>${h.say}</small></section>`;
 };
 /** What an art leaves on the body for a while, and what it does there. */
-const WARDS = [['iron', 'shield', 'Blows hurt 40% less'], ['bell', 'bell', 'The bell takes 70%'], ['might', 'banner', 'You strike 25% harder']] as const;
+const WARDS = [['iron', 'shield', 'Blows hurt 40% less'], ['bell', 'bell', 'The bell takes 70%'], ['might', 'banner', 'You strike 25% harder'], ['still', 'orb', 'Blows hurt 30% less']] as const;
 const PAGES: Act[] = ['dao', 'bag', 'sect', 'bonds', 'people', 'map'];
 
 /** Hints that go away once a thing has been done often enough. `need` counts presses, or seconds for moving and looking. */
@@ -103,6 +104,7 @@ const LESSONS: Lesson[] = [
   { id: 'climb', acts: ['jump'], say: 'Rise', need: 4, when: (g) => g.player.mode === 'fly' },
   { id: 'land', acts: ['fly'], say: 'Land', need: 3, when: (g) => g.player.mode === 'fly' },
   { id: 'step', acts: ['fly'], say: 'Void Step where you look. Hold it to go on', need: 6, when: (g) => g.player.canStep },
+  { id: 'ride', acts: ['ride'], say: 'Ride your spirit beast', need: 3, when: (g) => afoot(g) && g.pets.grown && !g.player.riding && !g.enemies.threat(g.player.pos, 20) },
   { id: 'walk', acts: ['jump', 'sit'], say: 'Rise and sink', need: 5, when: (g) => g.player.mode === 'void' },
 ];
 
@@ -236,6 +238,7 @@ export class UI {
       h.style.setProperty('--c', REALMS[r].color);
       this.hud.append(h);
       setTimeout(() => h.remove(), 6500);
+      this.taught();
     });
     bus.on('stage', () => {
       g.audio.play('stage');
@@ -243,6 +246,7 @@ export class UI {
       g.vfx.beam(g.player.pos, REALMS[g.state.s.realm].color, 1.6, 16, 1.1);
       const art = this.arts.find((k) => k.level === g.state.level && k.level % 4);
       if (art) this.banners.push({ title: art.name, sub: 'A new art opens', tone: 'gold' });
+      this.taught();
     });
     bus.on('peak', () => {
       g.audio.play('gong');
@@ -379,7 +383,7 @@ export class UI {
     const { g } = this;
     if (this.resting || !g.started || !g.player.alive || this.layer()) return;
     const m = (this.resting = el('div', 'modal rest', `<div>${brush('rest', '', 1.1, 0.1)}<section><h2>${g.realm.on ? 'A step aside' : 'At rest'}</h2>${g.realm.on ? '<p>The world goes on without you. Beasts will not wait.</p>' : ''}<nav class="ways">
-      <button class="way end first">Continue</button><button class="way open">Open the scroll</button><button class="way set">Settings and keys</button><button class="way phonebtn">${g.phone.label}</button><button class="way leave">Return to the title</button></nav></section></div>`));
+      <button class="way end first">Continue</button><button class="way open">Open the scroll</button><button class="way snap">Take a picture</button><button class="way set">Settings and keys</button><button class="way phonebtn">${g.phone.label}</button><button class="way leave">Return to the title</button></nav></section></div>`));
     g.input.enabled = false;
     g.audio.play('page');
     this.root.append(m);
@@ -390,6 +394,7 @@ export class UI {
     on('.end', () => this.wake());
     on('.open', () => { this.wake(false); this.panels.open('dao'); });
     on('.set', () => { this.wake(false); this.panels.open('opts'); });
+    on('.snap', () => { this.wake(false); g.photo.open(); });
     on('.phonebtn', () => { if (g.phone.on) g.phone.stop(); else { this.wake(false); g.phone.open(); } });
     on('.leave', () => { this.wake(false); g.leave(); });
   }
@@ -401,7 +406,12 @@ export class UI {
   /** The same prompts for the keyboard and the phone. */
   press(what: 'use' | 'call' | 'alarm') {
     const { g } = this;
-    if (this.q[what].classList.contains('off')) return;
+    if (this.q[what].classList.contains('off')) {
+      // Whoever could break through, but not just here, is told why.
+      const why = what === 'call' && g.state.atPeak && !g.state.maxed && !g.tribulation.active && g.tribulation.blocked();
+      if (why) bus.emit('toast', why, 'warn');
+      return;
+    }
     if (what === 'use') this.useAct?.();
     else if (what === 'alarm') g.rushHome();
     else if (g.tribulation.blocked()) this.panels.open('dao');
@@ -458,9 +468,11 @@ export class UI {
     if (f) {
       f.n += n;
       f.t = 3.2;
+      f.n0.animate([{ transform: 'scale(1.5)', color: ITEMS[id].color }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
     } else {
       const it = ITEMS[id];
-      const e = el('div', 'got', `<span style="color:${it.color}">${icon(it.icon)}</span><b></b> ${it.name}`);
+      const e = el('div', rarity(id) > 1 ? 'got rare' : 'got', `<span style="color:${it.color}">${icon(it.icon)}</span><b></b> ${it.name}`);
+      e.style.setProperty('--c', it.color);
       this.q.feed.append(e);
       f = { id, n, e, n0: e.querySelector('b')!, t: 3.2 };
       this.feed.push(f);
@@ -472,8 +484,9 @@ export class UI {
     const s = this.project(pos);
     if (!s || this.hud.classList.contains('off')) return;
     const e = this.nums[this.numI++ % this.nums.length];
-    const n = Number(t);
-    e.textContent = cls === 'hurt' ? `-${fmt(n)}` : Number.isFinite(n) ? fmt(n) : t;
+    // Some come as a share, shortened already, or as words: those stay as they are.
+    const n = Number(t), said = Number.isFinite(n) ? fmt(n) : t;
+    e.textContent = cls === 'hurt' && /^\d/.test(said) ? `-${said}` : said;
     e.className = `num ${cls}`;
     const u = this.unit;
     const dx = (Math.random() - 0.5) * 3.4 * u;
@@ -564,6 +577,12 @@ export class UI {
       this.barks.splice(this.barks.indexOf(b), 1);
     }
   }
+  /** Says so when an art of this weapon can be taught one of two ways from now on. */
+  private taught() {
+    const { state } = this.g;
+    const k = this.arts.find((q) => q.level + AFTER === state.level && !state.s.ways[q.id]);
+    if (k) this.toast(`${k.name} can be taught one of two ways. Choose under Path, {dao}`, 'good');
+  }
   closeTalk() {
     this.talking = false;
     this.g.input.enabled = true;
@@ -605,13 +624,14 @@ export class UI {
     flag(q.lungs, 'low', air < 0.3);
 
     // What to do next.
-    const cur = g.quests.cur;
+    const cur = g.quests.shown;
     show(q.quest, !!cur && !g.tribulation.active && !g.invasion.fighting);
     if (cur) {
       text(q.qT, cur.title);
       put(q.qD, 'html', this.ver + cur.text, () => (q.qD.innerHTML = this.say(cur.text)));
       show(q.qN, !!cur.n);
-      if (cur.n) put(q.qN, 'n', `${s.prog}/${cur.n}`, () => (q.qN.innerHTML = Array.from({ length: cur.n! }, (_, i) => `<i class="${i < s.prog ? 'on' : ''}"></i>`).join('')));
+      const got = cur.got ?? 0;
+      if (cur.n) put(q.qN, 'n', `${got}/${cur.n}`, () => (q.qN.innerHTML = Array.from({ length: cur.n! }, (_, i) => `<i class="${i < got ? 'on' : ''}"></i>`).join('')));
     }
     const sit = p.mode === 'sit';
     this.marker(sit);
@@ -657,12 +677,16 @@ export class UI {
     flag(q.boss, 'duel', !!rival);
     flag(q.boss, 'blood', !!foe);
     if (rival) {
-      text(q.bossN, foe ? `${rival.name}, ${REALMS[Math.min(REALMS.length - 1, rival.lv >> 2)].name}` : rival.name);
+      put(q.bossN, 'html', `${rival.name}|${rival.lv}|${!!foe}`, () => (q.bossN.textContent = foe ? `${rival.name}, ${REALMS[Math.min(REALMS.length - 1, rival.lv >> 2)].name}` : rival.name));
       css(q.bossF, 'transform', `scaleX(${rival.hp.toFixed(3)})`);
       if (duel) css(q.bossS, 'transform', `scaleX(${clamp(duel.hp).toFixed(3)})`);
       flag(q.boss, 'open', false);
     } else if (b) {
-      text(q.bossN, b.name);
+      // How strong it is, as long as it is worth knowing: red when it is far above whoever looks at it.
+      const over = b.lv - st.level, hands = b.titan ? g.week.souls : 0;
+      put(q.bossN, 'html', `${b.name}|${b.lv}|${over > 2}|${hands}`, () => (q.bossN.innerHTML = b.titan
+        ? `${esc(b.name)}<small>${hands > 1 ? `${hands} have struck at it this week` : 'It takes many hands. What you strike off stays off until Monday'}</small>`
+        : `${esc(b.name)}<small class="${over > 2 ? 'dire' : ''}">${rankOf(b.lv)}${over > 5 ? '. Far beyond you' : over > 2 ? '. Stronger than you' : ''}</small>`));
       css(q.bossF, 'transform', `scaleX(${clamp(b.hp / b.maxHp).toFixed(3)})`);
       css(q.bossS, 'transform', `scaleX(${b.footing.toFixed(2)})`);
       flag(q.boss, 'open', b.open > 0);
@@ -671,7 +695,9 @@ export class UI {
     const trib = g.tribulation;
     const { mine } = blood;
     const war = g.realm.wars.sign();
-    show(q.alarm, inv.state !== 'calm' || trib.active || !!mine || !!war);
+    const { run } = g.tower, bout = g.ring.run;
+    show(q.alarm, inv.state !== 'calm' || trib.active || !!mine || !!war || !!run || !!bout);
+    flag(q.alarm, 'bells', (!!run || !!bout) && !trib.active && !mine && !war);
     flag(q.alarm, 'storm', trib.active);
     flag(q.alarm, 'doom', !!mine && !trib.active);
     show(q.bared, blood.intent && p.alive);
@@ -690,6 +716,15 @@ export class UI {
       text(q.alarmT, `${war.title}, ${clock(war.left)}`);
       css(q.alarmF, 'transform', `scaleX(${war.share.toFixed(3)})`);
       under(war.under);
+    } else if (run) {
+      const { foes } = g.tower;
+      text(q.alarmT, `The Frozen Pagoda, floor ${run.floor}`);
+      css(q.alarmF, 'transform', `scaleX(${(run.up ? foes.reduce((n, e) => n + clamp(e.hp / e.maxHp), 0) / Math.max(1, foes.length) : 1 - clamp(run.wait / 5)).toFixed(3)})`);
+      under(run.up ? `${foes.length} ${foes.length === 1 ? 'stands' : 'stand'} between you and the next bell` : `The bell rings in ${Math.max(1, Math.ceil(run.wait))}`);
+    } else if (bout) {
+      text(q.alarmT, `The Ring of Nine Swords, bout ${bout.n}`);
+      css(q.alarmF, 'transform', `scaleX(${(bout.foe ? clamp(bout.foe.hp / bout.foe.maxHp) : 1 - clamp(bout.wait / 6)).toFixed(3)})`);
+      under(bout.foe ? `Until one of you bows` : `${g.ring.rival(bout.n).name} steps in after ${Math.max(1, Math.ceil(bout.wait))}`);
     } else if (inv.state === 'warn') {
       text(q.alarmT, `Demons arrive in ${clock(inv.t)}`);
       css(q.alarmF, 'transform', `scaleX(${clamp(inv.t / 75).toFixed(3)})`);
@@ -732,7 +767,9 @@ export class UI {
       css(q.day, 'transform', `rotate(${((g.sky.time - 0.5) * 360).toFixed(1)}deg)`);
       flag(q.day, 'night', g.sky.time < 0.24 || g.sky.time > 0.79);
     }
-    flag(q['m-sect'], 'ping', s.sect.founded && (inv.state === 'warn' || g.sect.idle > 0));
+    flag(q['m-sect'], 'ping', s.sect.founded && (inv.state === 'warn' || g.sect.idle > 0 || g.board.news));
+    flag(q['m-dao'], 'ping', this.arts.some((k) => st.level >= k.level + AFTER && !s.ways[k.id]));
+    flag(q['m-bonds'], 'ping', st.eggs > 0 || g.partners.list.some((o) => g.tales.waits(o.def.id)));
     this.teach(dt);
     // The land behind a talk or a menu softens, as it would to an eye looking at something near.
     const far = this.talking ? 1 : 0;
@@ -774,9 +811,9 @@ export class UI {
       // Only the next art to come is shown beside those that are open.
       flag(t.root, 'shut', st.level < k.level);
       flag(t.root, 'far', st.level < k.level && i > 0 && st.level < SKILLS[i - 1].level);
-      cool(a, cd > 0 ? clamp(cd / k.cd) : 0);
+      cool(a, cd > 0 ? clamp(cd / p.restOf(k)) : 0);
       text(t.n, cd > 0 ? String(Math.ceil(cd)) : '');
-      flag(t.root, 'dry', p.spirit < k.cost);
+      flag(t.root, 'dry', p.spirit < p.costOf(k));
       flag(t.root, 'down', g.input.held.has(a));
     });
     WARDS.forEach(([k], i) => {
@@ -795,7 +832,7 @@ export class UI {
     const n = st.count('healPill');
     text(h.root.querySelector('u')!, String(n));
     flag(h.root, 'dry', !n);
-    cool('heal', clamp(g.healCd / 5));
+    cool('heal', clamp(g.healCd / (g.state.gift('breath') ? 3 : 5)));
     flag(h.root, 'lit', st.hurtRatio() < 0.4 && n > 0);
   }
 
@@ -879,7 +916,7 @@ export class UI {
       css(t.foot, 'transform', `scaleX(${e.footing.toFixed(2)})`);
       flag(t.root, 'open', e.open > 0);
       const over = e.lv - g.state.level;
-      text(t.name, e === g.player.target || over > 2 ? e.name : '');
+      text(t.name, e === g.player.target || over > 2 ? `${e.name}${over > 2 ? `, ${rankOf(e.lv)}` : ''}` : '');
       flag(t.root, 'dire', over > 2);
     }
     for (; i < this.tags.length; i++) show(this.tags[i].root, false);
@@ -1069,13 +1106,26 @@ export class UI {
     this.root.append(m);
   }
   /** Silk before everything until what is returned is called. */
-  veil() {
-    const e = el('div', 'loading silk', `${brush('dao', '', 1.6)}<p>The gate swings open</p>`);
+  veil(say = 'The gate swings open') {
+    const e = el('div', 'loading silk', `${brush('dao', '', 1.6)}<p>${esc(say)}</p>`);
     this.root.append(e);
     return () => {
       e.classList.add('gone');
       setTimeout(() => e.remove(), 900);
     };
+  }
+  /** Something that is written somewhere, held before the eyes until it has been read. */
+  read(title: string, words: string, done?: () => void) {
+    const { g } = this;
+    const m = el('div', 'modal', `<div class="card silk stele"><h2>${esc(title)}</h2><p>${esc(words)}</p><button class="act hot end first">Go on</button></div>`);
+    g.input.enabled = false;
+    g.audio.play('page');
+    m.querySelector('button')!.onclick = () => {
+      m.remove();
+      g.input.enabled = true;
+      done?.();
+    };
+    this.root.append(m);
   }
   /** Goods the sect made while the game was closed. */
   welcome(min: number, got: Record<string, number>) {

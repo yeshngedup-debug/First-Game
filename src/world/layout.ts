@@ -363,6 +363,8 @@ export interface Shrine {
   z: number;
   /** Height of the floating isle it stands on, for those in the sky. */
   sky?: number;
+  /** It came to a world that was already full: nothing that was set out before has to make room for it. */
+  late?: boolean;
 }
 export const SHRINES: Shrine[] = [
   { id: 'village', name: 'Jade Hollow', x: 34, z: 392 },
@@ -392,7 +394,11 @@ export const SHRINES: Shrine[] = [
   { id: 'aurora', name: 'Aurora Ice Fields', x: -1440, z: -1288 },
   { id: 'abyss', name: 'Nine Fires Abyss', x: 1450, z: -1310 },
   { id: 'roof', name: 'Roof of the World', x: 30, z: -1890 },
+  { id: 'ring', name: 'Ring of Nine Swords', x: 430, z: 1004, sky: 300, late: true },
+  { id: 'upper', name: 'The Last Gate', x: 262, z: -676, sky: 860, late: true },
 ];
+/** Those that everything else was set out around. */
+export const FIRST_SHRINES = SHRINES.filter((q) => !q.late);
 
 export interface Isle {
   x: number;
@@ -403,9 +409,26 @@ export interface Isle {
   name?: string;
   /** The palace isle, whose shape follows a plan of its own: see isles.ts. */
   grand?: boolean;
+  /** Bare ground to fight on: nothing grows in its middle, and nothing is hidden there. */
+  arena?: boolean;
+  /** How far a floor of stone reaches from its middle. */
+  paved?: number;
+  /** The colour its turf leans to, for the isles that have an air of their own. */
+  tone?: string;
 }
 /** The Sky Palace, over the great rift. */
 export const PALACE_AT = { x: 560, z: -400, r: 200, top: 440 };
+/** The Frozen Pagoda, and the court in the sky that its bells carry people up to. */
+export const PAGODA = { x: 70, z: -460 };
+export const COURT: Isle = { ...PAGODA, r: 36, top: 560, main: true, name: 'The Court of Bells', arena: true };
+/** Above everything: the way that was closed when the gods left. */
+export const LAST_GATE: Isle = { x: 250, z: -700, r: 40, top: 860, main: true, name: 'The Last Gate', arena: true, paved: 24, tone: '#b9b48e' };
+export const ORCHARD: Isle = { x: 20, z: -860, r: 46, top: 985, main: true, name: 'Orchard of Fallen Stars', arena: true, paved: 19, tone: '#4a5f8c' };
+export const EMPTY: Isle = { x: -260, z: -720, r: 52, top: 1120, main: true, name: 'The Empty Court', arena: true, paved: 27, tone: '#c4b98a' };
+/** Off Cloudharbour, where people have fought before an audience for nine hundred years. */
+export const RING: Isle = { x: 430, z: 980, r: 34, top: 300, main: true, name: 'Ring of Nine Swords', arena: true, paved: 16.6 };
+/** Over the edge of the world. Whoever lives there is alone. */
+export const CAVE: Isle = { x: -2480, z: -2380, r: 30, top: 640, main: true, name: 'Your cave', arena: true, paved: 17.5 };
 export const ISLES: Isle[] = [
   { x: 220, z: 130, r: 42, top: 235, main: true, name: 'Isle of First Light' },
   { x: 140, z: 40, r: 20, top: 262 },
@@ -459,6 +482,13 @@ export const ISLES: Isle[] = [
   { x: -1960, z: 280, r: 26, top: 300 },
   { x: -1610, z: -1410, r: 30, top: 262 },
   { x: -1790, z: -1570, r: 26, top: 310 },
+  // The court of the Frozen Pagoda, and those that came after it. At the end, so that no other isle changes its number.
+  COURT,
+  LAST_GATE,
+  ORCHARD,
+  EMPTY,
+  RING,
+  CAVE,
 ];
 /** Winds that rise and carry whoever steps into them, without a sword to stand on: x, z, reach, and the heights they blow between. */
 export const UPDRAFTS: { x: number; z: number; r: number; from: number; to: number }[] = [

@@ -9,6 +9,7 @@ import { PROTO, Realm } from '../server/realm.mjs';
 import { openRealm } from '../server/realm-link.mjs';
 import { siteCost } from '../src/data/sects.ts';
 import { SKYSEAT } from '../src/data/war.ts';
+import { COLOSSI, LAIR, MOST, poolOf, SHARE, weekLeft, weekOf } from '../src/data/week.ts';
 import { SECT } from '../src/world/layout.ts';
 
 let bad = 0;
@@ -245,6 +246,138 @@ pass(130);
 ok(azure.disciples >= 1 && Object.values(azure.jobs).some(Boolean), 'disciples come by themselves');
 lan.say('say', { c: 'sect', x: 'secret?' });
 ok(!wei.last('said', (m) => m.x === 'secret?') && lan.last('word').x === 'You have no sect', 'outsiders have no word in it');
+
+part('Jobs off the board, spirit beasts, and the Frozen Pagoda');
+{
+  const day = Math.floor(time / 86_400_000), was = azure.renown;
+  for (let i = 0; i < 5; i++) wei.say('sect', { k: 'task', d: day });
+  ok(azure.renown === was + 15 && wei.last('sect').s.renown === was + 15, 'three jobs a day raise the good name of a sect, and no more', azure.renown - was);
+  for (const d of [day - 1, day + 9, 'x', null]) wei.say('sect', { k: 'task', d });
+  ok(azure.renown === was + 15, 'not for days that are over, or have not come');
+  wei.say('sect', { k: 'task', d: day + 1 });
+  ok(azure.renown === was + 20, 'where the sun has risen already the next three count', azure.renown - was);
+  lan.clear();
+  wei.say('save', { s: { ...strong(1), beast: 'wolf', beasts: { wolf: { name: 'Shade', grown: 73.4 } }, tower: 12 } });
+  ok(lan.last('card', (m) => m.c.id === wei.id)?.c.beast === 'wolf70', 'the others are shown which beast walks along, and how grown it is', lan.last('card'));
+  lan.clear();
+  for (const q of [{ beast: 'dragon', beasts: { dragon: { grown: 9 } } }, { beast: '__proto__', beasts: {} }, { beast: 'fox', beasts: { fox: { grown: 'x' } } }, { beast: 'wolf' }]) wei.say('save', { s: { ...strong(1), tower: 12, ...q } });
+  ok(!lan.last('card', (m) => m.c.beast), 'but none that does not exist', lan.last('card'));
+  bo.say('save', { s: { ...strong(1), tower: 'high' } });
+  bo.say('top');
+  ok(bo.last('top').tower.length === 1 && bo.last('top').tower[0].name === 'Wei Long' && bo.last('top').tower[0].tower === 12, 'the highest climbers are known by name', bo.last('top').tower);
+  // Wei Long rings, and a friend comes after him.
+  const g = `t${wei.id}`;
+  for (const s of [wei, lan, bo]) s.say('part', { k: 'team' });
+  wei.at(0, 0);
+  lan.at(1, 0);
+  agree(wei, 'team', lan);
+  for (const s of [wei, lan, bo]) s.clear();
+  lan.say('near', { g: [g] });
+  ok(!r.packs.get(g), 'nobody goes up before the bell has rung');
+  wei.say('tower', { k: 'start', n: 6 });
+  wei.say('near', { g: [g] });
+  ok(lan.last('tower')?.k === 'call' && lan.last('tower').n === 6 && lan.last('tower').by === wei.id && !bo.last('tower'), 'the team hears who is climbing, and strangers do not', lan.last('tower'));
+  bo.say('near', { g: [g] });
+  lan.say('near', { g: [g] });
+  ok(r.packs.get(g).who.size === 2 && !r.packs.get(g).who.has(bo.id) && r.packs.get(g).by === wei.id, 'the team may follow, strangers may not');
+  lan.say('tower', { k: 'clear', g, n: 6 });
+  ok(!wei.last('tower', (m) => m.k === 'clear') && r.climbs.get(wei.id) === 6, 'only whoever moves the beasts can say that a floor is clear');
+  wei.say('tower', { k: 'clear', g, n: 6 });
+  ok(lan.last('tower', (m) => m.k === 'clear')?.n === 6 && lan.last('tower', (m) => m.k === 'call').n === 7, 'then it is clear for both');
+  wei.say('near', { g: [] });
+  ok(r.packs.get(g).by === lan.id && r.climbs.has(wei.id), 'if one goes the other climbs on');
+  lan.say('tower', { k: 'clear', g, n: 7 });
+  ok(wei.last('tower').k === 'call' && wei.last('tower').n === 8, 'and whoever rang the first bell hears how far, and may come back', wei.last('tower'));
+  bo.at(0, 1);
+  bo.clear();
+  agree(wei, 'team', bo);
+  ok(bo.last('tower')?.n === 8, 'whoever joins the team in the middle of a climb is told of it', bo.last('tower'));
+  bo.say('part', { k: 'team' });
+  wei.clear();
+  lan.say('near', { g: [] });
+  ok(!r.packs.get(g) && !r.climbs.size && wei.last('tower')?.k === 'end', 'and when the last one has gone the bells are still');
+  for (const m of [{ k: 'start', n: 0 }, { k: 'start', n: 1e9 }, { k: 'clear', g: 't99', n: 3 }, { k: 'clear', g: null, n: 3 }, {}]) bo.say('tower', m);
+  ok(!r.climbs.size, 'senseless bells ring nowhere');
+  // Cut off between the bell and the court.
+  wei.say('tower', { k: 'start', n: 1 });
+  wei.say('tower', { k: 'start', n: 11 });
+  ok(r.climbs.get(wei.id) === 11, 'a climb that was cut off does not stand in the way of the next');
+  r.climbs.clear();
+  for (const s of [wei, lan]) s.say('part', { k: 'team' });
+  wei.say('save', { s: strong(1) });
+}
+
+part('What begins anew every Monday');
+{
+  const was = r;
+  r = new Realm({ now: () => time, calm: true });
+  const [wei, lan, bo] = [await come('Wei Long'), await come('Lan Yue', true), await come('Bo Hai')];
+  const w = () => r.week.d, week = w().n, win = (s, n, k = week) => { pass(7); s.say('week', { k: 'bout', w: k, n }); };
+  ok(week === weekOf(time) && wei.last('in').week.bouts === 0 && wei.last('in').week.max === poolOf(1), 'everybody is told how the week stands', wei.last('in').week);
+  win(wei, 1);
+  ok(wei.last('week').w.bouts === 1 && w().ring[wei.id][0] === 1, 'a bout that is won is written down');
+  wei.say('week', { k: 'bout', w: week, n: 2 });
+  ok(w().ring[wei.id][0] === 1, 'but nobody wins two in the same breath');
+  win(wei, 5);
+  win(wei, 2, week - 1);
+  win(wei, '__proto__');
+  ok(w().ring[wei.id][0] === 1, 'and none can be left out, or carried over from last week');
+  for (const n of [2, 3]) win(wei, n);
+  for (const n of [1, 2, 3]) win(lan, n);
+  win(bo, 1);
+  bo.say('top');
+  ok(bo.last('top').ring.map((q) => [q.name, q.bouts].join()).join(' ') === 'Wei Long,3 Lan Yue,3 Bo Hai,1', 'the ring has a ranking, and whoever was there first stands before those who are level', bo.last('top').ring);
+  // The colossus.
+  const g = r.week.pack, blow = (s, n) => { pass(1); s.say('week', { k: 'blows', w: week, n }); };
+  blow(wei, 20);
+  ok(w().hp === w().max, 'nobody strikes the colossus from the other end of the world');
+  wei.at(LAIR.x + 20, LAIR.z);
+  lan.at(LAIR.x - 20, LAIR.z);
+  for (const s of [wei, lan]) s.say('near', { g: [g] });
+  ok(r.packs.get(g)?.who.size === 2, 'everybody at the lair stands before the same beast, team or no team', [...(r.packs.get(g)?.who ?? [])]);
+  blow(wei, 20);
+  ok(w().max - w().hp === 20 && lan.last('titan') === undefined, 'a blow counts');
+  pass(2);
+  ok(lan.last('titan').hp === Math.round(w().hp) && lan.last('titan').souls === 1, 'and those beside them see it', lan.last('titan'));
+  blow(wei, 1e9);
+  ok(w().max - w().hp === 20 + MOST, 'but nobody can do more in one breath than anybody could', w().max - w().hp);
+  for (const n of [-5, NaN, 'x', null, {}]) blow(wei, n);
+  ok(w().max - w().hp === 20 + MOST, 'and nothing heals it');
+  for (let i = 0; i < Math.ceil(SHARE / 30); i++) blow(lan, 30);
+  bo.at(LAIR.x, LAIR.z + 9);
+  blow(bo, 1);
+  w().hp = 1;
+  for (const s of [wei, lan, bo]) s.clear();
+  blow(wei, 5);
+  ok(w().felled && wei.last('week').w.felled && wei.last('news').x.includes(COLOSSI[week % COLOSSI.length].name), 'when it falls everybody hears who did it', wei.last('news'));
+  const due = (s) => s.last('week').w.owed.filter((q) => q.k === 'titan');
+  ok(due(wei).length === 1 && due(lan).length === 1 && !due(bo).length && due(wei)[0].share >= due(lan)[0].share, 'those who had a hand in it have a share, by how much they did', [due(wei), due(lan), due(bo)]);
+  blow(lan, 30);
+  bo.say('near', { g: [] });
+  ok(w().hp <= 0 && !r.open(bo.seat, g), 'and then it is gone until Monday');
+  wei.say('week', { k: 'got', what: 'titan', w: week });
+  ok(!r.week.tell(wei.id).owed.length && r.week.tell(lan.id).owed.length === 1, 'what has arrived is no longer owed');
+  // Monday.
+  time += weekLeft(time) - 1000;
+  pass(3);
+  const rank = (s) => r.week.tell(s.id).owed.find((q) => q.k === 'ring');
+  ok(w().n === week + 1 && !w().felled && !Object.keys(w().ring).length && w().hp === w().max, 'on Monday all of it begins anew');
+  ok(rank(wei).rank === 1 && rank(wei).n === 3 && rank(lan).rank === 2 && rank(bo).rank === 3 && w().saint.name === 'Wei Long', 'the best of the ring are owed their prizes, and the first is named', [rank(wei), rank(lan), rank(bo), w().saint]);
+  ok(r.week.tell(lan.id).owed.length === 2, 'and what was still owed is not forgotten', r.week.tell(lan.id).owed);
+  ok(w().max === poolOf(3), 'three who have been here lately wake a stronger one than one alone', w().max);
+  // Clothes, titles and lives.
+  lan.clear();
+  const bare = { v: 1, realm: 0, stage: 0, tower: 0, fate: 0 };
+  wei.say('save', { s: { ...bare, dress: { me: 'jade.hat..gourd' }, title: 'ring' } });
+  ok(lan.last('card').c.dress === 'jade.hat..gourd' && lan.last('card').c.title === 'ring', 'others see what somebody wears, and the title under their name', lan.last('card'));
+  wei.say('save', { s: { ...bare, dress: { me: '<b>.x.__proto__.' }, title: 'king' } });
+  ok(lan.last('card').c.dress === '' && lan.last('card').c.title === '', 'but nothing that no tailor ever made');
+  wei.say('save', { s: { ...bare, life: 1 } });
+  ok(lan.last('card').c.life === 1 && /let go of everything/.test(lan.last('news').x) && /second life/.test(lan.last('news').x), 'whoever begins again is spoken of', lan.last('news'));
+  for (const m of [{}, { k: 'bout' }, { k: 'blows', w: 'x' }, { k: 'got' }, { k: '__proto__' }]) bo.say('week', m);
+  r.close();
+  r = was;
+}
 
 part('Demons at the gate of a sect');
 wei.at(0, 0);
@@ -718,6 +851,7 @@ ok(old.last('in').save.realm === 3 && quiet.name === 'Quiet Hall' && quiet.lv.ga
   a.say('save', { s: { ...strong(2, 1), items: { herb: 9 } } });
   a.say('sect', { k: 'found', name: 'Long Memory', ...wild(1500, 900) });
   a.say('put', { item: 'ore', n: 2, price: 9 });
+  a.say('week', { k: 'bout', w: r.week.d.n, n: 1 });
   const token = a.last('in').token;
   let twice = '';
   try { new Realm({ file }).close(); } catch (e) { twice = e.message; }
@@ -725,7 +859,7 @@ ok(old.last('in').save.realm === 3 && quiet.name === 'Quiet Hall' && quiet.lv.ga
   r.close();
   r = new Realm({ file, now: () => time, calm: true });
   const b = await back({ token });
-  ok(b.last('in').save?.items.herb === 9 && b.last('in').sect?.name === 'Long Memory' && r.stalls.size === 1 && b.last('in').me.level === 9, 'everything is still there after the server has slept', b.last('in'));
+  ok(b.last('in').save?.items.herb === 9 && b.last('in').sect?.name === 'Long Memory' && r.stalls.size === 1 && b.last('in').me.level === 9 && b.last('in').week.bouts === 1, 'everything is still there after the server has slept', b.last('in'));
   const c = await come('Passer-by');
   c.say('sect', { k: 'join', id: b.last('in').sect.id });
   b.say('shut', { id: c.id, on: true });

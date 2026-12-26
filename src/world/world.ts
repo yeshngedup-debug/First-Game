@@ -13,7 +13,9 @@ import { Heightfield, type Patch } from './heightfield';
 import { isleTurn, isleUnder, overIsle, PALACE, rimAt, rockAt, tarnAt, turfAt, turfGeo } from './isles';
 import { Deep } from './deep';
 import { makeLava } from './lava';
-import { HALF, haven, HEART, HOME, ISLES, LAKE, PLOTS, reaches, RIFT, RIMLAND, SECT, SHRINES, TOWN, VILLAGE, WATERS, ZONES, type Ground, type Water } from './layout';
+import { bellCourt } from './bellcourt';
+import { emptyCourt, lastGate, skyCave, starOrchard, STAR_TREES, swordRing } from './courts';
+import { CAVE, COURT, EMPTY, HALF, haven, HEART, HOME, ISLES, LAKE, LAST_GATE, ORCHARD, PLOTS, reaches, RIFT, RIMLAND, RING, SECT, SHRINES, TOWN, VILLAGE, WATERS, ZONES, type Ground, type Water } from './layout';
 import { readRanges } from './ranges';
 import { ROADS } from './roads';
 import { boulder, cragMat, crystal, Builder, hdr, LAMPS, propMat, U, uploadWorld } from './materials';
@@ -585,7 +587,7 @@ export class World {
   private isleTrees() {
     const out: { x: number; y: number; z: number; s: number; kind: TreeKind }[] = [];
     ISLES.forEach((q, i) => {
-      if (q.grand) return;
+      if (q.grand || q.arena) return;
       const n = Math.round(q.r / 3.4);
       for (let k = 0; k < n; k++) {
         const a = k * 2.399 + i;
@@ -599,6 +601,7 @@ export class World {
         out.push({ x: q.x + x, z: q.z + z, y: turfAt(q, q.x + x, q.z + z) - 0.15, s: 0.75 + hash2(i, k) * 0.55, kind: pine ? 'pine' : 'blossom' });
       }
     });
+    for (const [x, z, s] of STAR_TREES) out.push({ x: ORCHARD.x + x, z: ORCHARD.z + z, y: turfAt(ORCHARD, ORCHARD.x + x, ORCHARD.z + z) - 0.15, s, kind: 'blossom' });
     return out;
   }
   private isles(crags: Kit | null, rockbed: Kit | null, pavilion: Kit | null) {
@@ -615,6 +618,8 @@ export class World {
         if (rockbed) this.stand(rockbed, 'skyisle', q.x, q.top, q.z, 0, { far: 5200, mat: cragMat({ c: '#8d8678', top: '#86a14e', grand: true }), fine: 420 });
       } else if (crags) this.stand(crags, i % 2 ? 'isle2' : 'isle1', q.x, q.top, q.z, isleTurn(q.r), { far, scale: q.r, mat: under, fine: 160 });
     });
+    this.one(COURT.x, COURT.z, (s) => bellCourt(s, (x, z) => turfAt(COURT, COURT.x + x, COURT.z + z) - COURT.top), 1500, COURT.top);
+    for (const [q, fn, far] of [[LAST_GATE, lastGate, 2600], [ORCHARD, starOrchard, 1600], [EMPTY, emptyCourt, 2000], [RING, swordRing, 1500], [CAVE, skyCave, 900]] as const) this.one(q.x, q.z, fn, far, q.top);
     const main = ISLES[0];
     if (pavilion) this.stand(pavilion, 'pavilion', main.x, main.top + 1.2, main.z, 0.5, { far: 900, scale: 1.25 });
     else {
@@ -645,7 +650,7 @@ export class World {
       ...palaceFalls,
       // Every other isle has a spring that thins to mist on its way down.
       ...ISLES.flatMap((q, i): Fall[] => {
-        if (q.grand || i % 2) return [];
+        if (q.grand || q.arena || i % 2) return [];
         const a = i * 1.7;
         const e = rimAt(q, a);
         const [x, z] = [q.x + Math.cos(a) * (e + 0.3), q.z + Math.sin(a) * (e + 0.3)];
@@ -865,6 +870,13 @@ export class World {
   }
 
   /** Solids within reach of a point, for the camera to test against. */
+  /** How brightly dust over a spot is lit, 1 in the open: trees throw their shade on it. Asked for often, so it is remembered for a stride. */
+  shine(x: number, y: number, z: number) {
+    const q = this.lit;
+    if (Math.abs(q.x - x) + Math.abs(q.z - z) > 1.2) [q.x, q.z, q.v] = [x, z, 1 - 0.45 * this.flora.shade(x, y, z, this.sky.light)];
+    return q.v;
+  }
+  private lit = { x: 1e9, z: 0, v: 1 };
   solidsNear(p: THREE.Vector3, r: number) {
     const out: Solid[] = [];
     const near = (s: Solid) => Math.hypot(s.x - p.x, s.z - p.z) < r + s.hw + s.hd && out.push(s);
@@ -894,6 +906,8 @@ export class World {
   /** How strongly each land with weather of its own is felt where the player is. */
   readonly felt: Record<string, number> = {};
   private near: { l: Lamp; d: number }[] = [];
+  /** Lights that people have lit, and may put out or carry off again. */
+  readonly extra = new Set<Lamp>();
   /** A light held up for a picture, as on a stage: where, how far it reaches, its colour. */
   key: Lamp | null = null;
   /** Give the shaders the nearest lamps, each fading out before another takes its place. By day only those in rooms burn, and pearls. */
@@ -908,6 +922,7 @@ export class World {
       if (d < reach) near.push({ l, d });
     };
     this.lamps.forEach(add);
+    this.extra.forEach(add);
     const sect = this.landAt(at.x, at.z, 190);
     if (sect) {
       for (const m of sect.built.values()) m.lamps.forEach(add);

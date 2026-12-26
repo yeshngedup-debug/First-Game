@@ -4,7 +4,7 @@ import type { Land } from '../data/sects';
 import { STAKE } from '../data/war';
 import type { Act } from '../core/keys';
 import { clamp, fmt } from '../core/math';
-import { ITEMS, PENDANT, REALMS, STAGES, WORTH } from '../data/content';
+import { ITEMS, PENDANT, rankOf, REALMS, STAGES, WORTH } from '../data/content';
 import type { Game } from '../game';
 import type { Fellow } from '../net/fellow';
 import { RANK_NAMES, type AskKind, type Card, type Offer, type Rank, type Said } from '../net/realm';
@@ -25,7 +25,7 @@ const ASKED: Record<AskKind, (o: Offer) => string> = {
 };
 const RANKS: Rank[] = ['outer', 'inner', 'elder', 'master'];
 /** Realm and stage in words. */
-export const strength = (level: number) => `${REALMS[Math.min(REALMS.length - 1, level >> 2)].name}, ${STAGES[level & 3]}`;
+export const strength = rankOf;
 const seal = (level: number) => {
   const r = Math.min(REALMS.length - 1, level >> 2);
   return `<span class="pic seal" style="color:${REALMS[r].color}">${brush(SEALS[r])}</span>`;
@@ -247,22 +247,25 @@ export class Society {
     const title = [strength(c.level), c.sect ? `${RANK_NAMES[c.sect.rank]} of ${c.sect.name}` : 'Walks alone'].join('. ');
     this.ui.talk({ human: f.human, yaw: f.yaw, def: { name: c.name, title } }, `${ties.length ? `${ties.join('. ')}.` : 'A fellow cultivator, met on the road.'}${c.away ? ' They are resting just now, and may not answer.' : ''}`, list);
   }
-  private gifts(f: Fellow) {
+  private gifts(f: Fellow, page = 0) {
     const { state } = this.g;
     if (!f.human) return this.ui.closeTalk();
     const speaker = { human: f.human, yaw: f.yaw, def: { name: f.name, title: 'A gift' } };
-    const ids = Object.keys(ITEMS).filter((i) => Math.floor(state.count(i)) > 0).sort((a, b) => Number(b === 'stone') - Number(a === 'stone') || (WORTH[b] ?? 40) - (WORTH[a] ?? 40)).slice(0, 8);
-    const list: Choice[] = ids.map((i) => ({
+    const ids = Object.keys(ITEMS).filter((i) => Math.floor(state.count(i)) > 0).sort((a, b) => Number(b === 'stone') - Number(a === 'stone') || (WORTH[b] ?? 40) - (WORTH[a] ?? 40));
+    // Eight kinds to a page, or the list would not fit the screen.
+    const pages = Math.max(1, Math.ceil(ids.length / 8));
+    const list: Choice[] = ids.slice(page * 8, page * 8 + 8).map((i) => ({
       label: ITEMS[i].name, hint: `${fmt(Math.floor(state.count(i)))} held`, act: () => {
         const have = Math.floor(state.count(i));
         const sizes = [...new Set([1, 5, 10, 50, 100, 500, Math.floor(have / 2), have])].filter((n) => n > 0 && n <= have).sort((a, b) => a - b).slice(-6);
         this.ui.talk(speaker, `How much of it? You have ${fmt(have)} ${ITEMS[i].name}.`, [
           ...sizes.map((n): Choice => ({ label: n === have ? `All ${fmt(n)}` : fmt(n), act: () => this.done(() => this.g.realm.give(f.id, i, n)) })),
-          { label: 'Something else', tone: 'dim', act: () => this.gifts(f) },
+          { label: 'Something else', tone: 'dim', act: () => this.gifts(f, page) },
         ]);
       },
     }));
     if (!list.length) list.push({ label: 'My bag is empty', off: true, act: () => {} });
+    if (pages > 1) list.push({ label: 'Look further down in the bag', hint: `${page + 1} of ${pages}`, tone: 'dim', act: () => this.gifts(f, (page + 1) % pages) });
     list.push({ label: 'Never mind', tone: 'dim', act: () => this.meet(f) });
     this.ui.talk(speaker, 'What will you give?', list);
   }
@@ -359,7 +362,7 @@ export class Society {
 
   // Pages --------------------------------------------------------------------------------------
   /** Asks the realm for a list if the last one is old. */
-  private want(k: 'sects' | 'stalls' | 'top') {
+  want(k: 'sects' | 'stalls' | 'top') {
     if (performance.now() - this.asked[k] < 8000) return;
     this.asked[k] = performance.now();
     this.g.realm.send({ t: k });
@@ -465,6 +468,13 @@ export class Society {
     const deal = (id: number, asked: boolean) => (realm.me.sect ? (realm.me.sect.id === id ? 'Yours' : '') : asked ? button('Letter sent', 'join', '', id, 'off') : button('Ask to join', 'join', '', id, 'hot'));
     return `<div class="grid">${l.map((q) => `<div class="item"><span class="pic">${icon('hall')}</span><div><b>${esc(q.name)}<u>${q.palace ? 'Sky Palace, ' : ''}might ${fmt(q.might)}</u></b><p>${esc(q.notice) || 'No notice hangs at the gate.'}</p><small>Sect Master ${esc(q.master)}, ${q.n} ${q.n === 1 ? 'member' : 'members'}, ${q.halls} ${q.halls === 1 ? 'hall' : 'halls'}</small></div><span class="deal">${deal(q.id, q.asked)}</span></div>`).join('')}</div>`;
   }
+  /** Who has climbed highest up the Frozen Pagoda. */
+  climbers() {
+    const { realm } = this.g;
+    this.want('top');
+    const l = realm.top?.tower ?? [];
+    return `<h4>Highest in the realm</h4>${l.length ? `<ol class="ladder">${l.map((q, i) => `<li class="${q.id === realm.id ? 'me' : ''}"><i>${i + 1}</i><b>${esc(q.name)}</b><span>floor ${q.tower}</span></li>`).join('')}</ol>` : `<p class="empty">${realm.top ? 'Nobody yet' : 'Asking the realm…'}</p>`}`;
+  }
   private top() {
     const { realm } = this.g;
     this.want('top');
@@ -472,7 +482,7 @@ export class Society {
     if (!t) return '<p class="empty">Asking the realm…</p>';
     const row = (name: string, say: string, n: number, me = false) => `<li class="${me ? 'me' : ''}"><i>${n + 1}</i><b>${esc(name)}</b><span>${esc(say)}</span></li>`;
     const list = (h: string, l: string) => `<div><h4>${h}</h4>${l ? `<ol class="ladder">${l}</ol>` : '<p class="empty">Nobody yet</p>'}</div>`;
-    return `<div class="three">${list('The long path', t.path.map((q, i) => row(q.name, strength(q.level), i, q.id === realm.id)).join(''))}${list('Duels', t.duel.map((q, i) => row(q.name, `${q.wins} won`, i, q.id === realm.id)).join(''))}${list('Sects', t.sects.map((q, i) => row(q.name, `${q.palace ? 'Sky Palace, ' : ''}might ${fmt(q.might)}`, i, q.name === realm.me.sect?.name)).join(''))}</div>`;
+    return `<div class="three five">${list('The long path', t.path.map((q, i) => row(q.name, strength(q.level), i, q.id === realm.id)).join(''))}${list('Duels', t.duel.map((q, i) => row(q.name, `${q.wins} won`, i, q.id === realm.id)).join(''))}${list('The Frozen Pagoda', (t.tower ?? []).map((q, i) => row(q.name, `floor ${q.tower}`, i, q.id === realm.id)).join(''))}${list('The ring, this week', (t.ring ?? []).map((q, i) => row(q.name, `${q.bouts} won`, i, q.id === realm.id)).join(''))}${list('Sects', t.sects.map((q, i) => row(q.name, `${q.palace ? 'Sky Palace, ' : ''}might ${fmt(q.might)}`, i, q.name === realm.me.sect?.name)).join(''))}</div>`;
   }
 
   // The sect, as those who belong to it see it --------------------------------------------------
@@ -600,10 +610,7 @@ export class Society {
         bus.emit('toast', 'The notice hangs at the gate', 'good');
         return true;
       case 'donate':
-        if (!realm.held() && state.pay({ [v]: n })) {
-          realm.send({ t: 'sect', k: 'give', item: v, n });
-          g.audio.play('pickup');
-        }
+        if (!realm.held() && realm.deal({ [v]: n }, { t: 'sect', k: 'give', item: v, n })) g.audio.play('pickup');
         return true;
       case 'wares':
         this.wares = v === this.wares ? '' : v;
@@ -612,19 +619,16 @@ export class Society {
         if (realm.held()) return true;
         const [k, price] = [Math.floor(Number(field('n'))), Math.floor(Number(field('price')))];
         if (!(k > 0) || !(price > 0)) bus.emit('toast', 'Say how many, and for how many spirit stones', 'warn');
-        else if (!state.pay({ [this.wares]: k })) bus.emit('toast', `You have only ${Math.floor(state.count(this.wares))}`, 'warn');
-        else {
-          realm.send({ t: 'put', item: this.wares, n: k, price });
-          this.wares = '';
-        }
+        else if (state.count(this.wares) < k) bus.emit('toast', `You have only ${Math.floor(state.count(this.wares))}`, 'warn');
+        else if (realm.deal({ [this.wares]: k }, { t: 'put', item: this.wares, n: k, price })) this.wares = '';
         return true;
       }
       case 'take': {
         const q = realm.stalls?.find((o) => o.id === n);
-        if (!q || (!q.mine && !state.pay({ stone: q.price }))) return true;
+        const paid = q?.mine ? 0 : (q?.price ?? 0);
+        if (!q || !realm.deal(paid ? { stone: paid } : {}, { t: 'buy', id: q.id, item: q.item, n: q.n, paid })) return true;
         // A second click must not pay a second time.
         realm.stalls = realm.stalls!.filter((o) => o !== q);
-        realm.send({ t: 'buy', id: q.id, item: q.item, n: q.n, paid: q.mine ? 0 : q.price });
         if (!q.mine && !state.s.deeds.includes('traded')) state.s.deeds.push('traded');
         return true;
       }

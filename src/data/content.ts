@@ -27,6 +27,8 @@ export const VOID = 5;
 /** Metres one Void Step carries, by realm. */
 export const STEP = [0, 0, 0, 0, 0, 80, 100, 125, 155, 190];
 export const MAX_LEVEL = REALMS.length * 4 - 1;
+/** How strong somebody is, in words. Past the last realm there are none left. */
+export const rankOf = (level: number) => (level > MAX_LEVEL ? `${REALMS[REALMS.length - 1].name}, and beyond` : `${REALMS[level >> 2].name}, ${STAGES[level & 3]}`);
 
 export const qiNeed = (level: number) => Math.round(60 * Math.pow(1.52, level));
 export const hpFor = (level: number) => 110 * Math.pow(1.26, level);
@@ -75,6 +77,8 @@ export type Cost = Record<string, number>;
 
 /** What a thing is worth at the market, in spirit stones. Merchants pay less and ask more. */
 export const WORTH: Record<string, number> = { herb: 4, bamboo: 5, ore: 9, tusk: 10, core: 11, lotus: 14, foxfire: 16, feather: 24, marrow: 32, soullily: 42, ember: 46, demon: 52, yinpearl: 60, hellchain: 85, riftshard: 170, peach: 90, skyjade: 140, healPill: 14, qiPill: 40 };
+/** 0 common, 1 worth a look, 2 precious: how much is made of it when it falls to somebody. */
+export const rarity = (id: string) => (ITEMS[id]?.pill || (WORTH[id] ?? 0) >= 60 ? 2 : (WORTH[id] ?? 0) >= 15 ? 1 : 0);
 export const payFor = (id: string) => Math.max(1, Math.floor(WORTH[id] * 0.6));
 export const askFor = (id: string) => Math.ceil(WORTH[id] * 1.9);
 /** What the stalls may have. A handful is out each day. */
@@ -130,7 +134,7 @@ export const SKILLS: Skill[] = [
   { id: 'heaven', name: 'One Sword Opens Heaven', icon: 'heaven', cost: 160, cd: 70, level: 36, desc: 'One stroke, from one end of the sky to the other.' },
 ];
 
-export type Body = 'wolf' | 'boar' | 'fox' | 'crane' | 'ape' | 'tortoise' | 'imp' | 'brute' | 'lord' | 'cultivator' | 'ox' | 'horse' | 'asura' | 'hound' | 'bat' | 'corpse' | 'bride' | 'tiger' | 'serpent' | 'spider' | 'scorpion' | 'golem' | 'deer' | 'hare' | 'panda' | 'buffalo' | 'dragon' | 'phoenix' | 'whitetiger' | 'guardian' | 'qilin';
+export type Body = 'wolf' | 'boar' | 'fox' | 'crane' | 'ape' | 'tortoise' | 'imp' | 'brute' | 'lord' | 'cultivator' | 'ox' | 'horse' | 'asura' | 'hound' | 'bat' | 'corpse' | 'bride' | 'tiger' | 'serpent' | 'spider' | 'scorpion' | 'golem' | 'deer' | 'hare' | 'panda' | 'buffalo' | 'dragon' | 'phoenix' | 'whitetiger' | 'guardian' | 'qilin' | 'duelist';
 /**
  * How an attack lands: bite in front, charge along a line, slam around itself, a bolt, a sweep across everything before it, a hook that
  * drags its catch in, a leap that comes down on somebody, a dive out of the air, a whirl of blades, a storm of falling fire, and a call to the fallen.
@@ -174,7 +178,22 @@ export interface Beast {
   storm?: 'fire' | 'thunder' | 'frost';
   /** Burns to ash when it is beaten, and rises out of it once. */
   ashes?: boolean;
+  /** A cultivator like the hero: which of the eight they look like, what they wield, and the colour of their clothes. */
+  who?: number;
+  arms?: string;
+  cloth?: [string, number];
 }
+/** How the eight kinds of cultivator fight in the ring, in the order of HEROES: brothers first. */
+const DUELS: [arms: string, move: Move, faces: Move[][], glow: string, storm: Beast['storm']][] = [
+  ['sword2', 'sweep', [['sweep', 'charge', 'bolt'], ['leap', 'sweep', 'charge'], ['whirl', 'charge', 'bolt', 'leap']], '#a8e4ff', 'frost'],
+  ['sabre2', 'sweep', [['sweep', 'slam'], ['leap', 'slam', 'sweep'], ['whirl', 'slam', 'charge']], '#7ff0b4', 'fire'],
+  ['spear2', 'charge', [['charge', 'sweep'], ['leap', 'charge', 'sweep'], ['whirl', 'charge', 'storm']], '#c8d4ff', 'thunder'],
+  ['fist2', 'slam', [['slam', 'charge'], ['leap', 'slam', 'charge'], ['whirl', 'slam', 'charge']], '#7fe0a0', 'thunder'],
+  ['twin2', 'sweep', [['sweep', 'charge'], ['whirl', 'charge', 'sweep'], ['whirl', 'leap', 'charge']], '#8fd4ff', 'frost'],
+  ['fan2', 'sweep', [['sweep', 'bolt'], ['bolt', 'whirl', 'sweep'], ['storm', 'whirl', 'bolt']], '#4fe0b0', 'fire'],
+  ['flute2', 'bolt', [['bolt', 'sweep'], ['bolt', 'storm', 'sweep'], ['storm', 'bolt', 'leap']], '#c89aff', 'frost'],
+  ['bow2', 'bolt', [['bolt', 'leap'], ['bolt', 'storm', 'leap'], ['storm', 'bolt', 'leap']], '#cfd8ff', 'frost'],
+];
 export const BEASTS: Record<string, Beast> = {
   wolf: { name: 'Greywind Wolf', body: 'wolf', hp: 1, atk: 1, speed: 7.2, reach: 2.3, radius: 0.7, windup: 0.55, move: 'bite', drops: [['core', 0.6, 1, 1], ['stone', 0.7, 1, 3], ['herb', 0.2, 1, 1]] },
   boar: { name: 'Stonetusk Boar', body: 'boar', hp: 1.7, atk: 1.25, speed: 6, reach: 9, radius: 0.95, windup: 0.85, move: 'charge', drops: [['tusk', 0.75, 1, 2], ['core', 0.6, 1, 1], ['stone', 0.6, 2, 4]] },
@@ -222,6 +241,16 @@ export const BEASTS: Record<string, Beast> = {
   ox: { name: 'Ox-Head Gaoler', body: 'ox', hp: 4.4, atk: 1.6, speed: 5.4, reach: 4.6, radius: 1.15, windup: 0.95, move: 'sweep', mix: [['charge', 0.4]], demon: true, scale: 1.08, drops: [['hellchain', 0.7, 1, 2], ['demon', 0.9, 2, 3], ['stone', 1, 18, 32]] },
   horse: { name: 'Horse-Face Gaoler', body: 'horse', hp: 3.6, atk: 1.45, speed: 6.2, reach: 4.4, radius: 1, windup: 0.85, move: 'slam', mix: [['hook', 0.55]], demon: true, scale: 1.08, drops: [['hellchain', 0.7, 1, 2], ['demon', 0.9, 2, 3], ['stone', 1, 18, 32]] },
   asura: { name: 'Six-Armed Asura', body: 'asura', hp: 8, atk: 1.75, speed: 6, reach: 5.6, radius: 1.25, windup: 0.9, move: 'sweep', mix: [['slam', 0.5]], demon: true, grand: 1.42, faces: [['sweep', 'slam', 'charge'], ['whirl', 'bolt', 'sweep', 'charge'], ['storm', 'whirl', 'sweep', 'slam']], turns: ['The Asura turns its face of sorrow', 'The Asura turns its face of wrath'], glow: '#ff8a3a', drops: [['demon', 1, 4, 8], ['riftshard', 0.9, 1, 2], ['stone', 1, 60, 90]] },
+  // Those of the upper heavens.
+  porter: { name: 'Heaven’s Porter', body: 'golem', hp: 5.4, atk: 1.6, speed: 4.8, reach: 4.8, radius: 1.35, windup: 0.98, move: 'slam', grand: 2.1, storm: 'thunder', faces: [['slam', 'sweep', 'charge'], ['slam', 'bolt', 'charge', 'sweep'], ['storm', 'slam', 'charge', 'sweep']], turns: ['The Porter sets down the keys', 'The Porter forgets which side of the gate it was guarding'], dye: ['#e6cf96', 0.82], hue: '#ffd35a', glow: '#ffd35a', drops: [] },
+  changxi: { name: 'Changxi', body: 'bride', hp: 4.6, atk: 1.55, speed: 6, reach: 16, radius: 0.6, windup: 0.82, move: 'bolt', grand: 1.3, storm: 'frost', snare: 0.6, faces: [['bolt', 'sweep'], ['storm', 'bolt', 'sweep'], ['storm', 'whirl', 'bolt']], turns: ['The stars in the grass begin to rise', 'There are twelve moons in the sky, and all of them are looking at you'], tint: [0.9, 1.35, 2.1], glow: '#b8d4ff', drops: [] },
+  ascended: { name: 'The First to Arrive', body: 'duelist', who: 0, arms: 'sword3', cloth: ['#f6e6b8', 0.9], hp: 4.8, atk: 1.6, speed: 7.4, reach: 4.4, radius: 0.5, windup: 0.62, move: 'sweep', grand: 1.12, storm: 'thunder', faces: [['sweep', 'charge', 'bolt'], ['leap', 'charge', 'bolt', 'sweep'], ['storm', 'whirl', 'leap', 'charge']], turns: ['“Good. Then I need not hold back”', '“Nobody ever told me what comes after this”'], glow: '#ffd86a', drops: [] },
+  // Those who step into the ring, one for each way of fighting. How they are called changes from bout to bout.
+  ...Object.fromEntries(DUELS.map(([arms, move, faces, glow, storm], who): [string, Beast] => [`duel${who}`, { name: 'Challenger', body: 'duelist', who, arms, hp: 1, atk: 0.8, speed: 7, reach: 4, radius: 0.45, windup: 0.62, move, faces, glow, storm, grand: 1, drops: [] }])),
+  // What lies under the Aurora Ice, one after another. Only one of them is ever awake.
+  titanstone: { name: 'Buzhou', body: 'golem', hp: 1, atk: 1.1, speed: 4.4, reach: 4.8, radius: 1.35, windup: 1.15, move: 'slam', grand: 4.6, storm: 'frost', faces: [['slam', 'sweep', 'charge'], ['slam', 'bolt', 'charge'], ['storm', 'slam', 'sweep', 'bolt']], turns: ['Half a mountain comes off its shoulders', 'It remembers what it was holding up'], dye: ['#7f93a8', 0.6], hue: '#7fd4ff', glow: '#a8dcff', drops: [] },
+  titanshell: { name: 'Ao Ling', body: 'guardian', hp: 1, atk: 1.1, speed: 3.8, reach: 4.6, radius: 1.35, windup: 1.2, move: 'slam', grand: 4.2, storm: 'frost', faces: [['slam', 'sweep', 'bolt'], ['bolt', 'slam', 'charge'], ['storm', 'slam', 'bolt', 'sweep']], turns: ['The ice under it begins to sing', 'It draws in its head, and the wind stops'], glow: '#bfe6ff', drops: [] },
+  titanhorn: { name: 'Kui', body: 'ape', hp: 1, atk: 1.1, speed: 5, reach: 4.4, radius: 1.2, windup: 1.1, move: 'slam', grand: 4.4, storm: 'thunder', faces: [['slam', 'charge'], ['slam', 'bolt', 'charge'], ['storm', 'slam', 'charge']], turns: ['It beats its own ribs, and the sky answers', 'Every hair on it stands up'], dye: ['#3f5a7a', 0.6], hue: '#8fe4ff', glow: '#9fd0ff', drops: [] },
   lord: { name: 'Demon General', body: 'lord', hp: 8, atk: 1.8, speed: 5.4, reach: 5.5, radius: 1.3, windup: 0.95, move: 'slam', mix: [['sweep', 0.45]], demon: true, scale: 1.15, drops: [['demon', 1, 4, 7], ['hellchain', 0.7, 1, 2], ['riftshard', 0.5, 1, 1], ['stone', 1, 40, 70]] },
 };
 
@@ -235,6 +264,8 @@ export interface Boss {
   drops: [string, number][];
   /** What is said when it notices somebody, where that is not the usual. */
   wakes?: string;
+  /** Height of the floating isle it keeps, for those in the upper heavens. */
+  sky?: number;
 }
 export const BOSSES: Boss[] = [
   { id: 'tusk', kind: 'boar', name: 'Old Mountain-Breaker', level: 4, x: -690, z: 150, drops: [['tusk', 6], ['core', 5], ['stone', 60]] },
@@ -262,6 +293,16 @@ export const BOSSES: Boss[] = [
   { id: 'vermilion', kind: 'vermilion', name: 'Vermilion Bird, Guardian of the South', level: 24, x: -444, z: 1960, drops: [['feather', 30], ['ember', 30], ['skyjade', 8], ['stone', 4000]], wakes: 'A second sun opens its wings' },
   { id: 'azuredragon', kind: 'azuredragon', name: 'Azure Dragon, Guardian of the East', level: 26, x: 1576, z: -444, drops: [['riftshard', 6], ['yinpearl', 14], ['skyjade', 10], ['stone', 6000]], wakes: 'The clouds have scales' },
 ];
+
+/** Those who stayed when the gods left. They keep the three isles over the Broken Pillar, and each of them that is beaten leaves its strength behind for good. */
+export const HIGH_BOSSES: Boss[] = [
+  { id: 'lastgate', kind: 'porter', name: 'The Porter of the Last Gate', level: 38, x: 250, z: -706, sky: 860, drops: [['skyjade', 10], ['riftshard', 6], ['stone', 30000]], wakes: 'It has not had to stand up for nine hundred years' },
+  { id: 'stars', kind: 'changxi', name: 'Changxi, Who Counted the Moons', level: 40, x: 20, z: -866, sky: 985, drops: [['yinpearl', 16], ['skyjade', 12], ['stone', 45000]], wakes: 'She loses count, and looks up' },
+  { id: 'first', kind: 'ascended', name: 'Gu Changsheng, the First to Arrive', level: 42, x: -260, z: -726, sky: 1120, drops: [['riftshard', 14], ['skyjade', 18], ['stone', 80000]], wakes: '“I had hoped somebody would come. I had hoped they would not”' },
+];
+export const ALL_BOSSES = [...BOSSES, ...HIGH_BOSSES];
+/** What each of the three leaves to whoever has beaten them: attack and health together. */
+export const LEGACY = 0.03;
 
 /** The five holy beasts, where they are said to be, and the lasting gift of whoever has won them over. */
 export interface Guardian {

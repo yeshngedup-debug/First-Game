@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { bus, type Bond } from '../core/state';
+import { bus, newBond, type Bond } from '../core/state';
 import { clamp, damp, dampAngle, Facing, rnd } from '../core/math';
 import { AFF_BOND, AFF_COMPANION, ITEMS, PARTNERS, PENDANT, type PartnerDef } from '../data/content';
+import { Garb } from '../entities/garb';
 import { Humanoid, type Act, type Mode } from '../entities/humanoid';
 import type { Game } from '../game';
-import { HOME } from '../world/layout';
+import { HOME, RING } from '../world/layout';
 import { nearLens, type Actor } from './player';
 
 const A = new THREE.Vector3();
@@ -23,6 +24,7 @@ export class Partner implements Actor {
   radius = 0.4;
   alive = true;
   human: Humanoid;
+  garb: Garb;
   yaw = rnd.range(0, 6);
   private facing = new Facing();
   hp = 1;
@@ -39,12 +41,13 @@ export class Partner implements Actor {
   private swim = { lie: 0, ph: Math.random(), quick: 0 };
   constructor(private g: Game, public def: PartnerDef) {
     this.human = new Humanoid(def.look, def.weapon);
+    this.garb = new Garb(this.human.rig);
     this.goHome();
     g.scene.add(this.human.group);
   }
   get bond(): Bond {
     const b = this.g.state.s.bonds;
-    return (b[this.def.id] ??= { met: false, aff: 0, bonded: false, request: 0, talkAt: 0 });
+    return (b[this.def.id] ??= newBond());
   }
   get follows() {
     return this.g.state.s.companion === this.def.id;
@@ -90,6 +93,7 @@ export class Partner implements Actor {
       return;
     }
     this.human.group.visible = true;
+    this.garb.wear(g.state.s.dress[def.id] ?? '');
     this.cd -= dt;
     this.calm += dt;
     if (this.act) {
@@ -102,6 +106,13 @@ export class Partner implements Actor {
       mode = 'dead';
       this.down -= dt;
       if (this.down <= 0) this.join();
+    } else if (this.follows && g.ring.on) {
+      // Those who came along watch from the rope, and keep their hands to themselves.
+      const [x, z] = [RING.x - 3.4, RING.z + 19.6];
+      this.pos.set(x, g.world.ground(x, z, RING.top + 5), z);
+      this.yaw = dampAngle(this.yaw, Math.atan2(p.pos.x - x, p.pos.z - z), 6, dt);
+      this.human.draw(false);
+      this.hp = g.state.maxHp * 0.9;
     } else if (this.follows) {
       const st = STYLE[def.id];
       if (this.calm > 5) this.hp = Math.min(g.state.maxHp * 0.9, this.hp + g.state.maxHp * 0.06 * dt);
@@ -268,12 +279,12 @@ export class Partners {
   }
   get fighters(): Actor[] {
     const c = this.companion;
-    return c?.alive ? [c] : [];
+    return c?.alive && !this.g.ring.on ? [c] : [];
   }
   /** A bonded partner close by takes part of the blow when you are weak. */
   get shielded() {
     const c = this.companion;
-    return !!c && c.alive && c.bond.bonded && this.g.state.hurtRatio() < 0.4 && c.pos.distanceTo(this.g.player.pos) < 9;
+    return !!c && c.alive && !this.g.ring.on && c.bond.bonded && this.g.state.hurtRatio() < 0.4 && c.pos.distanceTo(this.g.player.pos) < 9;
   }
   near(p: THREE.Vector3) {
     // A companion is always near, so they are spoken to from the Bonds panel instead.
@@ -318,7 +329,7 @@ export class Partners {
     const b = p.bond;
     const d = p.def;
     const s = g.state;
-    const c: Choice[] = [];
+    const c: Choice[] = g.tales.choices(p);
     if (b.request < 2) {
       const have = s.count(d.request.item) >= d.request.n;
       if (b.request === 0) c.push({ label: 'Can I help with anything?', act: () => { b.request = 1; this.menu(p, d.request.ask); } });

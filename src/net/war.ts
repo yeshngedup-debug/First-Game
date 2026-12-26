@@ -156,10 +156,9 @@ export class Wars {
   }
   /** Lays down the stake and sends word. */
   declare(id: number, palace: boolean) {
-    const { realm, state, audio } = this.g;
+    const { realm, audio } = this.g;
     const paid = Math.max(0, STAKE - (realm.sect?.chest.stone ?? 0));
-    if (paid && !state.pay({ stone: paid })) return audio.play('deny');
-    realm.send({ t: 'siege', k: 'declare', id, palace, paid });
+    if (!realm.deal(paid ? { stone: paid } : {}, { t: 'siege', k: 'declare', id, palace, paid })) audio.play('deny');
   }
 
   told(l: Fray[]) {

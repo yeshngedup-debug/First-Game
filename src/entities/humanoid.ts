@@ -510,7 +510,7 @@ const nearer = (s: { vertexShader: string }) => {
 const FACE_RAMP = 'saturate( dot( geometryNormal, directLight.direction ) )';
 const MANNERS: Record<FigureId, Manner> = { cloud: 'scholar', night: 'calm', blade: 'bold', tiger: 'free', demon: 'fell', sister: 'lithe', ember: 'grace', moon: 'cool', falcon: 'lithe', shen: 'grace', lin: 'cool', bai: 'free', yan: 'wild', novice: 'calm', maid: 'grace', farmer: 'easy', smith: 'easy', trader: 'grace', maiden: 'grace', elder: 'scholar', merchant: 'scholar', child: 'easy', corpse: 'calm', bride: 'cool' };
 const bodyCache = new Map<string, THREE.BufferGeometry>();
-export type Mode = 'ground' | 'air' | 'glide' | 'fly' | 'sit' | 'bench' | 'dead' | 'swim';
+export type Mode = 'ground' | 'air' | 'glide' | 'fly' | 'sit' | 'bench' | 'ride' | 'dead' | 'swim';
 /** The last four belong to the first sword arts: the crescent, the rain, the array and the palm. The greater ones are in blows.ts. */
 export type ActName = 'slash1' | 'slash2' | 'slash3' | 'cast' | 'raise' | 'dodge' | 'hurt' | 'sweep' | 'summon' | 'seal' | 'press' | Blow | Gesture;
 export interface Act {

@@ -8,7 +8,7 @@ import { U } from './materials';
 const M = N / 2;
 /** Doublings of the step: the last one looks 256 points, a kilometre, towards the sun. */
 const STEPS = 9;
-const MANY = 48;
+const MANY = 64;
 
 /**
  * The shadow the land itself throws. For every spot it keeps the height above which the sun gets through, so anything standing there,

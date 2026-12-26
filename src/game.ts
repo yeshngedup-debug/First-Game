@@ -14,14 +14,24 @@ import { Folk } from './systems/folk';
 import { Enemies } from './systems/enemies';
 import { Invasion, Meditation, Tribulation } from './systems/events';
 import { Partners } from './systems/partners';
+import { Pets } from './systems/pet';
+import { Photo } from './systems/photo';
 import { CamRig, Player } from './systems/player';
+import { Board } from './systems/board';
+import { Courts } from './systems/courts';
+import { Home } from './systems/home';
 import { Quests } from './systems/quests';
-import { Loot, Nodes } from './systems/resources';
+import { Ring } from './systems/ring';
+import { Tales } from './systems/tales';
+import { Tower } from './systems/tower';
+import { Loot } from './systems/loot';
+import { Nodes } from './systems/resources';
 import { Sect } from './systems/sect';
 import { Survey } from './systems/survey';
 import { Arts } from './systems/arts';
 import { Schools } from './systems/schools';
 import { Vfx } from './systems/vfx';
+import { Week } from './systems/week';
 import { Wildlife } from './systems/wildlife';
 import { Wonders } from './systems/wonders';
 import { nextPicture } from './entities/beasts';
@@ -65,17 +75,26 @@ export class Game {
   sect!: Sect;
   survey!: Survey;
   partners!: Partners;
+  pets!: Pets;
   meditation!: Meditation;
   tribulation!: Tribulation;
   invasion!: Invasion;
   arts!: Arts;
   schools!: Schools;
   quests!: Quests;
+  board!: Board;
+  tales!: Tales;
+  tower!: Tower;
+  week!: Week;
+  ring!: Ring;
+  courts!: Courts;
+  home!: Home;
   wonders!: Wonders;
   folk!: Folk;
   wildlife!: Wildlife;
   ui!: UI;
   phone!: Phone;
+  photo!: Photo;
   /** The one world, and everybody else in it. */
   realm = new Realm(this);
   started = false;
@@ -132,6 +151,7 @@ export class Game {
     this.world.flora.picture(this.renderer);
     this.shade = new LandShade();
     this.vfx = new Vfx(this.world);
+    this.vfx.bind = (f) => this.player?.carry(f) ?? f;
     this.scene.add(this.vfx.group);
     this.cam = new CamRig(this, new THREE.PerspectiveCamera(60, 1, 0.3, 9500));
     this.build();
@@ -157,21 +177,30 @@ export class Game {
     this.schools = new Schools(this);
     this.enemies = new Enemies(this);
     this.player = new Player(this);
-    this.loot = new Loot(this);
     this.nodes = new Nodes(this);
+    this.loot = new Loot(this, this.nodes.crops);
     this.world.shaped = (at, on) => this.nodes.settle(at, on);
     this.invasion = new Invasion(this);
     this.tribulation = new Tribulation(this);
     this.sect = new Sect(this);
     this.survey = new Survey(this);
     this.partners = new Partners(this);
+    this.pets = new Pets(this);
     this.meditation = new Meditation(this);
     this.quests = new Quests(this);
+    this.board = new Board(this);
+    this.tales = new Tales(this);
+    this.tower = new Tower(this);
+    this.week = new Week(this);
+    this.ring = new Ring(this);
+    this.courts = new Courts(this);
+    this.home = new Home(this);
     this.wonders = new Wonders(this);
     this.folk = new Folk(this);
     this.wildlife = new Wildlife(this);
     this.ui = new UI(this);
     this.phone = new Phone(this);
+    this.photo = new Photo(this);
     this.state.s.shrines.forEach((i) => this.world.lightShrine(i));
     if (this.player.pos.y < 14) this.player.teleport(SHRINES[0].x + 2.6, SHRINES[0].z + 2.6);
     bus.on('kill', () => this.partners.kill());
@@ -184,6 +213,7 @@ export class Game {
     };
     const save = () => {
       if (!this.started) return;
+      this.loot.flush();
       this.keep();
       this.state.save();
     };
@@ -321,7 +351,8 @@ export class Game {
   }
 
   later(sec: number, f: () => void) {
-    this.timers.push({ t: sec, f });
+    // What an art does a moment later is still its doing.
+    this.timers.push({ t: sec, f: this.player?.carry(f) ?? f });
   }
 
   // Title -----------------------------------------------------------------------
@@ -331,6 +362,7 @@ export class Game {
   }
   /** Back to the title, with the journey saved. */
   leave() {
+    this.loot.flush();
     this.keep();
     this.state.save();
     this.state.hadSave = true;
@@ -368,20 +400,41 @@ export class Game {
   }
   /** A new path has been chosen already, before the page was loaded again. */
   get chosen() {
-    return !!sessionStorage.getItem('ninefold-begin') || (this.realm.on && !!sessionStorage.getItem('ninefold-enter'));
+    const enter = sessionStorage.getItem('ninefold-enter');
+    return !!sessionStorage.getItem('ninefold-begin') || enter === 'anew' || (this.realm.on && !!enter);
   }
   /** Skips the title after "New path" cleared an old save. */
   resumeNew(): boolean {
     const v = sessionStorage.getItem('ninefold-begin');
-    const enter = !!sessionStorage.getItem('ninefold-enter');
+    const enter = sessionStorage.getItem('ninefold-enter'), anew = enter === 'anew';
     sessionStorage.removeItem('ninefold-begin');
     sessionStorage.removeItem('ninefold-enter');
-    if (!v && !(enter && this.realm.on)) return false;
+    if (!v && !anew && !(enter && this.realm.on)) return false;
     if (v) this.become(v[0] === 'f', Number(v[1]) || 0);
     requestAnimationFrame((t) => this.frame(t));
     addEventListener('pointerdown', () => this.audio.start(), { once: true });
-    this.start(!!v || !this.state.hadSave);
+    this.start(!!v || anew || !this.state.hadSave);
     return true;
+  }
+  /** The page is loaded again, and the journey goes on without the title: `here`, or `anew` where every path begins. */
+  again(how: 'here' | 'anew') {
+    this.state.lock();
+    sessionStorage.setItem('ninefold-enter', how);
+    location.reload();
+  }
+  /** Lets go of this life, and takes one gift along into the next. */
+  rebirth(gift: string) {
+    const { state, player } = this;
+    if (!state.reborn(gift)) return;
+    this.input.enabled = false;
+    this.audio.play('realm');
+    this.vfx.beam(player.pos, '#ffe6a8', 4, 120, 4);
+    for (let i = 0; i < 5; i++) this.later(i * 0.3, () => this.vfx.ring(player.pos.clone().setY(player.pos.y + 0.3 + i), '#fff2c8', 5 + i * 3, 1.2));
+    state.save();
+    // Written down first, then the world is built anew, with every chest full again and every beast at home.
+    state.lock();
+    setTimeout(() => this.ui.veil('You let go'), 1500);
+    setTimeout(() => this.again('anew'), 3400);
   }
   private become(female: boolean, look: number) {
     this.state.become(female, look);
@@ -429,8 +482,8 @@ export class Game {
     // Between players a fight is not decided by who has brought more pills.
     const { hot } = this.realm.blood;
     if (hot) bus.emit('toast', 'In a fight between cultivators a pill mends little', 'warn');
-    st.s.hp = Math.min(st.maxHp, st.s.hp + st.maxHp * (hot ? 0.15 : 0.45));
-    this.healCd = 5;
+    st.s.hp = Math.min(st.maxHp, st.s.hp + st.maxHp * (hot ? 0.15 : 0.45) * (st.gift('breath') ? 1.5 : 1));
+    this.healCd = st.gift('breath') ? 3 : 5;
     this.audio.play('breath');
     const p = this.player.pos;
     this.vfx.burst(p.clone().setY(p.y + 1), '#9ff0c0', { n: 26, speed: 2.4, up: 2.4, grav: -1, size: 0.3, life: 1 });
@@ -454,9 +507,11 @@ export class Game {
       this.audio.play('breath');
     }
   }
-  private stuck() {
+  /** Why nobody can be carried off just now, or nothing. */
+  stuck() {
     if (this.tribulation.active) return 'Not during a tribulation';
     if (this.wonders.storm) return 'Not while the storm has you';
+    if (this.ring.run?.foe) return 'Not in the middle of a bout';
     if (this.realm.blood.mine) return 'Heaven holds you here. You have to walk, or fly';
     if (this.realm.blood.hot) return 'Not in the middle of a fight';
     if (this.enemies.threat(this.player.pos, 14)) return 'Enemies are too close';
@@ -525,8 +580,12 @@ export class Game {
     }
     // The old foundations on Cloudrest Terrace, as long as nobody has built on them.
     if (heart && !this.sect.at && !this.realm.lands.some((q) => q.at && isCloudrest(q.at))) return { icon: 'hall', label: s.sect.founded ? 'Settle the sect here' : this.realm.on ? 'Found or join a sect' : 'Found your sect', act: () => this.ui.panels.open('found') };
+    // Hands that are busy want nothing else.
+    if (this.player.toiling) return null;
     const n = this.nodes.near(p);
     if (n) return { icon: n.kind === 'chest' ? 'bag' : 'hand', label: this.nodes.label(n), act: () => this.nodes.gather(n) };
+    const here = this.board.due(p) ?? this.tower.use(p) ?? this.ring.use(p) ?? this.home.use() ?? this.courts.use();
+    if (here) return here;
     const q = this.partners.near(p);
     if (q && this.invasion.state !== 'fight') return { icon: 'bond', label: `Speak with ${q.def.name}`, act: () => this.partners.talk(q) };
     const soul = this.folk.near(p);
@@ -576,6 +635,19 @@ export class Game {
     this.lens.warps = this.vfx.warps;
     this.lens.draw(this.scene, this.cam.cam);
   }
+  /** Draws one picture at least so many pixels wide, and lends the canvas while the picture is still on it. */
+  shoot(wide: number, f: (c: HTMLCanvasElement) => void) {
+    const { renderer } = this, c = renderer.domElement, k = Math.max(1, wide / c.width);
+    if (k > 1) {
+      renderer.setPixelRatio(renderer.getPixelRatio() * k);
+      renderer.setSize(innerWidth, innerHeight, false);
+    }
+    this.lens.size(c.width, c.height);
+    this.vfx.resize(this.lens.main.height, this.cam.cam.fov);
+    this.draw();
+    f(c);
+    this.resize();
+  }
   /** One simulation step. Public so the playtest can fast-forward. */
   step(raw: number) {
     this.raw = raw;
@@ -611,11 +683,13 @@ export class Game {
       if (i.take('heal')) this.heal();
       if (i.take('rise')) this.ui.press('call');
       if (i.take('home')) this.ui.press('alarm');
+      if (i.take('photo')) this.photo.open();
       this.player.update(dt);
       this.enemies.update(edt);
       this.arts.update(dt);
       this.schools.update(dt);
       this.partners.update(dt);
+      this.pets.update(dt);
       this.folk.update(dt, this.player.pos);
       this.wildlife.update(dt, this.player.pos);
       this.sect.update(dt);
@@ -626,6 +700,13 @@ export class Game {
       this.tribulation.update(edt);
       this.invasion.update(edt);
       this.quests.update(dt);
+      this.board.update(dt);
+      this.tales.update(dt);
+      this.tower.update(edt);
+      this.week.update(dt);
+      this.ring.update(edt);
+      this.courts.update(dt);
+      this.home.update(dt);
       this.wonders.update(dt);
       this.shrines(dt);
       for (const t of [...this.timers]) {
@@ -642,8 +723,10 @@ export class Game {
         this.state.save();
       }
     }
-    this.cam.update(raw);
+    if (this.photo.on) this.photo.update(raw);
+    else this.cam.update(raw);
     if (this.realm.on) this.sky.time = this.realm.day;
+    if (this.photo.on) this.photo.tint();
     const p = this.player.pos;
     this.world.update(raw, this.cam.cam, this.cam.yaw, p);
     this.vfx.resize(this.lens.main.height, this.cam.cam.fov);
@@ -651,6 +734,7 @@ export class Game {
     this.audio.mood = this.invasion.state !== 'calm' ? 'doom' : this.tribulation.active || this.realm.blood.hot || this.enemies.threat(p, 24) ? 'battle' : this.player.mode === 'sit' ? 'sit' : 'calm';
     this.audio.update(raw, this.player.speed, p.y, this.world.sunk);
     this.ui.update(raw);
+    if (this.photo.on) this.photo.tint();
     this.input.endFrame(dt);
   }
   /** Behind the title: a slow drift around the terrace, or the chosen face up close. */

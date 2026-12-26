@@ -4,13 +4,17 @@ import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'nod
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { BUILDINGS, ITEMS, JOBS, MAX_BUILDING, REALMS, raiseCost } from '../src/data/content.ts';
+import { tidy } from '../src/data/dress.ts';
+import { LIVES, lifeName } from '../src/data/lives.ts';
+import { titleOf } from '../src/data/week.ts';
 import { barred, isCloudrest, might, siteCost } from '../src/data/sects.ts';
 import { SECT as CLOUDREST } from '../src/world/layout.ts';
 import { Blood } from './blood.mjs';
 import { Wars } from './war.mjs';
+import { Week } from './week.mjs';
 
 /** Goes up whenever the game and the realm could no longer understand each other. */
-export const PROTO = 4;
+export const PROTO = 5;
 const derive = promisify(scrypt);
 const NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N}]|[ '-](?=[\p{L}\p{N}])){1,17}$/u;
 const SECT = /^[\p{L}\p{N}](?:[\p{L}\p{N}]|[ '-](?=[\p{L}\p{N}])){2,25}$/u;
@@ -26,6 +30,11 @@ const [RIFT_EACH, RIFT_LASTS, RAIN_EACH, RAIN_LASTS] = [18 * MIN, 12 * MIN, 32 *
 /** Rises from the last to the first. */
 export const RANKS = ['outer', 'inner', 'elder', 'master'];
 export const realmOf = (level) => Math.floor(level / 4);
+/** The beast that walks with somebody, as others are told: its kind, and how grown it is, in tens. */
+const beastOf = (save) => {
+  const b = typeof save.beast === 'string' && /^(?:wolf|fox|tiger|deer)$/.test(save.beast) ? save.beasts?.[save.beast] : null;
+  return b && Number.isFinite(b.grown) ? `${save.beast}${Math.floor(Math.min(100, Math.max(0, b.grown)) / 10) * 10}` : '';
+};
 export const dist = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) : Infinity);
 const digest = (s) => createHash('sha256').update(s).digest('hex');
 const whole = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
@@ -74,7 +83,7 @@ export class Realm {
       this.db.close();
       throw e;
     }
-    this.shelf = { souls: new Shelf(this.db, 'souls'), saves: new Shelf(this.db, 'saves'), sects: new Shelf(this.db, 'sects'), stalls: new Shelf(this.db, 'stalls') };
+    this.shelf = { souls: new Shelf(this.db, 'souls'), saves: new Shelf(this.db, 'saves'), sects: new Shelf(this.db, 'sects'), stalls: new Shelf(this.db, 'stalls'), weeks: new Shelf(this.db, 'weeks') };
     this.souls = new Map(this.shelf.souls.all().map((s) => [s.id, s]));
     this.sects = new Map(this.shelf.sects.all().map((s) => [s.id, { ...s, war: null }]));
     this.stalls = new Map(this.shelf.stalls.all().map((s) => [s.id, s]));
@@ -85,6 +94,8 @@ export class Realm {
     this.teams = new Map();
     /** Beasts that several people can see: one of those people moves them, and the others are told. */
     this.packs = new Map();
+    /** Who is climbing the Frozen Pagoda, by the one who rang the first bell, and the floor they are at. */
+    this.climbs = new Map();
     this.asks = new Map();
     this.said = [];
     this.tries = new Map();
@@ -97,6 +108,7 @@ export class Realm {
     this.nextRain = now() + 14 * MIN;
     this.blood = new Blood(this);
     this.wars = new Wars(this);
+    this.week = new Week(this, this.shelf.weeks.read(1));
   }
   id() {
     return ++this.count;
@@ -165,7 +177,7 @@ export class Realm {
   card(s) {
     const q = s.sect && this.sects.get(s.sect);
     return {
-      id: s.id, name: s.name, female: s.female, look: s.look, arm: s.arm ?? '', level: s.level, wins: s.wins ?? 0, sect: q ? { id: q.id, name: q.name, rank: q.all[s.id]?.rank ?? 'outer' } : null,
+      id: s.id, name: s.name, female: s.female, look: s.look, arm: s.arm ?? '', beast: s.beast ?? '', dress: s.dress ?? '', coat: s.coat ?? '', title: s.title ?? '', life: s.life ?? 0, level: s.level, wins: s.wins ?? 0, sect: q ? { id: q.id, name: q.name, rank: q.all[s.id]?.rank ?? 'outer' } : null,
       dao: s.dao ? { id: s.dao, name: this.souls.get(s.dao)?.name ?? '' } : null, master: s.master ? { id: s.master, name: this.souls.get(s.master)?.name ?? '' } : null, away: !!this.here.get(s.id)?.away,
       ...this.blood.card(s),
     };
@@ -293,11 +305,12 @@ export class Realm {
     this.keep('souls', s);
     this.to(s.id, {
       t: 'in', v: PROTO, token, me: this.card(s), now: this.now(), save: this.shelf.saves.read(s.id), cards: [...this.here.values()].filter((q) => q !== seat).map((q) => this.card(q.soul)),
-      said: this.said.filter((q) => q.c === 'news' || !s.shut?.includes(q.from)), sect: this.sectFor(s), lands: this.lands(), wars: this.wars.list(), shut: s.shut ?? [], rain: Math.max(0, this.rainTo - this.now()), rift: this.riftNow(), pupils: this.pupils(s.id).map((q) => q.name), fate: s.fate ?? 0,
+      said: this.said.filter((q) => q.c === 'news' || !s.shut?.includes(q.from)), sect: this.sectFor(s), lands: this.lands(), wars: this.wars.list(), shut: s.shut ?? [], week: this.week.tell(s.id), rain: Math.max(0, this.rainTo - this.now()), rift: this.riftNow(), pupils: this.pupils(s.id).map((q) => q.name), fate: s.fate ?? 0,
     });
     for (const q of mail) this.to(s.id, { t: 'mail', ...q });
     this.all({ t: 'card', c: this.card(s), new: !born }, (q) => q !== seat);
     if (seat.team) this.teamTold(this.teams.get(seat.team));
+    this.climbsTold(seat);
     const q = this.sects.get(s.sect);
     if (q) this.sectTold(q);
     if (q?.war) this.to(s.id, { t: 'war', k: q.war.s === 'warn' ? 'warn' : 'start', left: q.war.s === 'warn' ? (q.war.at - this.now()) / 1000 : 0 });
@@ -417,6 +430,7 @@ export class Realm {
     }
     for (const q of [...this.sects.values()]) this.sectSecond(q, dt);
     this.wars.second(dt);
+    this.week.second();
     this.landsTold();
     this.blood.second(dt);
     if (this.calm || ![...this.here.values()].some((s) => s.pose)) {
@@ -445,7 +459,21 @@ export class Realm {
   open(seat, g) {
     if (/^c\d{1,4}$/.test(g)) return true;
     if (g[0] === 's') return seat.soul.sect > 0 && g === `s${seat.soul.sect}`;
+    if (g[0] === 't') return this.climbs.has(Number(g.slice(1))) && this.climber(seat, Number(g.slice(1)));
+    if (g[0] === 'w') return this.week.awake && g === this.week.pack;
     return !!this.rift && g === `e${this.rift.id}`;
+  }
+  /** Whether somebody may join a climb up the pagoda: the one who rang the first bell, and their team. */
+  climber(seat, lead) {
+    return seat.id === lead || !!this.teams.get(seat.team)?.all.includes(lead);
+  }
+  /** Tells a climber and their team how far they are. Whoever rang the first bell may have fallen, and want to go back up. */
+  climbTold(lead, m) {
+    for (const s of this.here.values()) if (this.climber(s, lead)) this.to(s.id, { t: 'tower', by: lead, ...m });
+  }
+  /** Tells somebody who has just come to a team which climbs are going on. */
+  climbsTold(seat) {
+    for (const [lead, n] of this.climbs) if (this.climber(seat, lead)) this.to(seat.id, { t: 'tower', by: lead, k: 'call', n });
   }
   into(seat, g) {
     let p = this.packs.get(g);
@@ -461,8 +489,14 @@ export class Realm {
     seat.near.delete(g);
     const p = this.packs.get(g);
     if (!p?.who.delete(seat.id)) return;
-    if (!p.who.size) p.by = 0;
-    else if (p.by === seat.id) this.hand(p);
+    if (!p.who.size) {
+      p.by = 0;
+      if (g[0] === 't') {
+        this.climbTold(Number(g.slice(1)), { k: 'end' });
+        this.climbs.delete(Number(g.slice(1)));
+        this.packs.delete(g);
+      }
+    } else if (p.by === seat.id) this.hand(p);
     else this.packTold(p);
   }
 
@@ -539,6 +573,7 @@ export class Realm {
       for (const id of t.all) if (id !== b.id) this.word(id, `${y.name} has joined the team`, 'good');
       this.word(b.id, `You are travelling with ${list(t.all.filter((id) => id !== b.id).map((id) => this.souls.get(id)?.name ?? ''))}`, 'good');
       this.teamTold(t);
+      for (const id of t.all) if (this.here.has(id)) this.climbsTold(this.here.get(id));
     } else if (k === 'sect') this.sectJoin(this.sects.get(x.sect), y);
     else if (k === 'dao') {
       x.dao = y.id;
@@ -757,6 +792,8 @@ const HEARS = {
     // Back at the title: still in the realm, but nowhere to be seen.
     if (p === null) {
       s.pose = null;
+      // Whoever comes back sees everybody anew.
+      s.seen.clear();
       return;
     }
     if (!Array.isArray(p) || p.length !== 14 || !p.every((v) => typeof v === 'number' && Number.isFinite(v)) || p.slice(0, 3).some((v) => Math.abs(v) > 4000)) return;
@@ -780,9 +817,21 @@ const HEARS = {
     if ((m.s.fate ?? 0) !== (s.soul.fate ?? 0)) return;
     r.shelf.saves.put(s.id, m.s);
     const look = whole(m.s.look, 0, 3), arm = WEAPON.test(m.s.arm) ? m.s.arm : null;
-    const changed = r.level(s.soul, m.s) || (look !== null && look !== s.soul.look) || (arm !== null && arm !== s.soul.arm);
+    const beast = beastOf(m.s);
+    const mine = m.s.dress && typeof m.s.dress === 'object' ? m.s.dress : {};
+    const worn = { dress: tidy(mine.me), coat: beast ? tidy(mine[m.s.beast], true) : '', title: titleOf(m.s.title)?.id ?? '', life: whole(m.s.life, 0, LIVES) ?? 0 };
+    const again = worn.life > (s.soul.life ?? 0);
+    const other = Object.keys(worn).some((k) => worn[k] !== (s.soul[k] ?? (k === 'life' ? 0 : '')));
+    Object.assign(s.soul, worn);
+    if (again) {
+      s.rose = 0;
+      r.news(`${s.soul.name} has let go of everything, and walks the path from its first step: their ${lifeName(worn.life).toLowerCase()}`, 'gold');
+    }
+    const changed = r.level(s.soul, m.s) || other || (look !== null && look !== s.soul.look) || (arm !== null && arm !== s.soul.arm) || beast !== (s.soul.beast ?? '');
     if (look !== null) s.soul.look = look;
     if (arm !== null) s.soul.arm = arm;
+    s.soul.beast = beast;
+    s.soul.tower = whole(m.s.tower, 0, 999) ?? 0;
     r.keep('souls', s.soul);
     if (!changed) return;
     r.show(s.id);
@@ -937,13 +986,15 @@ const HEARS = {
   },
   fell(r, s, m) {
     const p = r.packs.get(m.g);
-    if (!p || p.by !== s.id) return;
+    // How it stands with the colossus is counted here, and nobody else can say that it has fallen.
+    if (!p || p.by !== s.id || m.g[0] === 'w') return;
     const by = Array.isArray(m.by) ? [...new Set(m.by)].filter((id) => p.who.has(id)) : [];
     const out = JSON.stringify({ t: 'fell', g: m.g, n: m.n, by });
     for (const id of p.who) if (id !== s.id) r.here.get(id)?.link.send(out);
     if (r.rift && m.g === `e${r.rift.id}`) for (const id of by) r.rift.by.add(id);
     const boss = plain(m.boss, 40);
-    if (!boss || !by.length) return;
+    // Those who answer the bells of the pagoda are nobody's news.
+    if (!boss || !by.length || m.g[0] === 't') return;
     r.news(`${list(by.map((id) => r.souls.get(id)?.name).filter(Boolean))} overcame ${boss}`, 'gold');
     for (const q of new Set(by.map((id) => r.sects.get(r.souls.get(id)?.sect)).filter(Boolean))) {
       q.renown += 15;
@@ -957,6 +1008,28 @@ const HEARS = {
     if (r.rift && m.g === `e${r.rift.id}`) return r.riftOver(true);
     p.back = r.now() + (whole(m.sec, 10, 1200) ?? 75) * 1000;
     r.packTold(p);
+  },
+
+  /** The climb up the Frozen Pagoda: the first bell, and every floor that is cleared. */
+  tower(r, s, m) {
+    const n = whole(m.n, 1, 999);
+    if (!n) return;
+    if (m.k === 'start') {
+      // Somebody is up there still. A climb that was cut off before it began leaves nothing behind.
+      if (r.climbs.has(s.id) && r.packs.get(`t${s.id}`)?.who.size) return;
+      r.climbs.set(s.id, n);
+      return r.climbTold(s.id, { k: 'call', n });
+    }
+    const p = r.packs.get(m.g), lead = Number(String(m.g).slice(1));
+    if (m.k !== 'clear' || !p || p.by !== s.id || !r.climbs.has(lead)) return;
+    r.climbs.set(lead, n + 1);
+    for (const id of p.who) if (id !== s.id) r.to(id, { t: 'tower', k: 'clear', by: lead, n });
+    r.climbTold(lead, { k: 'call', n: n + 1 });
+  },
+
+  /** Bouts in the ring, and blows struck at the colossus. */
+  week(r, s, m) {
+    r.week.hear(s, m);
   },
 
   // Duels
@@ -1004,6 +1077,17 @@ const HEARS = {
       q.chest[m.item] = (q.chest[m.item] ?? 0) + n;
       mine.gave += Math.round(n * (m.item === 'stone' ? 1 : 6));
       return r.sectTold(q, 'gave');
+    }
+    // A job off the board. There are three a day, and more than that do nothing for a good name.
+    if (m.k === 'task') {
+      // The day is that of whoever did it, wherever they live. It only ever goes forward, so nobody has one twice.
+      const now = Math.floor(r.now() / 86_400_000), day = whole(m.d, now - 1, now + 1) ?? now;
+      if (day > (me.tasks?.day ?? 0)) me.tasks = { day, n: 0 };
+      if (me.tasks.n >= 3 || day < me.tasks.day) return;
+      me.tasks.n++;
+      q.renown += 5;
+      r.keep('souls', me);
+      return r.sectTold(q);
     }
     if (m.k === 'build') return build(r, s, q, m, rank);
     if (m.k === 'settle') return settle(r, s, q, m, rank);
@@ -1088,10 +1172,12 @@ const HEARS = {
   },
 
   top(r, s) {
-    const row = (q) => ({ id: q.id, name: q.name, level: q.level, wins: q.wins ?? 0, sect: r.sects.get(q.sect)?.name ?? '', on: r.here.has(q.id) });
+    const row = (q) => ({ id: q.id, name: q.name, level: q.level, wins: q.wins ?? 0, tower: q.tower ?? 0, title: q.title ?? '', life: q.life ?? 0, sect: r.sects.get(q.sect)?.name ?? '', on: r.here.has(q.id) });
     const souls = [...r.souls.values()];
     r.to(s.id, {
       t: 'top', path: souls.toSorted((a, b) => b.level - a.level || b.qi - a.qi).slice(0, 20).map(row), duel: souls.filter((q) => q.wins).sort((a, b) => b.wins - a.wins).slice(0, 10).map(row),
+      tower: souls.filter((q) => q.tower).sort((a, b) => b.tower - a.tower || a.level - b.level).slice(0, 10).map(row),
+      ring: r.week.rows().map(({ id, n }) => ({ ...row(r.souls.get(id)), bouts: n })), saint: r.week.d.saint,
       sects: [...r.sects.values()].sort((a, b) => r.might(b) - r.might(a)).slice(0, 10).map((q) => ({ name: q.name, renown: q.renown, might: r.might(q), palace: !!q.palace, n: Object.keys(q.all).length })),
     });
   },
@@ -1130,6 +1216,7 @@ const HEARS = {
     r.to(s.id, { t: 'no', why: 'gone' });
     r.souls.delete(me.id);
     r.names.delete(me.name.toLowerCase());
+    r.week.forget(me.id);
     r.leave(s);
     r.shelf.souls.put(me.id, null);
     r.shelf.saves.put(me.id, null);

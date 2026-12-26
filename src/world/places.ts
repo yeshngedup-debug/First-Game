@@ -3,7 +3,7 @@ import { clamp, hash2, Rng, smooth, TAU } from '../core/math';
 import { BOSSES, GUARDIANS } from '../data/content';
 import { courtAt } from './heightfield';
 import { LIGHTS, type Lamp, type Platform, type Solid } from './architecture';
-import { bench, BENCHES, BONES, bow, DRUM, HALF, ISLES, offSlope, PILLAR, poolsWide, SLOPE, SHRINES, TOMB, TOWN, WATERS } from './layout';
+import { bench, BENCHES, BONES, bow, DRUM, HALF, ISLES, offSlope, PILLAR, poolsWide, SLOPE, FIRST_SHRINES, TOMB, TOWN, WATERS } from './layout';
 import { Builder, cragMat, GLSL_FOG, hdr, propMat, treeMat, U } from './materials';
 import type { Kit, Model, Notes, Piece } from './models';
 import type { World } from './world';
@@ -276,7 +276,7 @@ export class Places {
     const mats: Record<string, THREE.Matrix4[]> = {};
     const { hf } = this.w;
     const plant = (x: number, z: number, big = 1) => {
-      if (hf.vergeAt(x, z) < 0.8 || SHRINES.some((q) => Math.hypot(q.x - x, q.z - z) < 4) || Math.hypot(x - TOMB.x, z - TOMB.z) < 5) return;
+      if (hf.vergeAt(x, z) < 0.8 || FIRST_SHRINES.some((q) => Math.hypot(q.x - x, q.z - z) < 4) || Math.hypot(x - TOMB.x, z - TOMB.z) < 5) return;
       if (hf.slopeAt(x, z).ny < 0.8) return;
       const kind = `sword${rng.chance(0.03) ? 7 : 1 + Math.floor(rng.next() * 5.999)}`;
       (mats[kind] ??= []).push(seat(x, hf.at(x, z), z, rng.range(0, TAU), big * rng.range(0.85, 1.5), rng.range(-0.28, 0.28), rng.range(-0.28, 0.28)));

@@ -113,6 +113,8 @@ Every key can be changed in Settings.
 | Meditate; in water, dive | C |
 | In water: rise, leap out | Space |
 | Mending Pill | Q |
+| Up on your spirit beast, and down again | L |
+| Take a picture | I |
 | Break through to the next realm | R |
 | The scroll: path, bag, sect, bonds, people, map | Tab, or K, B, T, O, P, M |
 | Talk to the others | Enter |
@@ -162,13 +164,75 @@ There are three designs of every kind, 24 weapons in all. Bag (B) → Weapons sh
 
 Twenty-two kinds of land lie between Jade Hollow, where a life begins, and the walls of mountains round them. The map marks a place once you have been there, and the people of the two towns talk about the rest. A few to start with:
 
-- **In the sky:** 45 floating isles. Rising winds lead from the plain to the largest, with the Palace of the Ninth Heaven on it.
+- **In the sky:** about fifty floating isles. Rising winds lead from the plain to the largest, with the Palace of the Ninth Heaven on it.
 - **Under water:** lakes and a sea to swim and dive in, and the Dragon King's court on its floor. The pearl on his seat lets you breathe water.
 - **Hot ground:** flowing lava, geysers that throw you into the air, and springs that heal.
 - **The Elderwood:** trees ninety metres tall. Toadstools throw off whoever lands on them, and a stair of fungus winds up the oldest trunk.
 - **The Aurora Ice:** a wave that froze as it stood, under the northern lights.
 - **The Hanging Cloister:** halls pinned to a cliff, a bell, and a wind that carries you on to the summit.
+- **What the land gives:** spirit herbs, iron bamboo, black jade ore, mirror lotuses, immortal peaches, soul lilies, sky jade and chests. E walks up to it and takes it; step away before the hand closes and it stays where it is. All but the chests grow again.
+- **Spoils:** what a beast or a chest gives leaps out, hangs in the air for a moment, each thing in its own shape, and then comes to you by itself. The brighter it shines, the more it is worth.
 - **Living things:** herds of deer and water buffalo, hares, pandas in the bamboo, and cranes in a wedge over the lakes. They run from whoever runs at them. Sit in meditation and they come closer; a spirit herb wins one over.
+
+## What there is to do besides the story
+
+### Jobs for your sect
+
+Every day three small jobs hang on the board of your sect: something to hunt, something to gather and something to carry to a waystone. Sect (T) → Tasks shows them and leads you there. Each pays spirit stones, qi and a little renown. When all three are done the elders open a chest, and every seventh full day a better one.
+
+### The Frozen Pagoda
+
+Ring its bells in the Frostjade Range and the sound carries you up to a court above the clouds, where somebody stronger answers on every floor.
+
+- A master waits on every fifth floor. Behind each of them a later run can begin.
+- The first time you clear a floor it pays. Every tenth floor makes attack and health 2% higher for good, up to ten times.
+- Nobody can fly there. Whoever falls wakes at the door and keeps the floors they have cleared.
+- Your team can join at any time, and whoever has fallen can go back up to them. Floors count for each player in order, so nobody is carried past their own. The page of the pagoda shows who has been highest.
+
+### Two ways for every art
+
+Three stages after you learn an art you can teach it one of two ways, on the Path page (K). It may hit harder, rest shorter, burn, freeze or heal you. The first choice is free; changing your mind costs spirit stones.
+
+### The stories of your companions
+
+Each of the four has a story in three chapters. They begin to tell it when you have grown close enough, and some of it is told where it happened, so travel there together. Whoever hears a story to its end is given a keepsake that lasts.
+
+### A spirit beast
+
+A spirit egg comes to you on reaching Foundation Establishment, Nascent Soul and Void Refinement. Bonds (O) → Spirit beasts lets you choose what hatches.
+
+| | In a fight |
+|---|---|
+| Moon wolf | Bites fast |
+| Maple fox | Throws foxfire from a distance |
+| Mountain tiger | Strikes slowly and hard, at everything in front of it |
+| Spirit deer | Closes your wounds |
+
+It grows by eating and by hunting beside you. When it is grown it carries you with L, much faster than you can run. While you fly or swim it stays behind.
+
+### The Ring of Nine Swords
+
+An isle east of Cloudharbour. Every Monday nine names are written in its book, and you meet them one after another, alone and on foot. Nobody dies there, and a lost bout can be fought again at once. Each bout pays the first time you win it in a week, and there is no last one. On Monday the three who have won most are given a title, and the ten best a prize.
+
+### What sleeps under the Aurora Ice
+
+A colossus wakes there every Monday, one of three in turn. It is always as strong as whoever stands before it, and its health is counted in blows, so a beginner's strike is worth as much as an immortal's. Everybody in the realm strikes at the same one, and the more players have been around lately, the longer it lasts. When it falls, all who helped have a share. Alone it takes a good ten minutes, and what you have struck off stays off until the week is out.
+
+### A cave of your own
+
+From Foundation Establishment on, the map (M) offers you a cave for 1,500 spirit stones. Nobody else can go there. Twelve pieces of furniture can be bought for it, each in three styles, and set down wherever you like. Some are useful: tea once a day, herbs to pick, a censer that brings more qi from fights, a spring that heals.
+
+### Clothes
+
+The tailor at the Cloudharbour market sells ten dyes, and things to wear on the head, back and belt, for you, your companions and your spirit beasts. Two pieces cannot be bought and have to be won. The bag (B) → Clothes is where you put them on, and where you choose the title under your name.
+
+### The upper heavens, and beginning again
+
+The story goes on after you become a True Immortal: eight more steps, on three isles above the Frostjade Range. At their end waits a seat, and whoever sits down in it a second time may let go of everything and be born again. You keep your bag, sect, companions, cave, clothes and waystones, and one gift out of eight. Your realm and the story begin anew, in a world that hits harder and gives more. It can be done eight times.
+
+### Pictures
+
+I lets the eye go for a walk while your hero holds a pose. Choose the lens, the hour, the light and the shape of the picture, then press I again to save it. Alone, the world stands still; in the shared world it goes on, and a blow ends the picture.
 
 ## Realms
 
@@ -237,17 +301,19 @@ War bands roam the outermost plains and suit the later realms. Attacks on your s
 | `src/data/heroes.ts`, `weapons.ts`, `arts.ts` | The eight characters, the 24 weapons, and the blows and arts of each kind. |
 | `src/data/blood.ts`, `sects.ts`, `war.ts` | The rules of killing, of where a sect may stand, and of war. The server reads the same files. |
 | `src/data/folk.ts` | The people of the towns: what they do, sell and say. |
+| `src/data/tasks.ts`, `tower.ts`, `paths.ts`, `tales.ts`, `pets.ts` | The jobs of the day, the floors of the pagoda, the two ways of each art, the stories of the companions, and the spirit beasts. Each has a file of the same name or purpose in `src/systems`: `board.ts`, `tower.ts`, `tales.ts`, `pet.ts`. |
+| `src/data/week.ts`, `home.ts`, `dress.ts`, `lives.ts` | The ring and the colossus, the cave and its furniture, clothes and dyes, and what a new life brings. In `src/systems`: `ring.ts`, `week.ts`, `home.ts`, `courts.ts` (the upper heavens) and `mirror.ts` (the tailor's mirror). |
 | `src/world/layout.ts` | Where everything stands: lands, waters, isles, roads, winds. |
 | `src/world/heightfield.ts` | Raises the land from that plan, in worker threads. |
-| `src/world/*.ts` | One file for each thing in the world: `terrain`, `flora`, `sky`, `deep` (life under water), `lava`, `winds`, `falls`, `isles`, `skyland` (the palace), `sectland`, `settlement` (both towns), `features` (geysers and baths), `seacourt`, `cloister`, `wilds` (giants and ice). |
+| `src/world/*.ts` | One file for each thing in the world: `terrain`, `flora`, `sky`, `deep` (life under water), `lava`, `winds`, `falls`, `isles`, `skyland` (the palace), `sectland`, `settlement` (both towns), `features` (geysers and baths), `seacourt`, `cloister`, `wilds` (giants and ice), `courts` (the ring and the upper heavens), `hearth` (furniture). |
 | `src/world/models.ts` | Loads sculpted models and says how each material takes the light. |
 | `src/world/press.ts`, `blocks.ts` | Compress every picture while it loads, on the graphics card itself, to a quarter of the memory (BC7 for colour, BC5 for normals). The files stay small WebP pictures, so no extra build step is needed. Far places stand first and get their pictures a moment later. A card that cannot read such pictures gets the plain ones. |
 | `src/world/life.ts` | Boats, birds, banners and mills, moved by three.js animation clips. |
-| `src/entities` | People and beasts: skeletons, how they move (`stride.ts` for people, `prowl.ts` for four legs, `fiend.ts` for two, `critters.ts` for wings, coils and eight legs), what makes one movement flow into the next (`flow.ts`), the strokes of the sword (`blows.ts`) and of the other weapons (`heavy.ts`, `light.ts`), how each kind is held (`styles.ts`) and flown (`mounts.ts`), cloth and hair (`drape.ts`), how they flinch when struck (`jolt.ts`), faces (`figure.ts`). |
-| `src/systems` | Player, enemies, wild animals, townspeople, sect, partners, wonders, tribulation, quests, effects (`vfx.ts`; `strokefx.ts` and `trail.ts` for the sword, `sparks.ts` for struck steel), the arts of the other weapons (`schools.ts`, with `shapes.ts`, `flakes.ts` and `spirits.ts`), and choosing ground for a sect (`survey.ts`). |
-| `server/realm.mjs` | The rules of the shared world: who is there, talk, teams, sects, bonds, trade, rifts, and whose computer moves which beasts. `blood.mjs` keeps the rules of killing and `war.mjs` those of sect wars. `realm-link.mjs` carries it over the network, `host.mjs` serves the finished game with it. |
+| `src/entities` | People and beasts: skeletons, how they move (`stride.ts` for people, `prowl.ts` for four legs, `fiend.ts` for two, `critters.ts` for wings, coils and eight legs), what makes one movement flow into the next (`flow.ts`), the strokes of the sword (`blows.ts`) and of the other weapons (`heavy.ts`, `light.ts`), how each kind is held (`styles.ts`) and flown (`mounts.ts`), cloth and hair (`drape.ts`), how they flinch when struck (`jolt.ts`), faces (`figure.ts`), dyes and finery (`garb.ts`). |
+| `src/systems` | Player, enemies, wild animals, townspeople, sect, partners, wonders, tribulation, quests, effects (`vfx.ts`; `strokefx.ts` and `trail.ts` for the sword, `sparks.ts` for struck steel), the arts of the other weapons (`schools.ts`, with `shapes.ts`, `flakes.ts` and `spirits.ts`), choosing ground for a sect (`survey.ts`), and taking pictures (`photo.ts`). |
+| `server/realm.mjs` | The rules of the shared world: who is there, talk, teams, sects, bonds, trade, rifts, and whose computer moves which beasts. `blood.mjs` keeps the rules of killing and `war.mjs` those of sect wars, `week.mjs` counts what begins anew every Monday. `realm-link.mjs` carries it over the network, `host.mjs` serves the finished game with it. |
 | `src/net` | The player's side of it: `realm.ts` (the line), `fellow.ts` (the others as you see them), `herd.ts` (shared beasts and rifts), `duel.ts`, `blood.ts` and `foe.ts` (killing and the hunt), `war.ts`, `pose.ts`. |
-| `src/ui` | The display, the scroll and the map; `society.ts` for everything about other players. |
+| `src/ui` | The display, the scroll and the map; `society.ts` for everything about other players, `leisure.ts` for the ring, the cave, clothes and new lives. |
 | `src/core/keys.ts` | Everything the player can do, and its key. |
 | `src/pad`, `pad.html`, `server/phone-link.mjs` | The phone controller and its link to the game. |
 
@@ -287,7 +353,7 @@ Five scripts run with Node instead: `roads.mjs`, `ranges.mjs` (the mountains), `
     npm run build
     npm run playtest
 
-`tests/play.mjs` plays the built game in the installed Chrome: a new life, all eight characters, every blow and art of every weapon, both towns, the sect and choosing its ground, a duel with every kind of guard, the demons, the animals, the four guardians, the far places, every road on foot. The whole run takes about a quarter of an hour. Add names to run only some, for example `node tests/play.mjs wilds roads`. Two journeys run side by side; set `SIDE=1` on a machine with less than 16 GB of memory. Screenshots go to `artifacts`.
+`tests/play.mjs` plays the built game in the installed Chrome: a new life, all eight characters, every blow and art of every weapon, what the land, the fallen and the chests give, both towns, the sect and choosing its ground, a duel with every kind of guard, the demons, the animals, the four guardians, the jobs of a sect, the pagoda, the ways of the arts, a spirit beast, taking a picture, the ring and the colossus, a cave and its furniture, clothes, the upper heavens and a second life, the far places, every road on foot. The whole run takes about a quarter of an hour. Add names to run only some, for example `node tests/play.mjs wilds roads`. Two journeys run side by side; set `SIDE=1` on a machine with less than 16 GB of memory. Screenshots go to `artifacts`.
 
 `tests/controls.mjs` checks keyboard, mouse and settings. `tests/phone.mjs` plays with a real local server and an emulated phone as the controller. `tests/realm-server.mjs` checks the rules of the shared world without a browser, and `tests/realm.mjs` sends two players into it, each in a browser of their own. The tests open the game with `?debug&solo`, which leaves the shared world out.
 

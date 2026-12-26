@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 import { bus } from '../core/state';
 import { angleDelta, clamp, damp, dampAngle, Facing, fmt, rnd, Rng, smooth, TAU } from '../core/math';
-import { BEASTS, BOSSES, GUARDIANS, qiNeed, type Beast, type Body, type Boss, type Move } from '../data/content';
+import { ALL_BOSSES, BEASTS, BOSSES, GUARDIANS, qiNeed, type Beast, type Body, type Boss, type Move } from '../data/content';
 import { bodyHere, bringBody, dropBody, enemyModel, idleBody, type BeastAnim, type EnemyModel } from '../entities/beasts';
+import { Duelist } from '../entities/duelist';
 import type { Game } from '../game';
 import type { Pack, Rift } from '../net/herd';
 import { short } from '../net/pose';
-import { CAMPS, HALF, SECT, SHRINES, TOWN, VILLAGE, ZONES } from '../world/layout';
+import { CAMPS, COURT, FIRST_SHRINES, HALF, ISLES, SECT, TOWN, VILLAGE, ZONES, type Isle } from '../world/layout';
+import { holdOn } from '../world/isles';
+import { harder, richer, tougher } from '../data/lives';
+import { SMOKE_QI } from '../data/home';
 import type { Actor } from './player';
+import { steeds } from './pet';
 import { SWEEP } from './vfx';
 
 type St = 'idle' | 'chase' | 'windup' | 'strike' | 'recover' | 'hurt' | 'home' | 'ashes' | 'dead';
@@ -24,8 +29,8 @@ const SNOUT: Partial<Record<Body, number>> = { wolf: 0.45, boar: 0.4, fox: 0.35,
 /** Blows that keep the direction their mark was drawn in. */
 const SET: Move[] = ['charge', 'sweep', 'hook', 'leap', 'dive'];
 /** How tall they stand, and where their hearts are. */
-const TALL: Partial<Record<Body, number>> = { wolf: 1.15, boar: 1.2, fox: 1.1, imp: 1.25, ape: 2.4, brute: 2.5, lord: 2.6, cultivator: 2.4, tortoise: 2.2, ox: 2.75, horse: 2.75, asura: 3.7, corpse: 2.1, bride: 2.3, hound: 1.4, bat: 1.9, tiger: 1.75, serpent: 1.9, spider: 1.9, scorpion: 2, golem: 3.2, dragon: 2.1, phoenix: 1.7, whitetiger: 1.8, guardian: 2.1 };
-const HEART: Partial<Record<Body, number>> = { crane: 1.1, bat: 1.05, brute: 1.2, lord: 1.25, ox: 1.3, horse: 1.3, asura: 1.7, corpse: 1, bride: 1.25, tiger: 0.95, serpent: 0.8, spider: 0.85, scorpion: 0.6, golem: 1.6, dragon: 1.05, phoenix: 1, whitetiger: 0.95, guardian: 1.05 };
+const TALL: Partial<Record<Body, number>> = { wolf: 1.15, boar: 1.2, fox: 1.1, imp: 1.25, ape: 2.4, brute: 2.5, lord: 2.6, cultivator: 2.4, tortoise: 2.2, ox: 2.75, horse: 2.75, asura: 3.7, corpse: 2.1, bride: 2.3, hound: 1.4, bat: 1.9, tiger: 1.75, serpent: 1.9, spider: 1.9, scorpion: 2, golem: 3.2, dragon: 2.1, phoenix: 1.7, whitetiger: 1.8, guardian: 2.1, duelist: 1.95 };
+const HEART: Partial<Record<Body, number>> = { crane: 1.1, bat: 1.05, brute: 1.2, lord: 1.25, ox: 1.3, horse: 1.3, asura: 1.7, corpse: 1, bride: 1.25, tiger: 0.95, serpent: 0.8, spider: 0.85, scorpion: 0.6, golem: 1.6, dragon: 1.05, phoenix: 1, whitetiger: 0.95, guardian: 1.05, duelist: 1.05 };
 /** The heavy ones are heard coming. */
 const HEAVY: Body[] = ['brute', 'lord', 'ox', 'horse', 'asura', 'golem'];
 /** Those who eat, or follow a scent, while nobody disturbs them. */
@@ -36,6 +41,9 @@ const FAR: Move[] = ['bolt', 'hook', 'dive', 'storm', 'raise'];
 const [THROW, BLAST, FUSE] = [13, 2.7, 0.6];
 /** Blows for which whoever flies has to come down. */
 const LOW: Move[] = ['bite', 'slam', 'sweep', 'charge', 'whirl'];
+/** What a master does about somebody who hangs in the air above it, and from how high up on. */
+const SKYWARD: Move[] = ['bolt', 'storm'];
+const OVER = 5;
 /** How much deeper a blow goes into somebody who has lost their footing. */
 const OPEN = 1.5;
 /** How long a bird lies in its ashes, and how far the fire reaches when it rises. */
@@ -113,6 +121,9 @@ export class Enemy {
   private again = 0;
   private air = 0;
   private glyph = 0;
+  /** Which way its enemy is going, and how fast they turn. */
+  private course = 0;
+  private bend = 0;
   /** Until it may call the dead, or slip away, again. */
   private rest = 0;
   private hasty = false;
@@ -131,6 +142,12 @@ export class Enemy {
   /** Shared with other players: its pack, its number in it, everybody who has struck it, and how often its state has changed. */
   pack: Pack | null = null;
   nid = 0;
+  /** It has come for this player and for nobody else, and no other computer hears of it. */
+  own = false;
+  /** The floating isle it keeps to. */
+  isle: Isle | null = null;
+  /** The colossus: its health is counted in blows, each as hard as whoever deals it can strike, and somebody else keeps the count. */
+  titan: { hit: (blows: number) => void } | null = null;
   by = new Set<number>();
   seq = 0;
   /** Another player's computer moves it. Here it is only shown, and what it does to this player is settled here. */
@@ -140,6 +157,8 @@ export class Enemy {
   told = 0;
   /** It needs nobody to come close. */
   eager = false;
+  /** A bell of the Frozen Pagoda called it. */
+  bell = false;
   private thrower = new THREE.Vector3();
   private ghost: Actor = { pos: new THREE.Vector3(), radius: 0.4, alive: true, soul: -1, hurt() {} };
   /** How fast time runs for it, and for how long yet. Ice stops it, a sword domain slows it. */
@@ -149,7 +168,7 @@ export class Enemy {
   constructor(private g: Game, public kind: string, public def: Beast, public model: EnemyModel, public lv: number, public boss: Boss | null) {
     this.scale = (def.scale ?? 1) * (boss ? (def.grand ?? 1.75) : rnd.range(0.94, 1.08));
     this.maxHp = this.hp = beastHp(lv) * def.hp * (boss ? (def.hp >= 8 ? 8 : 11) : 1);
-    this.atk = beastAtk(lv) * def.atk * (boss ? 1.5 : 1);
+    this.atk = beastAtk(lv) * def.atk * (boss ? 1.5 : 1) * harder(g.state.s.life);
     this.radius = def.radius * this.scale;
     this.name = boss?.name ?? def.name;
     this.move = def.move;
@@ -306,6 +325,8 @@ export class Enemy {
     this.die(true);
   }
   private announce() {
+    // Whoever steps into the ring has been called by name already.
+    if (this.own) return;
     this.g.audio.play('roar');
     bus.emit('banner', this.name, this.boss!.wakes ?? 'The master of these lands has seen you', 'bad');
   }
@@ -337,7 +358,7 @@ export class Enemy {
       case 'leap': case 'dive': return this.spring * 0.85;
       case 'whirl': return 5.5;
       case 'storm': case 'raise': return 14;
-      default: return this.boss ? Math.min(def.reach * 0.94, 5.6) : (move === def.move ? def.reach : 4) * 0.75;
+      default: return this.boss ? Math.max(this.radius * 1.5, Math.min(def.reach * 0.94, 5.6)) : (move === def.move ? def.reach : 4) * 0.75;
     }
   }
 
@@ -396,19 +417,24 @@ export class Enemy {
     const { g } = this;
     const { fx, jolt } = this.model.rig;
     if (this.pack && !who) this.by.add(g.realm.id);
+    const shown = dmg;
+    if (this.titan) {
+      if (!who) this.titan.hit((dmg /= g.state.atk));
+    } else if (!who) dmg *= tougher(g.state.s.life);
     if (this.far) g.realm.herd.hurt(this, dmg, from, crit, heavy, way);
     // A master that several have come for is a match for several.
-    if (this.boss && this.by.size > 1) dmg /= 1 + 0.45 * (this.by.size - 1);
+    if (this.boss && !this.titan && this.by.size > 1) dmg /= 1 + 0.45 * (this.by.size - 1);
     if (this.open > 0) dmg *= OPEN;
     this.hp -= dmg;
-    if (this.far) this.hp = Math.max(1, this.hp);
+    if (this.far || this.titan) this.hp = Math.max(1, this.hp);
     // One of a whole rain of blows: it need not be told of each.
     const more = this.since < 0.09;
     this.since = 0;
     fx.uFlashC.value.set(crit ? '#ffcf70' : this.def.demon ? '#ffb4a0' : '#fff0da');
     fx.uFlash.value = (crit ? 1.3 : heavy ? 1.1 : 0.85) * (this.boss ? 0.6 : 1);
     this.center(A);
-    g.ui.number(B.copy(A).setY(this.top), dmg < 9999 ? String(Math.ceil(dmg)) : fmt(dmg), who ? 'dmg other' : crit ? 'crit' : 'dmg');
+    const said = this.titan ? shown * (who ? g.state.atk : 1) : dmg;
+    g.ui.number(B.copy(A).setY(this.top), said < 9999 ? String(Math.ceil(said)) : fmt(said), who ? 'dmg other' : crit ? 'crit' : 'dmg');
     if (!who || this.pos.distanceTo(g.player.pos) < 14) g.audio.play(crit ? 'crit' : 'hit');
     if (!this.far && (this.st === 'idle' || this.st === 'home')) {
       this.go('chase');
@@ -459,13 +485,20 @@ export class Enemy {
     if (this.risen) return void bus.emit('kill', this.kind, this);
     const s = g.state;
     const over = s.level - this.lv;
-    const qi = qiNeed(this.lv) * 0.115 * Math.sqrt(this.def.hp) * (this.boss ? 7 : 1) * (over > 2 ? Math.pow(0.78, over - 2) : 1);
-    g.loot.drop(A, 'qi', qi);
+    const rich = richer(s.s.life);
+    const qi = qiNeed(this.lv) * 0.115 * Math.sqrt(this.def.hp) * (this.boss ? 7 : 1) * (over > 2 ? Math.pow(0.78, over - 2) : 1) * rich * (s.s.home.smoke > s.s.play ? SMOKE_QI : 1);
+    const lot = rich * (s.gift('luck') ? 4 / 3 : 1);
+    /** What is left over of a whole one falls now and then. */
+    const give = (id: string, n: number) => {
+      const all = id === 'qi' ? n : Math.floor(n * lot + (lot > 1 ? rnd.range(0, 0.999) : 0));
+      if (all) g.loot.drop(A, id, all, this.radius, !!this.def.demon);
+    };
+    give('qi', qi);
     const more = !this.def.demon && s.boon('bai') ? 1.3 : 1;
-    if (this.boss) for (const [id, n] of this.boss.drops) g.loot.drop(A, id, n);
+    if (this.boss) for (const [id, n] of this.boss.drops) give(id, n);
     else
       for (const [id, p, a, b] of this.def.drops) {
-        if (rnd.chance(p * more)) g.loot.drop(A, id, rnd.int(a, b));
+        if (rnd.chance(p * more)) give(id, rnd.int(a, b));
       }
     if (this.boss) {
       const holy = GUARDIANS.find((q) => q.id === this.boss!.id);
@@ -680,6 +713,12 @@ export class Enemy {
       if (this.far) this.obey();
       const tgt = this.st === 'idle' || this.st === 'home' ? null : this.far ? this.goal : (this.goal = this.pick());
       if (this.net && this.st !== 'windup' && this.st !== 'strike' && !this.prey) this.yaw = dampAngle(this.yaw, this.net.yaw, 10, dt);
+      const go = this.boss && (tgt as { vel?: THREE.Vector3 } | null)?.vel;
+      if (go && dt > 0) {
+        const h = Math.atan2(go.x, go.z);
+        this.bend = damp(this.bend, clamp(angleDelta(this.course, h) / dt, -1.4, 1.4), 5, dt);
+        this.course = h;
+      }
       const pd = g.player.alive ? this.pos.distanceTo(g.player.pos) : 1e9;
       const homeD = Math.hypot(this.pos.x - this.home.x, this.pos.z - this.home.z);
       if (this.boss && def.faces && this.st !== 'ashes') {
@@ -697,7 +736,7 @@ export class Enemy {
           g.vfx.burst(this.center(A), def.demon ? '#ffb060' : c, { n: 50, speed: 10, up: 3, size: 0.4, life: 0.9 });
           if (def.storm === 'thunder') for (let i = 0; i < 4; i++) g.later(0.1 + i * 0.13, () => this.strike(this.pos.x + rnd.range(-7, 7), this.pos.z + rnd.range(-7, 7)));
           g.shake = Math.max(g.shake, 0.6);
-          bus.emit('toast', def.turns?.[face - 1] ?? `${this.name} is enraged`, 'bad');
+          bus.emit('toast', def.turns?.[face - 1] ?? (def.body === 'duelist' ? `${this.name} ${this.enraged ? 'holds nothing back any more' : 'draws a deeper breath'}` : `${this.name} is enraged`), 'bad');
         }
       } else if (this.boss && !this.enraged && this.hp < this.maxHp * 0.5) {
         this.enraged = true;
@@ -708,7 +747,7 @@ export class Enemy {
       }
       if (this.st === 'idle' || this.st === 'home') {
         // Wounds close once a fight is over, and a boss's fury goes with them.
-        if (!this.far) this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.25 * dt);
+        if (!this.far && !this.titan) this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.25 * dt);
         if (this.hp >= this.maxHp && (this.enraged || this.phase || this.reborn)) {
           this.enraged = this.reborn = false;
           this.phase = 0;
@@ -762,9 +801,14 @@ export class Enemy {
           const dx = tgt.pos.x - this.pos.x;
           const dz = tgt.pos.z - this.pos.z;
           const d = Math.hypot(dx, dz) || 1;
+          const vert = Math.abs(tgt.pos.y - this.pos.y);
           // Too close to throw a chain at.
           if (this.move === 'hook' && d < 4.4) this.move = 'slam';
-          const reach = this.span + tgt.radius;
+          // Nobody is safe from a master only because they have a sword to stand on. It throws what it has, or calls the sky down where that does not reach.
+          const lofty = this.lofty(tgt);
+          if (lofty && !SKYWARD.includes(this.move)) this.move = Math.hypot(vert, 12) > 24 || (def.storm && rnd.chance(0.5)) ? 'storm' : 'bolt';
+          // What is thrown at a flier goes as far as a flier can throw back.
+          const reach = lofty ? Math.max(this.span + tgt.radius, 38) : this.span + tgt.radius;
           this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 7, dt);
           if (d > reach) {
             vx = (dx / d) * def.speed;
@@ -780,8 +824,7 @@ export class Enemy {
             vz = (dx / d) * s * v;
           }
           if (this.daze > 0) vx = vz = 0;
-          const vert = Math.abs(tgt.pos.y - this.pos.y);
-          if (d <= reach + 0.6 && this.cool <= 0 && (vert < 5 || FAR.includes(this.move)) && g.enemies.token(this)) this.wind(tgt);
+          if (d <= reach + 0.6 && this.cool <= 0 && (vert < OVER || FAR.includes(this.move)) && g.enemies.token(this)) this.wind(tgt);
           break;
         }
         case 'windup': {
@@ -950,7 +993,7 @@ export class Enemy {
   private under = (x: number, z: number) => this.g.world.ground(x, z, this.pos.y + 1.5, this.wades);
   /** Beasts go into water no deeper than their chest. Whoever has cultivated a body walks upon it. */
   private get wades() {
-    return !this.def.flying && this.def.body !== 'cultivator' && this.def.body !== 'bride';
+    return !this.def.flying && !['cultivator', 'bride', 'duelist'].includes(this.def.body);
   }
   /** How long it has stood at the water's edge. */
   private halt = 0;
@@ -1037,10 +1080,11 @@ export class Enemy {
     }
   }
   private get slamR() {
-    return this.boss ? 6.2 : (this.def.move === 'slam' || this.def.body === 'asura' ? this.def.reach : 4) * 0.78 * this.scale;
+    if (this.def.body === 'duelist') return 4.2;
+    return this.boss ? Math.max(6.2, this.radius * 1.75) : (this.def.move === 'slam' || this.def.body === 'asura' ? this.def.reach : 4) * 0.78 * this.scale;
   }
   private get sweepR() {
-    return Math.min(8.4, this.def.reach * 0.98 * this.scale);
+    return Math.min(Math.max(8.4, this.radius * 2.3), this.def.reach * 0.98 * this.scale);
   }
   private get whirlR() {
     return 3.5 * this.scale;
@@ -1049,7 +1093,7 @@ export class Enemy {
     return this.def.glow ?? (this.def.body === 'crane' ? '#8fc0ff' : this.def.body === 'cultivator' ? '#ff4668' : '#ff9a4a');
   }
   private slamAt(out: THREE.Vector3) {
-    const f = this.move === 'bite' ? 1.5 * this.scale : this.boss ? 1.2 : this.radius * 0.9;
+    const f = this.move === 'bite' ? 1.5 * this.scale : this.boss ? Math.max(1.2, this.radius * 0.8 - 1) : this.radius * 0.9;
     out.copy(this.pos).add(B.set(Math.sin(this.yaw) * f, 0, Math.cos(this.yaw) * f));
     out.y = this.g.world.ground(out.x, out.z, this.pos.y + 1);
     return out;
@@ -1107,11 +1151,12 @@ export class Enemy {
       // The wind off its claws cuts as well as they do.
       g.audio.play('heavy');
       g.audio.play('swing');
+      const t = this.goal, up = t && this.lofty(t) ? this.bound(t, Math.min(1.6, t.pos.distanceTo(this.pos) / 19)) : null;
       for (const q of [-1, 0, 1]) {
         const from = this.center(new THREE.Vector3());
-        const dir = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw)).applyAxisAngle(B.set(0, 1, 0), q * 0.36);
         from.y = this.pos.y + 1.1;
-        g.vfx.shot('crescent', { pos: from.addScaledVector(dir, this.radius), dir, speed: 19, life: 1.05, color: this.boltColor, size: 1.15, roll: q * 0.5 + 0.2, step: (s) => this.struck(s.pos, 0.95, 1.5) });
+        const dir = (up ? up.clone().sub(from).normalize() : new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw))).applyAxisAngle(B.set(0, 1, 0), q * 0.36);
+        g.vfx.shot('crescent', { pos: from.addScaledVector(dir, this.radius), dir, speed: 19, life: up ? 1.7 : 1.05, color: this.boltColor, size: 1.15, roll: q * 0.5 + 0.2, step: (s) => this.struck(s.pos, 0.95, 1.5) });
       }
     } else if (this.move === 'bolt' && (this.def.body === 'bride' || this.def.body === 'dragon')) {
       // Three curses, or three pearls full of thunder, that know where their victim lives.
@@ -1138,16 +1183,31 @@ export class Enemy {
       // A fallen cultivator throws three curses in a fan.
       const n = this.def.body === 'asura' || this.def.body === 'phoenix' ? 7 : this.boss ? 5 : this.def.body === 'cultivator' ? 3 : 1;
       g.audio.play('bolt');
+      const pace = this.boss ? 14 : 15.5, up = this.lofty(t) ? 1.5 : 1;
+      const aim = this.bound(t, Math.min(2.2, t.pos.distanceTo(this.pos) / (pace * up)));
       for (let i = 0; i < n; i++) {
         const from = this.def.body === 'phoenix' || this.def.body === 'guardian' ? this.mouth().clone() : this.center(new THREE.Vector3());
-        const dir = new THREE.Vector3(t.pos.x, t.pos.y + 0.9, t.pos.z).sub(from).normalize();
+        const dir = aim.clone().sub(from).normalize();
         dir.applyAxisAngle(B.set(0, 1, 0), (i - (n - 1) / 2) * 0.24);
         g.vfx.shot('orb', {
-          pos: from.addScaledVector(dir, this.radius), dir, speed: this.boss ? 14 : 15.5, life: 2, color: this.boltColor, size: this.boss ? 1.7 : 1.1,
+          pos: from.addScaledVector(dir, this.radius), dir, speed: pace * up, life: 1 + up, color: this.boltColor, size: this.boss ? 1.7 : 1.1,
           step: (s) => this.struck(s.pos, 0.9),
         });
       }
     } else g.audio.play('heavy');
+  }
+  /** Somebody in the air, as a master sees it: high above it, or, for one with wings of its own, high above the land. */
+  private lofty(t: Actor) {
+    const { x, y, z } = t.pos;
+    return !!this.boss && (y - this.pos.y >= OVER || (!!this.def.flying && y - this.g.world.ground(x, z, y) >= OVER));
+  }
+  /** Where somebody in the air will be in so many seconds, if they go on turning as they do. A master reckons with it, so only a change of course helps. On the ground it aims at where they stand. */
+  private bound(t: Actor, sec: number) {
+    const { vel } = t as { vel?: THREE.Vector3 };
+    const at = new THREE.Vector3(t.pos.x, t.pos.y + 0.9, t.pos.z);
+    if (!vel || (t !== this.g.player && !t.soul) || !this.lofty(t)) return at;
+    const s = sec * rnd.range(0.75, 1.05), v = Math.min(60, Math.hypot(vel.x, vel.z)), h = Math.atan2(vel.x, vel.z), w = Math.abs(this.bend) < 0.03 ? 0.03 : this.bend;
+    return at.add(B.set((v / w) * (Math.cos(h) - Math.cos(h + w * s)), clamp(vel.y, -12, 12) * s, (v / w) * (Math.sin(h + w * s) - Math.sin(h))));
   }
   /** Whether something it threw has found somebody, or the ground. */
   private struck(at: THREE.Vector3, k: number, wide = 0.55) {
@@ -1229,7 +1289,8 @@ export class Enemy {
         // The first where its enemy stands, the rest round about, and every third one on the heels again.
         const near = this.count % 3 === 0;
         const [a, r] = [rnd.range(0, TAU), near ? 0 : rnd.range(2.4, 6.5)];
-        this.rain(t.pos.x + Math.sin(a) * r, t.pos.z + Math.cos(a) * r, t.pos.y);
+        const at = this.bound(t, 0.92);
+        this.rain(at.x + Math.sin(a) * r, at.z + Math.cos(a) * r, at.y - 0.9);
         this.count++;
       }
     }
@@ -1241,9 +1302,12 @@ export class Enemy {
     const { g } = this;
     const { vfx } = g;
     const at = new THREE.Vector3(x, g.world.ground(x, z, y + 1), z);
+    // Meant for somebody in the air, it bursts up there.
+    const high = y - at.y > OVER - 1;
+    if (high) at.y = y;
     const kind = this.def.storm ?? 'fire';
     const [r, wait] = kind === 'thunder' ? [2.5, 0.9] : [2.3, 0.95];
-    vfx.circle(at, r, wait, kind === 'thunder' ? '#6fb8ff' : kind === 'frost' ? '#2f7dff' : '#ff7a2a');
+    vfx.circle(at, r, wait, kind === 'thunder' ? '#6fb8ff' : kind === 'frost' ? '#2f7dff' : '#ff7a2a', high);
     if (kind !== 'thunder') {
       const [high, fall] = kind === 'frost' ? [22, 0.34] : [20, 0.42];
       const [dx, dz] = kind === 'frost' ? [1.2, 0.8] : [5, 3];
@@ -1251,30 +1315,30 @@ export class Enemy {
       g.later(wait - fall, () => vfx.shot('orb', { pos: new THREE.Vector3(x + dx, at.y + high, z + dz), dir: new THREE.Vector3(-dx, -high, -dz).normalize(), speed: Math.hypot(dx, high, dz) / fall, life: fall, color, size: 2.2, step: () => false }));
     }
     g.later(wait, () => {
-      if (kind === 'thunder') this.strike(x, z, y);
+      if (kind === 'thunder') this.strike(x, z, y, high);
       else {
         const ice = kind === 'frost';
         vfx.ring(A.copy(at).setY(at.y + 0.2), ice ? '#d6f3ff' : '#ff9a4a', r * 1.3, 0.45);
-        if (ice) vfx.stroke.crater(at, r * 0.95, '#a8e4ff', 2.2);
-        else vfx.blast(at, '#ff6a1a', r * 0.95, 0.5);
+        if (ice && !high) vfx.stroke.crater(at, r * 0.95, '#a8e4ff', 2.2);
+        else vfx.blast(at, ice ? '#a8e4ff' : '#ff6a1a', r * 0.95, 0.5);
         vfx.burst(at, ice ? '#e4f7ff' : '#ff8a3a', { n: 24, speed: ice ? 6 : 8, up: 4, size: ice ? 0.3 : 0.42, life: 0.7 });
         g.audio.play(ice ? 'shatter' : 'blast');
       }
       if (at.distanceTo(g.player.pos) < 14) g.shake = Math.max(g.shake, 0.18);
       if (this.dead) return;
-      for (const v of this.victims()) if (Math.hypot(v.pos.x - x, v.pos.z - z) < r + v.radius && Math.abs(v.pos.y - at.y) < 3) v.hurt(this.atk * 0.85, at);
+      for (const v of this.victims()) if (Math.hypot(v.pos.x - x, v.pos.z - z) < r + v.radius && Math.abs(v.pos.y - at.y) < (high ? 4 : 3)) v.hurt(this.atk * 0.85, at);
     });
   }
   /** One bolt out of the clouds, forked on its way down. */
-  private strike(x: number, z: number, y = this.pos.y) {
+  private strike(x: number, z: number, y = this.pos.y, high = false) {
     const { g } = this;
     const { vfx } = g;
-    const at = new THREE.Vector3(x, g.world.ground(x, z, y + 1), z);
+    const at = new THREE.Vector3(x, high ? y + 0.8 : g.world.ground(x, z, y + 1), z);
     const top = new THREE.Vector3(x + rnd.range(-5, 5), at.y + 34, z + rnd.range(-5, 5));
     vfx.bolt(top, at, '#9fd6ff', 1.05, 0.36);
     vfx.bolt(top.clone().lerp(at, rnd.range(0.35, 0.6)), at.clone().add(B.set(rnd.range(-4, 4), rnd.range(1, 5), rnd.range(-4, 4))), '#7fbcff', 0.4, 0.26);
     vfx.ring(A.copy(at).setY(at.y + 0.2), '#cfeaff', 3.2, 0.4);
-    vfx.stroke.crater(at, 1.9, '#8fcaff', 1.8);
+    if (!high) vfx.stroke.crater(at, 1.9, '#8fcaff', 1.8);
     vfx.burst(at, '#dff2ff', { n: 22, speed: 9, up: 4, size: 0.28, life: 0.5 });
     g.audio.play('thunder');
   }
@@ -1465,7 +1529,11 @@ interface CampSpot {
   /** Playtime at which this camp fills again. */
   back: number;
   boss: Boss | null;
+  /** How high the isle floats that it is on. */
+  sky?: number;
 }
+/** How far somebody is from a camp. One on a floating isle is not near for whoever walks under it. */
+export const campAway = (c: { x: number; z: number; sky?: number }, p: THREE.Vector3) => Math.hypot(c.x - p.x, c.z - p.z, c.sky ? c.sky - p.y : 0);
 
 export class Enemies {
   list: Enemy[] = [];
@@ -1498,7 +1566,7 @@ export class Enemies {
         if (hf.biomeAt(x, y) !== c.zone || hf.slopeAt(x, y).ny < 0.86) continue;
         if (Math.hypot(x - VILLAGE.x, y - VILLAGE.z) < 92 || Math.hypot(x - SECT.x, y - SECT.z) < 118 || Math.hypot(x - TOWN.x, y - TOWN.z) < 130) continue;
         if (hf.at(x, y) < 25 || [0, 1.57, 3.14, 4.71].some((q) => hf.depthAt(x + Math.cos(q) * 9, y + Math.sin(q) * 9) > 0)) continue;
-        if (SHRINES.some((s) => Math.hypot(s.x - x, s.z - y) < 34)) continue;
+        if (FIRST_SHRINES.some((s) => Math.hypot(s.x - x, s.z - y) < 34)) continue;
         if (BOSSES.some((s) => Math.hypot(s.x - x, s.z - y) < 48)) continue;
         if (this.camps.some((s) => Math.hypot(s.x - x, s.z - y) < 46)) continue;
         const spot = this.firm(x, y, c.zone);
@@ -1512,7 +1580,7 @@ export class Enemies {
     // Plains camps get harder with distance from the village.
     const plain = this.camps.filter((c) => c.kind === 'wolf' && hf.biomeAt(c.x, c.z) === 'plain' && Math.hypot(c.x, c.z) < 600).sort((a, b) => Math.hypot(a.x - VILLAGE.x, a.z - VILLAGE.z) - Math.hypot(b.x - VILLAGE.x, b.z - VILLAGE.z));
     plain.forEach((c, i) => (c.lv = Math.floor(i / 3)));
-    for (const b of BOSSES) this.camps.push({ x: b.x, z: b.z, kind: b.kind, lv: b.level, n: 1, mob: [], live: [], back: 0, boss: b });
+    for (const b of ALL_BOSSES) this.camps.push({ x: b.x, z: b.z, kind: b.kind, lv: b.level, n: 1, mob: [], live: [], back: 0, boss: b, ...(b.sky && { sky: b.sky }) });
   }
 
   /** Level and dry for a whole camp. */
@@ -1534,13 +1602,13 @@ export class Enemies {
     for (let r = 8; r <= 96; r += 8)
       for (let k = 0; k < 16; k++) {
         const [X, Z] = [x + Math.cos(k * 0.3927) * r, z + Math.sin(k * 0.3927) * r];
-        if (hf.biomeAt(X, Z) === zone && good(X, Z) && !BOSSES.some((s) => Math.hypot(s.x - X, s.z - Z) < 48) && !SHRINES.some((s) => Math.hypot(s.x - X, s.z - Z) < 34) && !this.camps.some((s) => Math.hypot(s.x - X, s.z - Z) < 34)) return [X, Z];
+        if (hf.biomeAt(X, Z) === zone && good(X, Z) && !BOSSES.some((s) => Math.hypot(s.x - X, s.z - Z) < 48) && !FIRST_SHRINES.some((s) => Math.hypot(s.x - X, s.z - Z) < 34) && !this.camps.some((s) => Math.hypot(s.x - X, s.z - Z) < 34)) return [X, Z];
       }
     return null;
   }
 
   /** Bodies are used again, but one that was tinted only for its own kind. */
-  private shelf = (kind: string, boss: boolean) => (BEASTS[kind].tint || BEASTS[kind].dye ? kind : BEASTS[kind].body) + (boss ? '*' : '');
+  private shelf = (kind: string, boss: boolean) => (BEASTS[kind].tint || BEASTS[kind].dye || BEASTS[kind].arms ? kind : BEASTS[kind].body) + (boss ? '*' : '');
   /** Sees to it that the bodies of these kinds are at hand. */
   bring(kinds: string[]) {
     return Promise.all(kinds.map((k) => bringBody(BEASTS[k].body, this.g.state.s.play)));
@@ -1548,7 +1616,8 @@ export class Enemies {
   private body(kind: string, boss: boolean) {
     const def = BEASTS[kind];
     const kept = this.pool.get(this.shelf(kind, boss))?.pop();
-    const model = kept ?? enemyModel(def.body, boss);
+    const model = kept ?? enemyModel(def.body, boss, def.who, def.arms);
+    if (!kept && model instanceof Duelist) model.dress(def.cloth, def.cloth && '..halo.');
     if (!kept && def.tint) (model.rig.mesh.material as THREE.MeshLambertMaterial).color.multiply(new THREE.Color().setRGB(...def.tint));
     if (!kept) model.rig.paint(def.dye, def.hue ?? (def.dye && def.glow));
     model.rig.reset();
@@ -1572,7 +1641,8 @@ export class Enemies {
         this.g.scene.add(e.model.rig.group);
       });
     }
-    e.pos.set(x, this.g.world.ground(x, z, this.g.world.hf.at(x, z) + 1), z);
+    e.pos.set(x, this.g.world.ground(x, z, (boss?.sky ? boss.sky + 5 : this.g.world.hf.at(x, z)) + 1), z);
+    if (boss?.sky) e.isle = ISLES.reduce((a, b) => (Math.hypot(a.x - x, a.z - z, a.top - boss.sky!) < Math.hypot(b.x - x, b.z - z, b.top - boss.sky!) ? a : b));
     e.home.copy(e.pos);
     this.list.push(e);
     this.g.scene.add(model.rig.group);
@@ -1584,13 +1654,18 @@ export class Enemies {
     if (!(kind in BEASTS)) return null;
     const marks = Number(r[17]);
     const camp = q.id[0] === 'c' ? this.camps[Number(q.id.slice(1))] : undefined;
-    const e = this.spawn(kind, lv, x, z, marks & MASTER ? (camp?.boss ?? rift.boss) : null);
+    const e = this.spawn(kind, lv, x, z, marks & MASTER ? (camp?.boss ?? (q.id[0] === 't' ? this.g.tower.boss(Math.floor(nid / 100)) : q.id[0] === 'w' ? this.g.week.boss : rift.boss)) : null);
     this.g.realm.herd.join(e, q, nid);
     e.far = true;
     if (camp) {
       e.home.set(camp.x, e.pos.y, camp.z);
       camp.live.push(e);
-    } else if (q.id[0] === 'e') {
+    } else if (q.id[0] === 't') {
+      e.home.set(COURT.x, COURT.top, COURT.z);
+      e.pos.y = Number(r[4]);
+      e.bell = e.eager = true;
+    } else if (q.id[0] === 'w') this.g.week.tame(e);
+    else if (q.id[0] === 'e') {
       e.home.copy(rift.at);
       e.eager = true;
     } else this.g.invasion.join(e);
@@ -1616,7 +1691,7 @@ export class Enemies {
   /** A body that has not been needed for a while is given back, with everybody on the shelf who wears it. */
   private tidy(now: number) {
     const { g } = this;
-    const out = idleBody(now, (b) => this.list.some((e) => e.def.body === b) || g.wildlife.wears(b) || g.schools.calls(b));
+    const out = idleBody(now, (b) => this.list.some((e) => e.def.body === b) || g.wildlife.wears(b) || g.schools.calls(b) || steeds(b));
     if (!out) return;
     for (const [k, kept] of this.pool)
       if (kept.some((m) => m.body === out)) {
@@ -1637,7 +1712,7 @@ export class Enemies {
       this.scan = 0.5;
       this.tidy(now);
       const { herd, on } = g.realm;
-      const due = this.camps.map((c, i) => ({ c, i, d: Math.hypot(c.x - p.x, c.z - p.z) })).filter((q) => q.d < 270).sort((a, b) => a.d - b.d);
+      const due = this.camps.map((c, i) => ({ c, i, d: campAway(c, p) })).filter((q) => q.d < 270).sort((a, b) => a.d - b.d);
       for (const { c, i, d } of due) {
         // Their bodies are sent for while they are still beyond the next hill.
         const kinds = [c.kind, ...c.mob];
@@ -1661,19 +1736,25 @@ export class Enemies {
       // A camp leaves as one, so a beast wandering at the edge of sight never goes missing from its pack.
       const held = new Set<Enemy>();
       for (const c of this.camps) {
-        const far = !on && Math.hypot(c.x - p.x, c.z - p.z) > 175;
+        const far = !on && campAway(c, p) > 175;
         for (const e of [...c.live]) {
           if (!far) held.add(e);
           else if (!e.dead) this.drop(e);
         }
       }
-      if (!on) for (const e of [...this.list]) if (!held.has(e) && !e.invader && !e.dead && e.pos.distanceTo(p) > 175) this.drop(e);
+      if (!on) for (const e of [...this.list]) if (!held.has(e) && !e.invader && !e.titan && !e.dead && e.pos.distanceTo(p) > 175) this.drop(e);
     }
     this.boss = null;
     for (const e of [...this.list]) {
       const d = e.pos.distanceTo(p);
       e.model.rig.setOutline(d < 38);
       e.tick(dt);
+      if (e.isle && !e.dead) holdOn(e.isle, e.pos);
+      // Tall grass bends round what is too low to be seen over it.
+      if (d < 26 && !e.dead && !e.def.flying && e.top - e.pos.y < 2.2) {
+        const [sx, sz] = [Math.sin(e.yaw) * e.radius * 0.7, Math.cos(e.yaw) * e.radius * 0.7];
+        g.vfx.tread(e.pos.x - sx, e.pos.z - sz, e.radius * 0.9 + 0.25, e.pos.x + sx * 1.5, e.pos.z + sz * 1.5);
+      }
       // Thin out a beast that stands between the lens and the player.
       if (!e.dead) e.model.rig.fade(Math.max(e.thin, smooth(e.radius * 2.4 + 0.6, e.radius * 1.2 + 0.3, e.center(A).distanceTo(g.cam.cam.position)) * 0.85));
       if (e.dead && e.t > 1.75 + e.late) {
@@ -1773,6 +1854,8 @@ export class Enemies {
       e.home.copy(by.home);
       e.yaw = by.yaw;
       e.eager = by.eager;
+      e.own = by.own;
+      e.isle = by.isle;
       e.st = 'chase';
       if (by.pack) g.realm.herd.join(e, by.pack);
       if (by.invader) g.invasion.join(e);

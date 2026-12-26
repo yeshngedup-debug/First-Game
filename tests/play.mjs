@@ -5,7 +5,7 @@ import { launch, ORIGIN } from './offline.mjs';
 const only = process.argv.slice(2);
 
 async function open(name) {
-  const t = await launch('dist', { viewport: { width: 1366, height: 768 } });
+  const t = await launch(process.env.DIST ?? 'dist', { viewport: { width: 1366, height: 768 } });
   const { page } = t;
   // The mouse stays free here, so that it can click. Holding it is for tests/controls.mjs.
   await page.addInitScript(() => { delete Element.prototype.requestPointerLock; });
@@ -22,6 +22,8 @@ async function open(name) {
     wait: (ms) => page.waitForTimeout(ms),
     shot: (n) => page.screenshot({ path: `artifacts/t-${name}-${n}.png` }),
     ff: (s) => page.evaluate((n) => { for (let i = 0; i < n * 30; i++) game.step(1 / 30); }, s),
+    /** Goes to a step of the story by its name, wherever it stands by now. */
+    step: (title) => page.evaluate((w) => { const s = game.state.s; for (s.quest = 0; game.quests.cur; s.quest++) if (game.quests.cur.title === w) { s.prog = 0; return s.quest; } return -1; }, title),
     begin: async () => { await page.click('.way.new'); await page.click('.way.begin'); await page.waitForFunction(() => game.started && game.input.enabled); await page.waitForTimeout(300); },
     /** Bodies are fetched when they are wanted: these have to be here before a test puts one down. */
     bring: (...kinds) => page.evaluate((k) => game.enemies.bring(k), kinds),
@@ -104,10 +106,120 @@ const JOURNEYS = {
       await walk(h[0], h[1], 1.8); await run(() => fight(20, () => nearest((e) => e.st !== 'idle' && e.st !== 'home' && e.pos.distanceTo(game.player.pos) < 20), () => !game.enemies.threat(game.player.pos, 14)));
       await walk(h[0], h[1], 1.8); await wait(120);
       if (await run(() => !!game.context())) await key('KeyE');
-      await wait(100);
+      await wait(100); await page.waitForFunction(() => !game.player.toiling, null, { timeout: 8000 });
     }
     ok('herbs gathered', await run(() => game.state.s.quest >= 4), await run(() => `stones ${game.state.count('stone')}, herbs ${game.state.count('herb')}, minutes ${(game.state.s.play / 60).toFixed(1)}`));
     await t.shot('end');
+    return t;
+  },
+
+  // What a fallen beast and a chest give: every thing in its own shape, none of it lost, and all of it with the hero soon.
+  async spoils() {
+    const t = await open('spoils');
+    const { run, ok } = t;
+    await t.begin();
+    await t.bring('boar', 'asura');
+    await run(() => {
+      const g = game;
+      g.enemies.scan = 1e9; for (const e of [...g.enemies.list]) g.enemies.drop(e);
+      window.steps = (s) => { for (let i = 0; i < s * 60; i++) g.step(1 / 60); };
+      window.bag = () => ({ ...g.state.s.items });
+      window.won = (was) => Object.fromEntries(Object.entries(bag()).map(([k, n]) => [k, n - (was[k] ?? 0)]).filter(([, n]) => n));
+      window.flat = () => { g.player.teleport(182, 26); steps(0.8); return g.player.pos; };
+    });
+    const shapes = await run(async () => {
+      const { loot } = game, p = flat(), at = p.clone(); at.x += 3; at.y += 1;
+      const ids = [...new Set([...Object.keys(loot.kinds)])], bad = [], seen = new Set();
+      for (const id of ids) { loot.drop(at, id, 1); steps(0.8); const k = loot.kinds[id], v = k.layers.reduce((n, m) => n + m.geometry.attributes.position.count, 0); if (!k.layers.every((m) => m.visible && m.count === 1)) bad.push(id); if (k.layers.some((m) => !Number.isFinite(m.geometry.attributes.position.array.reduce((a, b) => a + b, 0)))) bad.push(id + ' is torn'); if (!/Pill$/.test(id)) seen.add(v); loot.flush(); }
+      return { n: ids.length, own: seen.size, plain: ids.filter((i) => !/Pill$/.test(i)).length, bad };
+    });
+    ok('every item has a shape of its own', shapes.n > 20 && shapes.own === shapes.plain && !shapes.bad.length, JSON.stringify(shapes));
+    const kill = await run(() => {
+      const g = game, p = flat(), was = bag(), qi = g.state.s.qi, stage = g.state.level, due = {}, { loot } = g, drop = loot.drop;
+      loot.drop = function (at, id, n, ...more) { due[id] = (due[id] ?? 0) + n; return drop.call(this, at, id, n, ...more); };
+      const e = g.enemies.spawn('asura', 24, p.x + 4, p.z + 1, { id: 'asura', kind: 'asura', name: 'Luohou', level: 24, drops: [['riftshard', 9], ['stone', 137], ['hellchain', 4]] });
+      g.step(1 / 60); e.hurt(1e12, p); loot.drop = drop; g.slow = 0;
+      const soon = Object.keys(won(was)).length; let t = 0, high = 1e9;
+      while (loot.orbs.length && t < 9) { g.step(1 / 60); t += 1 / 60; for (const o of loot.orbs) if (o.id !== 'qi' && o.t > o.leap && o.t < o.go) high = Math.min(high, loot.where(o, o.t, p.clone()).y - o.floor); }
+      const { qi: q, ...things } = due; return { things, got: won(was), qi: q > 0 && (g.state.s.qi !== qi || g.state.level !== stage), soon, t: +t.toFixed(2), high: +high.toFixed(2) };
+    });
+    ok('a master pays out exactly what it carried, and quickly', JSON.stringify(Object.entries(kill.things).sort()) === JSON.stringify(Object.entries(kill.got).sort()) && kill.qi && kill.soon === 0 && kill.t > 1 && kill.t < 4, JSON.stringify(kill));
+    ok('what lies there hangs above the grass', kill.high > 0.35, kill.high);
+    const swarm = await run(() => { const g = game, p = flat(), was = bag(); for (let i = 0; i < 40; i++) g.loot.drop(p.clone().setY(p.y + 1), i % 2 ? 'core' : 'tusk', 5); const n = g.loot.orbs.length; steps(4); return { n, got: won(was), left: g.loot.orbs.length }; });
+    ok('a whole battlefield of it is counted to the last piece', swarm.n <= 80 && swarm.got.core === 100 && swarm.got.tusk === 100 && !swarm.left, JSON.stringify(swarm));
+    const away = await run(() => { const g = game, p = flat(), was = bag(); g.loot.drop(p.clone().setY(p.y + 1), 'feather', 3); steps(0.9); p.x += 900; p.y += 60; steps(2); return won(was).feather; });
+    ok('it follows whoever flies off', away === 3, away);
+    const chest = await run(async () => {
+      const g = game, { hf } = g.world, n = g.nodes.list.filter((q) => q.kind === 'chest' && !q.back && hf.slopeAt(q.x, q.z).ny > 0.98 && Math.abs(hf.at(q.x, q.z) - q.y) < 0.5)[5], yaw = n.id * 1.7;
+      // From behind: the side its lid opens to.
+      g.player.teleport(n.x - Math.sin(yaw) * 1.8, n.z - Math.cos(yaw) * 1.8, n.y + 0.4); steps(0.6);
+      const was = bag(), due = {}, { loot } = g, spill = loot.spill; loot.spill = function (at, list) { for (const [id, k] of list) due[id] = (due[id] ?? 0) + k; return spill.call(this, at, list); };
+      g.nodes.gather(n); let t = 0; while (!n.back && t < 4) { g.step(1 / 60); t += 1 / 60; } delete loot.spill;
+      const front = n.turn.from + n.turn.by, p = g.player.pos, turn = Math.atan2(p.x - n.x, p.z - n.z) - front, off = Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn)));
+      steps(1.25); const over = loot.orbs.map((o) => loot.where(o, o.t, p.clone()).y - p.y); window.fan = { n, was, due }; g.draw(); return { off: +off.toFixed(2), over: +Math.min(...over).toFixed(2), n: over.length };
+    });
+    await t.shot('fan');
+    const paid = await run(() => { const { was, due, n } = fan; let t = 0; while (game.loot.orbs.length && t < 6) { game.step(1 / 60); t += 1 / 60; } return { due, got: won(was), open: n.ripe, t: +t.toFixed(2) }; });
+    ok('a chest turns its lock to whoever opens it', chest.off < 0.3, JSON.stringify(chest));
+    ok('and shows what it holds above the hero before it is theirs', chest.n > 4 && chest.over > 1, JSON.stringify(chest));
+    ok('all of it reaches the bag', JSON.stringify(Object.entries(paid.due).sort()) === JSON.stringify(Object.entries(paid.got).sort()) && paid.open === 0 && paid.t < 3, JSON.stringify(paid));
+    const left = await run(() => { const g = game, p = flat(), had = g.state.count('ember'); g.loot.drop(p.clone().setY(p.y + 1), 'ember', 4); steps(0.2); const flying = g.loot.orbs.length; g.leave(); const saved = Object.keys(localStorage).map((k) => { try { return JSON.parse(localStorage[k]); } catch { return null; } }).find((q) => q?.items); return { flying, had, now: saved?.items.ember ?? null }; });
+    ok('whoever leaves the game keeps what was still in the air', left.flying === 3 && left.now === left.had + 4, JSON.stringify(left));
+    return t;
+  },
+
+  // What the land gives: taken with the hands, once, and it grows again.
+  async harvest() {
+    const t = await open('harvest');
+    const { run, wait, ok, page } = t;
+    await t.begin();
+    await run(() => {
+      game.enemies.scan = 1e9; for (const e of [...game.enemies.list]) game.enemies.drop(e);
+      window.steps = (s) => { for (let i = 0; i < s * 60; i++) game.step(1 / 60); };
+      // The i-th of a kind that stands on flat ground, and the player a little way off it.
+      window.beside = (kind, i, d = 1.8) => {
+        const g = game, { hf } = g.world, n = g.nodes.list.filter((q) => q.kind === kind && !q.back && !q.dry && (kind === 'lotus' || (hf.slopeAt(q.x, q.z).ny > 0.98 && Math.abs(hf.at(q.x, q.z) - q.y) < 0.5)))[i];
+        g.player.teleport(n.x + d, n.z, n.y + 0.4); steps(0.8); return n;
+      };
+    });
+    const id = await run(() => beside('herb', 2).id), had = await run(() => game.state.count('herb'));
+    await page.waitForFunction(() => !game.ui.q.use.classList.contains('off') && /Gather herb/.test(game.ui.q.use.textContent), null, { timeout: 15000 });
+    await page.keyboard.press('KeyE', { delay: 40 });
+    // A busy computer may need a while to draw the next picture.
+    await page.waitForFunction(() => game.player.toiling, null, { polling: 30, timeout: 3000 }).catch(() => {});
+    const begun = await run((h) => [game.player.toiling, game.state.count('herb') - h, game.context()], had);
+    ok('the herb is not paid before it is picked', begun[0] && begun[1] === 0 && begun[2] === null, JSON.stringify(begun));
+    await page.waitForFunction(() => game.player.act?.name === 'pluck' && game.player.act.t > 0.55, null, { polling: 30, timeout: 8000 }); await t.shot('herb');
+    await page.waitForFunction(() => !game.player.toiling, null, { timeout: 8000 });
+    const done = await run((i) => { const n = game.nodes.list[i]; return [n.ripe, n.back > game.state.s.play, game.nodes.near(game.player.pos) === n]; }, id);
+    const got = await run((h) => game.state.count('herb') - h, had);
+    ok('then it is in the bag, and gone', got >= 1 && got <= 2 && done[0] === 0 && done[1] && !done[2], JSON.stringify([got, done]));
+    const all = await run(() => {
+      const g = game, out = {};
+      for (const [k, i, lo, hi] of [['bamboo', 1, 2, 3], ['ore', 3, 2, 3], ['lotus', 3, 1, 1], ['peach', 12, 1, 1], ['soullily', 1, 1, 1], ['skyjade', 0, 1, 1]]) {
+        const n = k === 'skyjade' ? g.nodes.list.find((q) => q.kind === k) : beside(k, k === 'peach' ? 0 : i); if (k === 'skyjade') { g.player.teleport(n.x + 1.8, n.z, n.y + 0.6); steps(0.8); }
+        const h = g.state.count(k), label = g.context()?.label; for (let j = 0; j < 8; j++) { if (g.nodes.near(g.player.pos) === n) g.context()?.act(); steps(0.15); } steps(3);
+        out[k] = [label, g.state.count(k) - h, g.nodes.reaping.busy]; if (!(out[k][1] >= lo && out[k][1] <= hi) || out[k][2] || !label) out.bad = k;
+      }
+      return out;
+    });
+    ok('every kind pays once, however often the key is pressed', !all.bad, JSON.stringify(all));
+    const off = await run(() => {
+      const g = game, out = {};
+      for (const [how, f] of [['walk', () => g.input.held.add('north')], ['blow', () => g.input.tap('attack')], ['step', () => g.input.tap('dodge')]]) {
+        const n = beside('ore', 4, 2.2), h = g.state.count('ore'); g.context().act(); for (let i = 0; i < 90 && g.player.act?.name !== 'knock'; i++) g.step(1 / 60); steps(0.15); const was = g.player.act?.name; f(); steps(0.4); g.input.held.clear(); steps(1.5);
+        out[how] = [was, g.state.count('ore') - h, n.back];
+      }
+      return out;
+    });
+    ok('broken off early, it stays where it is', Object.values(off).every(([was, n, back]) => was === 'knock' && n === 0 && back === 0), JSON.stringify(off));
+    const again = await run((i) => { const n = game.nodes.list[i]; game.player.teleport(n.x + 1.8, n.z, n.y + 0.4); steps(0.5); n.back = game.state.s.play + 0.1; const seen = []; for (let k = 0; k < 9; k++) { steps(0.5); seen.push(+n.ripe.toFixed(2)); } return [seen, game.nodes.near(game.player.pos) === n]; }, id);
+    ok('it grows again before the eye', again[0][0] < 0.5 && again[0].some((v) => v > 0.3 && v < 0.9) && again[0][8] === 1 && again[1], JSON.stringify(again));
+    const chest = await run(() => { const g = game, n = beside('chest', 1, 1.7), stones = g.state.count('stone'); g.context().act(); steps(4); g.state.save(); return { id: n.id, ripe: n.ripe, stones: g.state.count('stone') - stones, label: g.context()?.label ?? null }; });
+    ok('a chest gives its stones and stays open', chest.ripe === 0 && chest.stones >= 14 && chest.label !== 'Open chest', JSON.stringify(chest)); await t.shot('chest');
+    await page.goto(`${ORIGIN}/?debug&solo`); await page.waitForSelector('.title', { timeout: 60000 });
+    const kept = await run((i) => { const n = game.nodes.list[i]; return [n.kind, n.ripe, n.back > 1e11]; }, chest.id);
+    ok('and is still open the next time', kept[0] === 'chest' && kept[1] === 0 && kept[2], JSON.stringify(kept));
     return t;
   },
 
@@ -335,6 +447,14 @@ const JOURNEYS = {
     ok('a guard held up takes most of a blow, and costs spirit', held.open.hp > 0 && held.guard.hp > 0 && held.guard.hp < held.open.hp * 0.3 && held.guard.spirit > 4, JSON.stringify(held));
     const broken = await run(() => { const [e] = meet(['wolf'], 3); until(e, 0.45); game.player.spirit = 0; game.input.held.add('guard'); game.input.tap('guard'); go(34); const up = game.player.guarding; go(3); game.input.tap('guard'); go(2); const again = game.player.guarding; game.input.held.clear(); return { up, again }; });
     ok('without spirit the guard breaks, and is not up again at once', !broken.up && !broken.again, JSON.stringify(broken));
+    // What a hit says over one's head: whole numbers, shortened ones, a share of the strength in a duel, and words.
+    const said = await run(() => {
+      const g = game, p = g.player, from = p.pos.clone(), ui = g.ui, out = {}; from.x += 2; go(30);
+      const says = (f) => { p.iframe = 0; g.state.s.hp = 1e9; f(); return ui.nums[(ui.numI - 1) % ui.nums.length].textContent; };
+      out.small = says(() => p.hurt(8, from)); out.big = says(() => p.hurt(12345, from)); out.huge = says(() => p.hurt(4.56e6, from)); out.duel = says(() => p.hurt(g.state.maxHp * 0.05, from, true)); out.turned = says(() => p.stagger(from));
+      g.state.s.hp = g.state.maxHp; go(60); return out;
+    });
+    ok('a hit taken is written out whatever its size', said.small === '-8' && said.big === '-12.3K' && said.huge === '-4.56M' && said.duel === '-5%' && said.turned === 'Turned away', JSON.stringify(said));
     const bolt = await run(() => {
       const [e] = meet(['fox'], 8), { shot } = game.vfx, hp = e.hp; let ball = null, turned = false;
       game.vfx.shot = function (k, o) { ball ??= o; return shot.call(this, k, o); };
@@ -375,7 +495,7 @@ const JOURNEYS = {
     const run = async (f, a) => { await t.bring(...KINDS); return t.run(f, a); };
     const camps = await run((ks) => { const g = game, hf = g.world.hf, o = {}; for (const c of g.enemies.camps) for (const k of [c.kind, ...c.mob]) if (ks.includes(k)) { (o[k] ??= { n: 0, wet: 0, lv: 0 }).n++; o[k].lv = Math.max(o[k].lv, c.lv); if (hf.depthAt(c.x, c.z) > 0) o[k].wet++; } return o; }, KINDS);
     ok('all of them camp somewhere, on dry land', KINDS.every((k) => camps[k]?.n > 0 && !camps[k].wet), JSON.stringify(camps));
-    const poor = await run(() => { const hf = game.world.hf, bad = []; for (const c of game.enemies.camps) { const h = hf.at(c.x, c.z); for (let k = 0; k < 9; k++) { const x = c.x + Math.cos(k * 0.785) * (k < 8 ? 6 : 0), z = c.z + Math.sin(k * 0.785) * (k < 8 ? 6 : 0); if (hf.lavaAt(x, z) !== null || Math.abs(hf.at(x, z) - h) > 6) { bad.push([c.kind, Math.round(c.x), Math.round(c.z), hf.lavaAt(x, z) !== null]); break; } } } return bad; });
+    const poor = await run(() => { const hf = game.world.hf, bad = []; for (const c of game.enemies.camps) { if (c.sky) continue; const h = hf.at(c.x, c.z); for (let k = 0; k < 9; k++) { const x = c.x + Math.cos(k * 0.785) * (k < 8 ? 6 : 0), z = c.z + Math.sin(k * 0.785) * (k < 8 ? 6 : 0); if (hf.lavaAt(x, z) !== null || Math.abs(hf.at(x, z) - h) > 6) { bad.push([c.kind, Math.round(c.x), Math.round(c.z), hf.lavaAt(x, z) !== null]); break; } } } return bad; });
     ok('no camp of anyone lies in lava or on a cliff', poor.length <= 3 && !poor.some((q) => q[3]), JSON.stringify(poor));
     const king = await run(() => { const g = game, c = g.enemies.camps.find((q) => q.boss?.id === 'asura'), h = g.world.hf.at(c.x, c.z); let worst = 0; for (let a = 0; a < 6.3; a += 0.4) if (g.world.hf.lavaAt(c.x + Math.cos(a) * 14, c.z + Math.sin(a) * 14) !== null) worst = 99; else worst = Math.max(worst, Math.abs(g.world.ground(c.x + Math.cos(a) * 14, c.z + Math.sin(a) * 14, h + 30) - h)); return +worst.toFixed(1); });
     const near = await run(() => { const B = game.enemies.camps.filter((q) => q.boss); let d = 1e9; for (const a of B) for (const b of B) if (a !== b) d = Math.min(d, Math.hypot(a.x - b.x, a.z - b.z)); return Math.round(d); });
@@ -445,8 +565,9 @@ const JOURNEYS = {
     });
     ok('the Asura fights differently behind each face', faces.map((f) => f.face).join() === '0,1,2' && !/whirl|storm/.test(faces[0].moves) && /whirl/.test(faces[1].moves) && /storm/.test(faces[2].moves) && faces.every((f) => f.blows > 0), JSON.stringify(faces));
     await wait(200); await t.shot('asura');
-    const end = await run(() => { const g = game; delete g.state.s.bosses.asura; g.state.s.quest = 23; const e = g.enemies.list.find((q) => q.kind === 'asura'); e.hurt(1e12, g.player.pos); for (let i = 0; i < 60; i++) g.step(1 / 30); return { quest: g.state.s.quest, won: 'asura' in g.state.s.bosses }; });
-    ok('beating the king moves the story on', end.quest === 24 && end.won, JSON.stringify(end));
+    await run(() => { delete game.state.s.bosses.asura; }); await t.step('Three faces, six arms');
+    const end = await run(() => { const g = game; const e = g.enemies.list.find((q) => q.kind === 'asura'); e.hurt(1e12, g.player.pos); for (let i = 0; i < 60; i++) g.step(1 / 30); return { quest: g.quests.cur.title, won: 'asura' in g.state.s.bosses }; });
+    ok('beating the king moves the story on', end.quest === 'Four corners of the sky' && end.won, JSON.stringify(end));
     // The other two hordes.
     await run(() => { const g = game; g.state.s.quest = 99; g.state.add('stone', 900); g.state.add('bamboo', 90); g.state.add('ore', 90); g.player.teleport(-150, 98.5); g.sect.found('Test Sect', { why: '', at: { x: -150, z: 90, h: 118 }, rough: 0, cost: { stone: 60 } }); g.step(1 / 30); });
     for (const [n, head, want] of [[1, 'the restless dead', ['corpse', 'bride', 'bat']], [2, 'the gaolers', ['ox', 'horse', 'hound']], [3, 'the king himself', ['asura']]]) {
@@ -530,11 +651,12 @@ const JOURNEYS = {
     ok('each guardian has a level, dry lair', lairs.every((l) => l.length === 5 && l[1] < 4.5 && !l[2]), JSON.stringify(lairs));
     ok('one waits in each quarter of the sky', lairs[0][3] > 1000 && lairs[1][4] > 1000 && lairs[2][3] < -1000 && lairs[3][4] < -1000);
     await run(() => {
-      const g = game, p = g.player; g.state.s.realm = 5; g.state.s.stage = 3; g.state.s.quest = 24; g.state.s.companion = null; const all = g.enemies.camps.slice();
+      const g = game, p = g.player; g.state.s.realm = 5; g.state.s.stage = 3; g.state.s.companion = null; const all = g.enemies.camps.slice();
       window.visit = async (id) => { const c = all.find((q) => q.boss?.id === id); g.enemies.camps = [c]; g.enemies.list.slice().forEach((e) => g.enemies.drop(e)); await g.enemies.bring([c.kind]); c.live.length = 0; c.back = 0; g.state.s.hp = g.state.maxHp; p.teleport(c.x, c.z + 13); p.iframe = 0; for (let i = 0; i < 40; i++) g.step(1 / 30); window.E = g.enemies.list.find((q) => q.boss?.id === id); return !!E; };
       const was = p.hurt.bind(p); window.BLOWS = 0; p.hurt = (d, f) => { const hp = (g.state.s.hp = g.state.maxHp); was(Math.min(d, 50), f); if (g.state.s.hp < hp) BLOWS++; g.state.s.hp = g.state.maxHp; };
     });
-    ok('the story sends you to all four', await run(() => game.quests.cur.title) === 'Four corners of the sky');
+    await t.step('Four corners of the sky');
+    ok('the story sends you to all four', await run((ids) => { const m = game.quests.shown.mark; return !!m && game.enemies.camps.some((c) => ids.includes(c.boss?.id) && Math.hypot(c.x - m.x, c.z - m.z) < 1); }, FOUR));
     const strength = () => run(() => ({ atk: game.state.atk, hp: game.state.maxHp }));
     const before = await strength(), won = {};
     for (const id of FOUR) {
@@ -697,7 +819,7 @@ const JOURNEYS = {
       return { trees, homes: homes.length, sunk: [Math.min(...sunk), Math.max(...sunk)].map((v) => +v.toFixed(2)), light, blade, tea: of('teaset').length, gate, n: m.length, low: m.every((q) => { const h = w.hf.at(q.position.x, q.position.z); return q.position.y > 200 || (h > 0 && Math.abs(q.position.y + 0.36 - h) < 0.3); }), tris: m.length ? m[0].geometry.index.count / 3 : 0, solid: w.solids.length };
     });
     const real = await stones();
-    ok('twenty-seven sculpted waystones on the ground', real.n === 27 && real.low && real.tris < 15000, JSON.stringify(real));
+    ok('twenty-nine sculpted waystones on the ground', real.n === 29 && real.low && real.tris < 15000, JSON.stringify(real));
     // Ridden point first, with the blade under both feet and the grip behind them.
     const ride = await run(() => {
       const g = game, h = g.player.human; g.state.s.realm = 2; g.player.suit(); g.player.teleport(-60, 210); g.step(1 / 30); g.player.toggleFly();
@@ -1324,7 +1446,8 @@ const JOURNEYS = {
     // Another buyer may stand before the stall: speak to the seller straight away.
     await run(() => game.folk.talk(game.folk.list.find((q) => q.def.id === 'rong'))); await wait(400); await tap('.pick:has-text("goods")'); await wait(300); await tap('[data-a=stall][data-v=sell]'); await wait(100);
     const purse = await run(() => game.state.count('stone'));
-    await tap('[data-a=sell][data-v=herb][data-n="0"]'); await t.shot('market');
+    // Selling everything asks once more, so it takes two presses.
+    await tap('[data-a=sell][data-v=herb][data-n="0"]'); await tap('[data-a=sell][data-v=herb][data-n="0"]'); await t.shot('market');
     ok('goods sell for stones', await run((n) => game.state.count('herb') === 0 && game.state.count('stone') === n + 12 * 2 && game.state.s.deeds.includes('traded'), purse), String(purse));
     await tap('[data-a=stall][data-v=buy]'); await wait(80);
     ok('and five kinds are for sale', (await page.locator('[data-a=buy][data-n="1"]').count()) === 5);
@@ -1352,7 +1475,7 @@ const JOURNEYS = {
       go(-537.5, 1091); out.stone = use(); g.context()?.act(); out.alone = !s.s.deeds.some((d) => d.startsWith('stone'));
       s.s.bonds.shen = { met: true, aff: 50, bonded: false, request: 0, talkAt: 1e9 }; s.s.companion = 'shen'; g.partners.companion.join(); g.step(1 / 30); g.context()?.act(); out.names = s.s.bonds.shen.aff; s.s.companion = null;
       // A peach from a tree, eaten when hurt.
-      const n = g.nodes.list.find((q) => q.kind === 'peach'); go(n.x + 0.8, n.z); out.pick = use(); const had = s.count('peach'); g.context()?.act(); out.peach = s.count('peach') - had; s.s.hp = 1; g.take('peach'); out.fed = s.s.hp === s.maxHp;
+      const n = g.nodes.list.find((q) => q.kind === 'peach'); go(n.x + 0.8, n.z); out.pick = use(); const had = s.count('peach'); g.context()?.act(); for (let i = 0; i < 90 && s.count('peach') === had; i++) g.step(1 / 30); out.peach = s.count('peach') - had; s.s.hp = 1; g.take('peach'); out.fed = s.s.hp === s.maxHp;
       // Sitting in a pool.
       go(-1160, -112); const dry = g.meditation.rate; const pool = [...g.world.plats].filter((q) => Math.hypot(q.x + 1160, q.z + 112) < 30 && q.hd === 0)[0]; go(pool.x, pool.z, pool.y + 0.5); p.calm = 9; p.sit(true); for (let i = 0; i < 40; i++) g.step(1 / 30); out.sat = p.mode; out.wet = g.meditation.sources().map((q) => q[0]).join(); out.more = g.meditation.rate > dry; p.sit(false);
       go(40, -1172, 270); for (let i = 0; i < 60; i++) g.step(1 / 30); out.top = Math.round(p.pos.y); out.deeds = [...s.s.deeds]; return out;
@@ -1417,6 +1540,397 @@ const JOURNEYS = {
     ok('after loading it is still there', await run(() => game.state.s.sect.at.x === 210 && Math.abs(game.world.hf.at(230, -10) - game.state.s.sect.at.h) < 0.5 && game.sect.at.x === 210));
     return t;
   },
+
+  // Seven faults of the review of 2026-12-26, which are not to come back.
+  async mended() {
+    const t = await open('mended');
+    const { run, ok, page } = t;
+    await t.begin();
+    await run(() => { const g = game; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => e.banish()); g.state.s.quest = 99; });
+    const read = await run(() => {
+      const g = game, p = g.player, s = g.state.s, out = [];
+      for (const look of [0, 1, 2, 3]) for (const realm of [0, 6]) {
+        g.state.become(false, look); p.setLook(false, look); s.realm = realm; let ms = 0;
+        for (let n = 1; n < 60; n += 3) {
+          for (let i = 0; i < 40; i++) g.step(1 / 30);
+          g.slow = 0; s.hp = g.state.maxHp; p.dodgeCd = p.iframe = 0; g.input.tap('dodge');
+          for (let i = 0; i < n; i++) g.step(1 / 120);
+          g.slow = 0; p.hurt(1, p.pos.clone().setX(p.pos.x + 2)); if (g.slow > 0) ms = Math.round((n / 120) * 1000);
+        }
+        out.push(ms);
+      }
+      g.slow = 0; g.state.become(false, 0); p.setLook(false, 0); s.realm = 0; s.hp = g.state.maxHp; return out;
+    });
+    ok('a blow can be read just as long with every hero and in every realm', Math.min(...read) > 280 && Math.max(...read) - Math.min(...read) < 60, read.join(' '));
+    const ready = () => run(() => { const g = game, s = g.state.s; for (let i = 0; i < 120; i++) g.step(1 / 30); g.realm.blood.struck = -1e9; s.realm = 0; s.stage = 3; s.qi = g.state.need; s.items.foundationPill = 1; s.hp = g.state.maxHp; g.player.iframe = 0; });
+    await ready();
+    const flee = await run(() => { const g = game; g.player.teleport(182, 26); for (let i = 0; i < 30; i++) g.step(1 / 30); const free = g.tribulation.blocked(); g.realm.blood.struck = performance.now(); const hot = g.realm.blood.hot, why = g.tribulation.blocked(); g.tribulation.begin(); const on = g.tribulation.active; g.realm.blood.struck = -1e9; return { free, hot, why, on }; });
+    ok('nobody runs into a tribulation out of a fight with another player', !flee.free && flee.hot && /fight/.test(flee.why ?? '') && !flee.on, JSON.stringify(flee));
+    await ready();
+    const glide = await run(() => {
+      const g = game, p = g.player; p.teleport(254, 130, 241); for (let i = 0; i < 30; i++) g.step(1 / 30);
+      const top = p.pos.y; g.tribulation.begin(); const began = g.tribulation.active; let hits = 0, sec = 0; const was = p.hurt; p.hurt = function (...a) { hits++; return was.apply(this, a); };
+      g.cam.yaw = Math.PI / 2; g.input.tap('jump');
+      while (g.tribulation.active && sec < 60) { g.input.held.add('north'); g.input.held.add('jump'); if (p.mode === 'air' && p.jumps < 2) g.input.tap('jump'); g.step(1 / 30); sec += 1 / 30; }
+      g.input.held.clear(); delete p.hurt; return { top: Math.round(top), began, hits, realm: g.state.s.realm };
+    });
+    ok('gliding down from the sky is no way round a tribulation', glide.top > 200 && glide.began && glide.hits >= 3, JSON.stringify(glide));
+    await t.bring('boar', 'ape');
+    const sky = await run(() => ['boar', 'ape'].map((kind) => {
+      const g = game, p = g.player, s = g.state.s; g.enemies.list.slice().forEach((e) => e.banish()); for (let i = 0; i < 200; i++) g.step(1 / 30);
+      s.realm = 2; s.stage = 2; s.hp = g.state.maxHp; p.spirit = g.state.maxSpirit; p.teleport(182, 26); for (let i = 0; i < 10; i++) g.step(1 / 30);
+      const e = g.enemies.spawn(kind, g.state.level, p.pos.x + 9, p.pos.z, { id: 'x', kind, name: kind, level: g.state.level, x: p.pos.x + 9, z: p.pos.z, drops: [] }); e.maxHp = e.hp = 1e9;
+      if (p.mode !== 'fly') p.toggleFly(); let hits = 0, low = 1e9; const was = p.hurt; p.hurt = function (...a) { const b = s.hp, r = was.apply(this, a); if (s.hp < b) hits++; s.hp = g.state.maxHp; return r; };
+      for (let i = 0; i < 900; i++) { g.input.held.clear(); p.spirit = g.state.maxSpirit; if (p.pos.y - e.pos.y < 14) g.input.held.add('jump'); g.cam.yaw = Math.atan2(e.pos.x - p.pos.x, e.pos.z - p.pos.z); g.input.held.add('attack'); g.step(1 / 30); if (i > 90) low = Math.min(low, p.pos.y - e.pos.y); }
+      delete p.hurt; g.input.held.clear(); if (p.mode === 'fly') p.toggleFly(); e.banish(); return { kind, hits, low: Math.round(low) };
+    }));
+    ok('a master reaches whoever hangs in the air above it', sky.every((q) => q.hits >= 2 && q.low > 6), JSON.stringify(sky));
+    ok('the grass lies down under the mark of a coming blow, and gets up again', await run(() => { const g = game, v = g.vfx, p = g.player.pos.clone(); for (let i = 0; i < 90; i++) g.step(1 / 30); const a = v.bowed.length; v.circle(p, 3, 1); g.step(1 / 30); const b = v.bowed.length; for (let i = 0; i < 90; i++) g.step(1 / 30); return a === 0 && b === 1 && v.bowed.length === 0; }));
+    await run(() => game.ui.panels.open('opts')); await page.locator('.picks2 button.sel').first().hover(); await t.wait(400);
+    const ink = await run(() => { const b = document.querySelector('.picks2 button.sel'), c = getComputedStyle(b), rgb = (v) => v.match(/[\d.]+/g).slice(0, 3).map(Number), lum = (v) => { const [r, g, l] = rgb(v).map((x) => ((x /= 255) <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * l; }; const back = c.backgroundImage !== 'none' ? c.backgroundImage.match(/rgba?\([^)]+\)/g) : [c.backgroundColor]; const f = lum(c.color); return Math.min(...back.map((q) => { const b = lum(q); return (Math.max(f, b) + 0.05) / (Math.min(f, b) + 0.05); })); });
+    ok('a chosen button can be read with the pointer on it', ink > 4.5, ink.toFixed(1)); await t.key('Escape');
+    const full = await run(() => { const g = game, s = g.state.s; g.state.become(false, 3); s.realm = 2; s.bonds.shen.met = s.bonds.shen.bonded = true; s.bosses.blacktortoise = 1; s.hp = g.state.maxHp; g.state.save(); return Math.round(g.state.maxHp); });
+    await page.reload(); await page.waitForSelector('.way.go', { timeout: 60000 }); await page.click('.way.go'); await page.waitForFunction(() => game.started);
+    const back = await run(() => [Math.round(game.state.s.hp), Math.round(game.state.maxHp)]);
+    ok('the sturdiest hero wakes as healthy as they lay down', back[1] === full && back[0] >= full - 1, JSON.stringify([full, back]));
+    return t;
+  },
+
+  // The board of a sect, and the first story of a companion.
+  async jobs() {
+    const t = await open('jobs');
+    const { run, ok, page, wait } = t;
+    await t.begin();
+    const up = await run(() => { const g = game, s = g.state.s; s.realm = 1; s.quest = 99; s.hp = g.state.maxHp; g.step(1); const none = g.board.tasks.length; Object.assign(s.sect, { founded: true, name: 'Test Sect', at: { x: -118, z: 104, h: 40 } }); for (let i = 0; i < 60; i++) g.step(1 / 30); return { none, kinds: g.board.tasks.map((q) => q.kind), news: g.board.news }; });
+    ok('three jobs hang on the board once there is a sect', up.none === 0 && up.kinds.join() === 'hunt,gather,deliver' && up.news, JSON.stringify(up));
+    await run(() => game.ui.panels.open('sect')); await page.click('[data-a=page][data-v=tasks]'); await wait(300); await t.shot('board');
+    await page.click('[data-a=trail][data-v="task:0"]');
+    ok('the first can be followed', await run(() => { game.ui.panels.close(); game.step(1 / 30); return game.quests.shown.title.startsWith('Hunt') && !!game.quests.shown.mark; }));
+    await run(() => game.enemies.bring([game.board.tasks[0].id]));
+    const done = await run(async () => {
+      const g = game, s = g.state.s, o = { stone: s.items.stone, qi: s.qi }, run = (n) => { for (let i = 0; i < n * 30; i++) g.step(1 / 30); };
+      g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => e.banish());
+      const [h, p, d] = g.board.tasks;
+      for (let i = 0; i < h.n; i++) g.enemies.spawn(h.id, 1, g.player.pos.x + 3, g.player.pos.z).hurt(1e9, g.player.pos);
+      run(1); o.hunt = h.done; o.follow = s.follow;
+      s.items[d.id] = d.n + 2; const w = g.world.shrines?.find?.((q) => q.id === d.to) ?? { x: 34, z: 392 };
+      g.player.teleport(w.x + 2.6, w.z + 2.6); run(1); const c = g.context(); o.label = c?.label; c?.act(); o.deliver = d.done; o.left = s.items[d.id];
+      for (let i = 0; i < p.n + 3 && !p.done; i++) { const q = g.nodes.list.find((x) => x.kind === p.id && !x.back); g.player.teleport(q.x + 1, q.z + 1); run(0.5); const near = g.nodes.near(g.player.pos); if (near) g.nodes.gather(near); run(6); }
+      o.gather = p.done; o.days = s.board.days; o.renown = s.sect.renown; o.pills = s.items.qiPill; o.paid = s.items.stone > o.stone; return o;
+    });
+    ok('hunting, picking and carrying each count, and are paid for', done.hunt && done.gather && done.deliver && done.paid && done.left === 2 && /Hand over/.test(done.label), JSON.stringify(done));
+    ok('with the third the elders open their chest', done.days === 1 && done.renown === 15 && done.pills >= 1 && done.follow === '', JSON.stringify(done));
+    const next = await run(() => { const g = game, b = g.state.s.board, was = b.tasks; for (let i = 0; i < 60; i++) g.step(1 / 30); const same = b.tasks === was; b.day -= 1; for (let i = 0; i < 60; i++) g.step(1 / 30); return { same, fresh: b.tasks.every((q) => !q.done && !q.got), n: b.tasks.length }; });
+    ok('the next three come with the next day, not before', next.same && next.fresh && next.n === 3, JSON.stringify(next));
+    // Shen Rou's first chapter, from her asking to her thanks.
+    const said = () => run(() => document.querySelector('.said p')?.textContent), pick = () => run(() => document.querySelector('.pick').click());
+    await t.bring('wolf');
+    const ask = await run(() => { const g = game; g.player.teleport(61, 414); const p = g.partners.list[0]; p.bond.met = true; const early = g.tales.waits('shen'); g.partners.gain(p, 30); g.partners.talk(p); return { early, first: document.querySelector('.pick').textContent }; });
+    ok('somebody who has grown closer has something on their mind', !ask.early && /on your mind/.test(ask.first), JSON.stringify(ask));
+    await pick(); const one = await said(); await pick(); const two = await said(); await pick();
+    ok('they tell of it line by line, and the way is shown', one !== two && await run(() => game.state.s.bonds.shen.step === 1 && game.quests.shown.title === 'A carrier who does not come'), JSON.stringify([one, two]));
+    const told = await run(() => { const g = game, s = g.state.s; s.items.healPill = 5; for (let i = 0; i < 4; i++) g.enemies.spawn('wolf', 0, g.player.pos.x + 3, g.player.pos.z).hurt(1e9, g.player.pos); for (let i = 0; i < 30; i++) g.step(1 / 30); const step = s.bonds.shen.step; g.enemies.list.slice().forEach((e) => e.banish()); g.partners.talk(g.partners.list[0]); return { step, first: document.querySelector('.pick').textContent }; });
+    for (let i = 0; i < 6 && (await run(() => game.ui.talking)); i++) await pick();
+    ok('what they asked for is done, and they thank you', told.step === 2 && /Hand over 2/.test(told.first) && await run(() => { const s = game.state.s; return s.bonds.shen.tale === 1 && s.bonds.shen.step === 0 && s.items.healPill === 3; }), JSON.stringify(told));
+    // The second chapter leads somewhere together.
+    const bridge = await run(() => { const g = game, s = g.state.s, p = g.partners.list[0]; s.realm = 4; s.hp = g.state.maxHp; p.bond.aff = 60; p.bond.step = 1 + g.tales.chapter('shen').steps.findIndex((q) => q.k === 'go'); s.companion = 'shen'; p.join(); g.player.teleport(-560, 1056, 60); for (let i = 0; i < 12 && !g.ui.talking; i++) { for (let k = 0; k < 18; k++) g.step(1 / 30); g.enemies.list.slice().forEach((e) => e.dead || e.banish()); } return g.ui.talking && document.querySelector('.said p').textContent; });
+    ok('and another part of it is told where it happened', /bridge/.test(bridge || ''), String(bridge)); await wait(300); await t.shot('bridge');
+    return t;
+  },
+
+  // The Frozen Pagoda, alone.
+  async pagoda() {
+    const t = await open('pagoda');
+    const { run, ok, page, wait } = t;
+    await t.begin();
+    await run(() => { const g = game, s = g.state.s; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => e.banish()); s.quest = 99; s.realm = 1; s.hp = g.state.maxHp; g.player.teleport(58, -456); for (let i = 0; i < 45; i++) g.step(1 / 30); });
+    await t.use('Ring the bells'); await wait(300); await t.shot('page');
+    await t.bring('wolf', 'boar', 'fox', 'tiger');
+    await page.click('[data-a=climb]'); await t.ff(1);
+    const up = await run(() => { const g = game, p = g.player; const y = p.pos.y; p.toggleFly(); const grounded = p.mode === 'ground'; for (let i = 0; i < 150; i++) g.step(1 / 30); return { y, grounded, foes: g.tower.foes.length, near: g.tower.foes.every((e) => Math.hypot(e.pos.x - 70, e.pos.z + 460) < 36) }; });
+    ok('the bell carries whoever rings it up to the court, where somebody answers', up.y > 500 && up.grounded && up.foes > 0 && up.near, JSON.stringify(up)); await t.shot('court');
+    const rim = await run(() => { const g = game, p = g.player; p.iframe = 1e9; g.cam.yaw = 0; g.input.held.add('north'); for (let i = 0; i < 400; i++) g.step(1 / 30); g.input.held.clear(); return { off: Math.hypot(p.pos.x - 70, p.pos.z + 460), y: p.pos.y }; });
+    ok('nobody walks off the edge', rim.off > 20 && rim.off < 36 && rim.y > 550, JSON.stringify(rim));
+    const climb = await run(() => {
+      const g = game, s = g.state.s, floors = [], run = (n) => { for (let i = 0; i < n * 30; i++) g.step(1 / 30); }; s.hp = g.state.maxHp; const stone = s.items.stone;
+      for (let k = 0; k < 7; k++) { for (let i = 0; i < 60 && !g.tower.foes.length; i++) run(0.25); floors.push([g.tower.run.floor, g.tower.foes.length, g.tower.foes.some((e) => e.boss), Math.max(...g.tower.foes.map((e) => e.lv))]); g.tower.foes.forEach((e) => e.hurt(1e12, g.player.pos)); run(0.5); }
+      return { floors, best: s.tower, stone: s.items.stone - stone, atk: g.state.bells };
+    });
+    ok('floor after floor, each a little stronger, with a master on every fifth', climb.floors.map((f) => f[0]).join() === '1,2,3,4,5,6,7' && climb.floors.every((f, i) => f[2] === (i === 4) && (!i || f[3] >= climb.floors[i - 1][3])) && climb.best === 7 && climb.stone > 0, JSON.stringify(climb));
+    const down = await run(() => { const g = game; g.tower.leave(); for (let i = 0; i < 30; i++) g.step(1 / 30); const p = g.player.pos; return { on: g.tower.on, foes: g.enemies.list.filter((e) => e.bell && !e.dead).length, off: Math.hypot(p.x - 70, p.z + 460), over: p.y - g.world.hf.at(p.x, p.z) }; });
+    ok('leaving puts them down at the door', !down.on && !down.foes && down.off < 22 && Math.abs(down.over) < 1.5, JSON.stringify(down));
+    const again = await run(() => { const g = game; return [g.tower.begin(3), g.tower.begin(6), g.tower.run?.floor]; });
+    ok('a run may begin behind the fifth floor, and not anywhere', again[0] === false && again[1] === true && again[2] === 6, JSON.stringify(again));
+    const fell = await run(() => { const g = game, p = g.player; for (let i = 0; i < 30; i++) g.step(1 / 30); p.iframe = 0; p.hurt(1e12, p.pos.clone().setX(p.pos.x + 1)); for (let i = 0; i < 400 && (!p.alive || g.tower.on); i++) g.step(1 / 30); return { alive: p.alive, on: g.tower.on, off: Math.hypot(p.pos.x - 70, p.pos.z + 460), y: p.pos.y, best: g.state.s.tower }; });
+    ok('whoever falls wakes at the door, and keeps their floors', fell.alive && !fell.on && fell.off < 25 && fell.y < 300 && fell.best === 7, JSON.stringify(fell));
+    return t;
+  },
+
+  // Faults that were mended in the second review.
+  async mended2() {
+    const t = await open('mended2');
+    const { run, ok, page, wait, tap } = t;
+    await t.begin();
+    await run(() => { const g = game, s = g.state.s; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => e.banish()); s.quest = 99; s.nextInvasion = 1e6; window.go = (n) => { for (let i = 0; i < n * 30; i++) g.step(1 / 30); }; });
+    // The tribulation: whoever does nothing about it does not get through, and whoever steps aside does.
+    const storm = await run(async () => {
+      const g = game, s = g.state.s, T = g.tribulation, p = g.player, out = {}, real = T.strike;
+      for (const how of ['stand', 'run', 'read']) {
+        const marks = []; let now = 0, won = 0; T.strike = function (x, z, r, d) { marks.push({ x, z, r: r + 0.45, at: now + d, seen: now + 0.3 }); return real.call(T, x, z, r, d); };
+        for (let k = 0; k < 2; k++) {
+          s.realm = 1; s.stage = 3; s.qi = g.state.need; s.items.corePill = s.items.goldenPill = 1; s.hp = g.state.maxHp; p.teleport(120, 520); p.calm = 9; go(0.4); marks.length = 0; T.begin(); if (!T.active) return T.blocked();
+          for (let n = 0; T.active && n < 2400; n++) {
+            now = n / 30; if (n % 200 === 0) await new Promise((r) => setTimeout(r));
+            if (how === 'run') g.input.held.add('north');
+            if (how === 'read' && n % 4 === 0) {
+              let best = -1, cost = 1e9; const known = marks.filter((m) => m.seen <= now && m.at > now - 0.05);
+              for (let q = -1; q < 16; q++) { const a = (q / 16) * Math.PI * 2, [dx, dz] = q < 0 ? [0, 0] : [Math.sin(a) * 8.2, Math.cos(a) * 8.2]; let c = q < 0 ? 0 : 0.1; for (const m of known) { const w = Math.max(0, m.at - now), d = Math.hypot(p.pos.x + dx * w - m.x, p.pos.z + dz * w - m.z); if (d < m.r) c += 5 + m.r - d; } c += Math.hypot(p.pos.x + dx - 120, p.pos.z + dz - 520) * 0.004; if (c < cost) [cost, best] = [c, q]; }
+              if (best < 0) g.input.held.delete('north'); else { g.cam.yaw = (best / 16) * Math.PI * 2; g.input.held.add('north'); }
+            }
+            g.step(1 / 30);
+          }
+          g.input.held.clear(); won += s.realm > 1 ? 1 : 0; go(0.5);
+        }
+        out[how] = won;
+      }
+      delete T.strike; return out;
+    });
+    ok('a tribulation has to be read: standing and running on lose, stepping aside wins', storm.stand === 0 && storm.run === 0 && storm.read === 2, JSON.stringify(storm));
+    const shut = await run(() => {
+      const g = game, s = g.state.s, T = g.tribulation, out = {}; s.realm = 1; s.stage = 3; s.qi = g.state.need; s.items.corePill = s.items.goldenPill = 1; s.hp = g.state.maxHp; g.player.calm = 9; go(0.5); out.free = T.blocked();
+      g.tower.begin(1); go(0.2); out.tower = T.blocked(); g.tower.leave(); go(0.5); g.ring.begin(); go(0.2); out.ring = T.blocked(); g.ring.leave(); go(0.5);
+      g.wonders.trial = { wave: 0, foes: [], rest: 99 }; out.tomb = T.blocked(); g.wonders.trial = null; out.again = T.blocked(); return out;
+    });
+    ok('and it cannot be begun in the middle of another trial', shut.free === null && shut.again === null && [shut.tower, shut.ring, shut.tomb].every((w) => /One trial at a time/.test(w)), JSON.stringify(shut));
+    const high = await run(() => { const g = game, p = g.player, said = []; const { toast } = g.ui; g.ui.toast = (w, k) => { said.push(w); toast.call(g.ui, w, k); }; p.teleport(120, 520); p.toggleFly(); go(1); g.input.tap('rise'); go(0.2); p.toggleFly(); go(4); g.ui.toast = toast; return { said, mode: p.mode }; });
+    ok('the key for it says why not in the air', high.said.some((w) => /Come down first/.test(w)), JSON.stringify(high));
+    // Falling out of the saddle.
+    const rode = await run(() => {
+      const g = game, s = g.state.s, p = g.player; s.beasts.wolf = { name: 'Fang', grown: 999, fed: 0 }; s.beast = 'wolf'; p.teleport(120, 520); go(2); p.mount(); go(1); const up = p.riding; p.iframe = 0; p.hurt(1e12, p.pos.clone().setX(p.pos.x + 1)); g.step(1 / 30); const down = !p.riding && !p.alive; go(12); return { up, down, woke: p.alive, riding: p.riding };
+    });
+    ok('whoever falls while riding falls out of the saddle, and wakes on their feet', rode.up && rode.down && rode.woke && !rode.riding, JSON.stringify(rode));
+    // How strong a boss is.
+    await t.bring('ape');
+    const read = await run(() => { const g = game, s = g.state.s; s.beast = ''; s.realm = 0; s.stage = 1; s.hp = g.state.maxHp; g.player.iframe = 1e9; const e = g.enemies.spawn('ape', 11, g.player.pos.x + 9, g.player.pos.z, { id: 'ape', kind: 'ape', name: 'King of the White Peak', level: 11, x: 0, z: 0, drops: [] }); e.st = 'chase'; go(1); const w = document.querySelector('.boss b').textContent; e.banish(); go(1); return w; });
+    ok('a boss far above you says so', /Far beyond you/.test(read), read);
+    await t.step('Close the rift');
+    ok('and so does the story, before it sends anybody there', /Best faced at/.test(await run(() => game.quests.shown.text)), await run(() => game.quests.shown.text));
+    // After the last step.
+    const on = await run(() => { const g = game, s = g.state.s, out = []; s.quest = 999; out.push(g.quests.shown); Object.assign(s.week, { n: g.week.n, blows: 1e9 }); out.push(g.quests.shown); s.week.bouts = 9; out.push(g.quests.shown); return out.map((q) => q?.title); });
+    ok('when the story is over there is always something next', on.length === 3 && on.every(Boolean) && new Set(on).size === 3, JSON.stringify(on));
+    // The market.
+    await run(() => { const g = game; for (const e of g.enemies.list.slice()) e.banish(); g.state.s.items.herb = 12; g.state.s.items.stone = 100; g.ui.panels.open('market'); }); await wait(250);
+    await tap('[data-a=stall][data-v=sell]'); await tap('[data-a=sell][data-v=herb][data-n="0"]');
+    const asked = await run(() => [game.state.count('herb'), document.querySelector('[data-a=sell][data-v=herb][data-n="0"]').textContent]);
+    ok('selling all of something asks first', asked[0] === 12 && /Sell all 12\?/.test(asked[1]), JSON.stringify(asked));
+    await tap('[data-a=sell][data-v=herb][data-n="0"]'); const sold = await run(() => [game.state.count('herb'), game.state.count('stone')]); await t.shot('sold');
+    await tap('[data-a=unsell]'); const back = await run(() => [game.state.count('herb'), game.state.count('stone')]);
+    ok('and can be taken back on the same visit', sold[0] === 0 && sold[1] > 100 && back[0] === 12 && back[1] === 100, JSON.stringify([sold, back]));
+    await run(() => game.ui.panels.close());
+    // The drum and the tomb say when they can be tried again, and it is soon.
+    const soon = await run(() => { const g = game, W = g.wonders; g.state.s.realm = 3; g.state.s.hp = g.state.maxHp; g.player.iframe = 0; W.ready.drum = W.ready.tomb = 0; g.player.teleport(803, -899.5); go(0.7); g.context()?.act(); const began = !!W.storm; g.player.hurt(1e12, g.player.pos.clone().setX(0)); go(9); return { began, wait: W.ready.drum - g.state.s.play }; });
+    ok('a failed storm can be tried again within a minute', soon.began && soon.wait < 60, JSON.stringify(soon));
+    // Dusk.
+    const light = await run(() => {
+      // What falls on level ground from the sun or the moon, and from the whole sky. A low light hardly reaches it.
+      const g = game, s = g.sky, lum = (c) => c.r * 0.21 + c.g * 0.72 + c.b * 0.07, at = (d) => { for (let i = 0; i < 4; i++) { s.time = d; g.step(1 / 300); } return s.sun.intensity * lum(s.sun.color) * s.light.y * (s.light.y > 0.3 ? 1 : 0.3) + s.hemi.intensity * lum(s.hemi.color); };
+      s.stormTarget = 0; go(4); g.player.teleport(120, 520); go(1); return [0.5, 0.7, 0.74, 0.76, 0.78, 0.8, 0.82, 0.84, 0.88, 0].map((d) => +at(d).toFixed(3));
+    });
+    ok('dusk is as bright as midnight, or brighter', light[0] > light.at(-1) * 2 && Math.min(...light) >= light.at(-1) * 0.8, JSON.stringify(light));
+    // Closing the page in the middle of a climb.
+    await run(() => { const g = game; g.state.s.day = 0.4; g.state.s.realm = 1; g.state.s.hp = g.state.maxHp; g.tower.begin(1); go(1); g.keep(); g.state.save(); });
+    await page.reload(); await page.waitForSelector('.title', { timeout: 60000 }); await run(() => game.world.ready); await page.click('.way.go'); await page.waitForFunction(() => game.started, null, { timeout: 60000 });
+    await page.waitForFunction(() => game.tower.on, null, { timeout: 12000 }).catch(() => {});
+    ok('a climb goes on after the page was closed', await run(() => game.tower.on && game.tower.run.floor === 1 && game.player.pos.y > 500), await run(() => JSON.stringify([game.tower.on, game.player.pos.y])));
+    return t;
+  },
+
+  // The Ring of Nine Swords and what lies under the ice, for somebody who plays alone.
+  async weekly() {
+    const t = await open('weekly');
+    const { run, ok, page, wait } = t;
+    await t.begin(); await run(BOT);
+    await run(() => { const g = game, s = g.state.s; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => e.banish()); s.quest = 99; s.nextInvasion = 1e6; s.realm = 3; s.stage = 2; s.sword = 6; s.hp = g.state.maxHp; window.go = (n) => { for (let i = 0; i < n * 30; i++) g.step(1 / 30); }; g.player.teleport(435, 1001, 400); go(1); });
+    await t.use('Look into the book'); await wait(300); await t.shot('book');
+    ok('nine names stand in the book, the nearest three with a face', await run(() => document.querySelectorAll('.bouts li').length === 9 && [...document.querySelectorAll('.bouts b')].filter((b) => b.textContent.startsWith('Somebody')).length === 6), await run(() => document.querySelector('.bouts')?.innerText.slice(0, 300)));
+    await run(() => game.enemies.bring([0, 1, 2, 3, 4, 5, 6, 7].map((i) => 'duel' + i)));
+    await page.click('[data-a=bout]'); await t.ff(6);
+    const in1 = await run(() => { const g = game, f = g.ring.run?.foe, p = g.player; p.toggleFly(); return { foe: f?.boss.name, lv: f?.lv - g.state.level, alone: g.enemies.list.filter((e) => !e.dead).length, ground: p.mode, d: Math.hypot(p.pos.x - 430, p.pos.z - 980) }; });
+    ok('somebody steps in, two stages below, and nobody takes to the air', !!in1.foe && in1.lv === -2 && in1.alone === 1 && in1.ground === 'ground' && in1.d < 16, JSON.stringify(in1)); await t.shot('bout');
+    const one = await run(() => { const g = game, stone = g.state.count('stone'); const f = fight(120, () => g.ring.run?.foe, () => !g.ring.run?.foe); return { ...f, bouts: g.week.bouts, paid: g.state.count('stone') - stone, on: g.ring.on }; });
+    ok('a so-so player wins the first bout, and is paid for it', one.bouts === 1 && one.paid > 0 && one.on, JSON.stringify(one));
+    const lost = await run(() => { const g = game, p = g.player; go(9); const foe = g.ring.run?.foe?.boss.name; p.iframe = 0; p.hurt(1e12, p.pos.clone().setX(p.pos.x + 1)); go(1); return { foe, alive: p.alive, on: g.ring.on, hp: g.state.hurtRatio(), left: g.enemies.list.filter((e) => !e.dead && e.boss?.id === 'ring').length, bouts: g.week.bouts, next: g.ring.next }; });
+    ok('nobody dies of a lost bout, and the same one waits', !!lost.foe && lost.alive && !lost.on && lost.hp === 1 && !lost.left && lost.bouts === 1 && lost.next === 2, JSON.stringify(lost));
+    const nine = await run(() => { const g = game, w = g.state.s; g.ring.begin(); for (let i = 0; i < 9 && g.week.bouts < 9; i++) { for (let k = 0; k < 90 && !g.ring.run?.foe; k++) go(0.25); g.ring.run.foe.hurt(1e15, g.player.pos); go(1); } const out = { bouts: g.week.bouts, title: w.titles.includes('ring'), crown: w.wear.includes('laurels'), next: g.ring.rival(10).over }; g.ring.leave(); go(1); return out; });
+    ok('nine wins earn a title and a crown, and there is a tenth', nine.bouts === 9 && nine.title && nine.crown && nine.next > 3, JSON.stringify(nine));
+    const monday = await run(() => { const g = game, s = g.state.s, jade = s.items.skyjade ?? 0; s.week.n -= 1; go(9); return { bouts: g.week.bouts, jade: s.items.skyjade - jade, titles: s.titles, got: s.week.got }; });
+    ok('on Monday the prizes come, once, and it begins anew', monday.bouts === 0 && monday.jade >= 12 && monday.titles.includes('swordsaint') && (await run(() => { const j = game.state.count('skyjade'); go(12); return game.state.count('skyjade') === j; })), JSON.stringify(monday));
+    // The colossus: as strong as whoever comes, and its health is counted in blows.
+    const kind = await run(() => game.week.boss.kind); await t.bring(kind);
+    const alone = await run(() => { const g = game, b = g.week.boss, far = (l) => Math.round(Math.min(...l.map((q) => Math.hypot(q.x - b.x, q.z - b.z)))); return [far(g.nodes.list.filter((q) => q.kind === 'chest')), far(g.wonders.list), far([g.world.wilds.heart])]; });
+    ok('its bed is on nobody\'s doorstep', alone.every((d) => d > 60), JSON.stringify(alone));
+    const met = await run(() => { const g = game, b = g.week.boss; g.player.teleport(b.x + 34, b.z); go(2); const e = g.enemies.list.find((q) => q.titan); return e && { lv: e.lv === g.state.level, max: e.maxHp, tall: e.radius }; });
+    ok('something very large lies awake under the Aurora Ice', met && met.lv && met.max > 1000 && met.tall > 4, JSON.stringify(met)); await wait(300); await t.shot('colossus');
+    const struck = await run(() => { const g = game, was = g.week.hp; const f = fight(40, () => g.enemies.list.find((e) => e.titan), () => false); return { ...f, off: Math.round(was - g.week.hp) }; });
+    ok('forty seconds of anybody\'s fighting do not bring it down, but they count', struck.off > 40 && struck.off < 900, JSON.stringify(struck));
+    const kept = await run(() => { const g = game, b = g.week.boss, was = g.week.hp; g.player.teleport(120, 520); go(3); const hp = g.week.hp, gone = !g.enemies.list.some((e) => e.titan); g.player.teleport(b.x + 34, b.z); go(2); const e = g.enemies.list.find((q) => q.titan); return { gone, was, hp, now: e.hp, same: hp <= was && was - hp < 20 && Math.abs(e.hp - hp) < 2 }; });
+    ok('what has been struck off stays off, however long one is away', kept.gone && kept.same, JSON.stringify(kept));
+    const fell = await run(() => { const g = game, s = g.state.s, stone = s.items.stone; s.week.blows = g.week.max - 1; g.enemies.list.find((q) => q.titan).titan.hit(5); go(14); return { awake: g.week.awake, paid: s.items.stone - stone, title: s.titles.includes('colossus'), plate: s.wear.includes('scale'), there: g.enemies.list.some((e) => e.titan && !e.dead) }; });
+    ok('when it falls everybody who helped has a share', !fell.awake && fell.paid > 100 && fell.title && fell.plate && !fell.there, JSON.stringify(fell));
+    return t;
+  },
+
+  // A cave of one's own, and clothes.
+  async cave() {
+    const t = await open('cave');
+    const { run, ok, page, wait, tap } = t;
+    await t.begin();
+    await run(() => { const g = game, s = g.state.s; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => e.banish()); s.quest = 99; s.nextInvasion = 1e6; window.go = (n) => { for (let i = 0; i < n * 30; i++) g.step(1 / 30); }; g.player.teleport(120, 520); go(1); g.ui.panels.open('map'); });
+    ok('nobody hears of the cave before the first heaven', !(await page.locator('[data-a=cave]').count()));
+    await run(() => { const g = game; g.ui.panels.close(); g.state.s.realm = 1; g.state.s.hp = g.state.maxHp; g.state.add('stone', 40000, true); g.ui.panels.open('map'); }); await wait(200);
+    await tap('[data-a=cave][data-v=buy]'); await wait(150);
+    ok('it is bought on the map', await run(() => game.state.s.home.own && game.state.count('stone') === 38510));
+    await tap('[data-a=cave][data-v=enter]'); await t.ff(1);
+    ok('and one key leads there', await run(() => game.home.inside && game.player.mode === 'ground' && !game.ui.panels.isOpen));
+    await t.use('Arrange the cave'); await wait(250);
+    for (const id of ['mat', 'table', 'garden', 'burner']) { await tap(`[data-a=piece][data-v=${id}]`); await tap(`[data-a=piecebuy][data-v=${id}]`); }
+    ok('what is bought stands there at once', await run(() => Object.keys(game.state.s.home.put).join() === 'mat,table,garden,burner'));
+    await tap('[data-a=piece][data-v=mat]'); await tap('[data-a=style][data-v=mat][data-n="1"]'); await t.shot('page'); await tap('[data-a=lift][data-v=mat]');
+    const moved = await run(() => { const g = game, p = g.player, was = [...g.state.s.home.put.mat]; const C = { x: -2480, z: -2380 }; const at = (x, z) => { p.teleport(C.x + x, C.z + z, 643); p.yaw = 0; go(0.4); }; at(-4.2, -0.8); const over = g.context().label; g.context().act(); const still = g.home.carry; at(1, 6); const free = g.context().label; g.context().act(); return { over, still, free, was, now: g.state.s.home.put.mat, carry: g.home.carry }; });
+    ok('it can be carried about, and is set down only where there is room', /in the way/.test(moved.over) && moved.still === 'mat' && /Put it down/.test(moved.free) && !moved.carry && moved.now[0] !== moved.was[0] && moved.now[3] === 1, JSON.stringify(moved));
+    const use = await run(() => { const g = game, p = g.player, s = g.state.s, h = s.home, out = {}, by = (id, d) => { const q = h.put[id], a = Math.atan2(-q[0], -q[1]); p.teleport(-2480 + q[0] + Math.sin(a) * d, -2380 + q[1] + Math.cos(a) * d, 643); go(0.4); return g.context()?.label; }; s.hp = 1; s.items.herb = 0;
+      out.tea = by('table', 1.8); g.context().act(); out.full = s.hp === g.state.maxHp; go(0.2); out.once = g.context().label; out.pick = by('garden', 2.1); g.context().act(); out.herbs = s.items.herb; out.light = by('burner', 1.4); g.context().act(); out.smoke = h.smoke - s.play; by('mat', 1); p.calm = 9; p.sit(true); go(1); out.rests = g.home.rests; p.sit(false); go(0.3); return out; });
+    ok('tea, herbs, incense and the mat do what they say', use.tea === 'Drink tea' && use.full && use.once !== 'Drink tea' && use.pick === 'Pick what has grown' && use.herbs === 6 && use.light === 'Light the censer' && use.smoke > 3500 && use.rests, JSON.stringify(use));
+    await wait(200); await t.shot('cave');
+    const edge = await run(() => { const g = game, p = g.player; g.cam.yaw = 0; g.input.held.add('north'); go(8); g.input.held.clear(); const out = { in: g.home.inside, y: p.pos.y }; g.home.leave(); go(1); out.back = Math.hypot(p.pos.x - 120, p.pos.z - 520); return out; });
+    ok('nobody falls off it, and the way back leads where one came from', edge.in && edge.y > 600 && edge.back < 4, JSON.stringify(edge));
+    ok('and no way leads there out of a fight', await run(() => { const g = game; const e = g.enemies.spawn('wolf', 1, g.player.pos.x + 4, g.player.pos.z); e.st = 'chase'; const no = g.home.enter(); e.banish(); return !no && !g.home.inside; }));
+    // The tailor.
+    await run(() => game.ui.panels.open('market')); await tap('[data-a=stall][data-v=tailor]'); await wait(900); await t.shot('tailor');
+    const mirror = await run(() => { const c = document.querySelector('canvas.glass'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 400) if (d[i] > 200) n++; return n; });
+    ok('the mirror shows somebody', mirror > 100, String(mirror));
+    await tap('[data-a=wear][data-v=hat]'); await tap('[data-a=garb][data-v=hat]'); await tap('[data-a=wear][data-v=indigo]'); await tap('[data-a=garb][data-v=indigo]');
+    ok('what is bought is worn at once', await run(() => { const s = game.state.s; return s.dress.me === 'indigo.hat..' && s.wear.join() === 'hat,indigo' && game.player.human.rig.worn.length === 1; }), await run(() => JSON.stringify([game.state.s.dress, game.state.s.wear])));
+    await run(() => { game.ui.panels.close(); game.state.s.beasts.fox = { name: 'Ember', grown: 999, fed: 0 }; game.ui.panels.open('bag'); }); await tap('[data-v=clothes]'); await wait(150); await tap('[data-a=wear][data-v=hat]');
+    ok('and comes off again', await run(() => game.state.s.dress.me === 'indigo...' && !game.player.human.rig.worn.length));
+    await tap('[data-a=fit][data-v=fox]'); ok('a beast has a wardrobe of its own', (await page.locator('[data-a=wear][data-v=collar]').count()) === 1 && !(await page.locator('[data-a=wear][data-v=hat]').count()));
+    await run(() => { game.ui.panels.close(); game.keep(); game.state.save(); });
+    const kept = await run(() => JSON.parse(localStorage['ninefold-sky-save'])); ok('all of it is saved', kept.home.own && kept.home.put.mat[3] === 1 && kept.dress.me === 'indigo...' && kept.wear.length === 2, JSON.stringify([kept.home, kept.dress]));
+    return t;
+  },
+
+  // The second chapter, from the last gate to the seat, and a second life.
+  async upper() {
+    const t = await open('upper');
+    const { run, ok, page, wait, tap } = t;
+    await t.begin(); await run(BOT);
+    await run(() => { const g = game, s = g.state.s; g.enemies.list.slice().forEach((e) => e.banish()); s.nextInvasion = 1e6; s.realm = 9; s.stage = 3; s.sword = 9; s.hp = g.state.maxHp; s.items.stone = 5000; s.items.herb = 7; s.shrines.push('isle'); s.ways.moon = 0; window.go = (n) => { for (let i = 0; i < n * 30; i++) g.step(1 / 30); }; });
+    await t.step('Nobody came to meet you');
+    const seen = [];
+    for (let k = 0; k < 24; k++) {
+      const at = await run(async () => { const g = game, q = g.quests.cur, m = q?.mark(g); if (!m) return { title: q?.title ?? '' }; g.player.teleport(m.x + 1.4, m.z + 1.4, 2400); go(2); const label = g.context()?.label ?? ''; if (q.boss) { let e = null; for (let i = 0; i < 60 && !e; i++) { go(0.2); await new Promise((r) => setTimeout(r, 50)); e = g.enemies.list.find((x) => x.boss?.id === q.boss); } if (!e) return { title: q.title, lost: q.boss }; e.hurt(1e15, g.player.pos); go(3); return { title: q.title, boss: q.boss }; } return { title: q.title, label }; });
+      seen.push(at.title); if (!at.title || at.lost) break;
+      if (at.label) { await run(() => game.context()?.act()); if (await page.locator('.card.stele').count()) { if (at.title && !seen.stele) { seen.stele = 1; await wait(200); await t.shot('stele'); } await tap('.card.stele .act'); } await t.ff(1.5); }
+    }
+    const steps = [...new Set(seen)];
+    ok('eight steps lead from the last gate to the seat', steps.join('|') === 'Nobody came to meet you|The gate has a porter|Five lamps for a dark orchard|She who counted the moons|What the stones say|The first to arrive|Mend what was broken|An empty seat|', JSON.stringify(seen));
+    ok('with a title at the end', await run(() => game.state.s.titles.includes('keeper'))); await t.shot('court');
+    await run(() => { game.player.teleport(-260 + 1.4, -754 + 1.4, 2400); go(1); }); await t.use('Sit down again'); await wait(300);
+    ok('whoever sits down again can choose a gift', (await page.locator('[data-a=boon]').count()) === 8 && await run(() => document.querySelector('[data-a=reborn]').disabled));
+    await tap('[data-a=boon][data-v=bones]'); await tap('[data-a=reborn]'); ok('letting go of everything asks twice', await run(() => game.state.s.life === 0 && /Let go of all of it/.test(document.querySelector('[data-a=reborn]').textContent))); await t.shot('lives');
+    await run(() => { window.old = true; }); await tap('[data-a=reborn]');
+    await page.waitForFunction(() => !window.old && window.game?.started && game.input.enabled, null, { timeout: 60000 }); await run(() => { for (let i = 0; i < 90; i++) game.step(1 / 30); });
+    const born = await run(() => { const s = game.state.s, p = game.player.pos; return { life: s.life, gifts: s.gifts.join(), level: game.state.level, quest: game.quests.cur.title, herb: s.items.herb, stone: s.items.stone >= 5000, isle: s.shrines.includes('isle'), ways: Object.keys(s.ways).length, title: s.titles.includes('reborn'), home: Math.hypot(p.x - 48, p.z - 384) < 6, hp: game.state.maxHp }; });
+    ok('a second life begins in Jade Hollow, with one gift and a full bag', born.life === 1 && born.gifts === 'bones' && born.level === 0 && born.quest === 'The physician of Jade Hollow' && born.herb === 7 && born.stone && born.isle && !born.ways && born.title && born.home && born.hp > 110, JSON.stringify(born));
+    await t.bring('wolf'); const hard = await run(() => { const g = game, p = g.player.pos, a = g.enemies.spawn('wolf', 2, p.x + 30, p.z), l = g.state.s.life; g.state.s.life = 0; const b = g.enemies.spawn('wolf', 2, p.x + 33, p.z); g.state.s.life = l; return a.atk / b.atk; });
+    ok('and a harder world', hard > 1.1 && hard < 1.2, String(hard)); await t.shot('born');
+    return t;
+  },
+
+  // The two ways of each art.
+  async paths() {
+    const t = await open('paths');
+    const { run, ok, page, wait } = t;
+    await t.begin();
+    await run(() => { const g = game, s = g.state.s; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => e.banish()); s.quest = 99; s.realm = 0; s.stage = 1; g.ui.panels.open('dao'); });
+    const early = await page.locator('.paths button:not([disabled])').count();
+    await run(() => { const g = game, s = g.state.s; g.ui.panels.close(); s.realm = 9; s.stage = 3; s.hp = g.state.maxHp; s.items.stone = 1e6; g.ui.panels.open('dao'); }); await wait(300); await t.shot('page');
+    const b = page.locator('.paths button:not([disabled])'), n = await b.count();
+    await b.nth(0).click(); const first = await run(() => [{ ...game.state.s.ways }, game.state.s.items.stone]);
+    await page.locator('.paths button:not([disabled]):not(.sel)').first().click(); const second = await run(() => [{ ...game.state.s.ways }, game.state.s.items.stone]);
+    ok('the ways open with the realms', early === 0 && n >= 10, JSON.stringify([early, n]));
+    ok('the first choice is free, another costs stones', Object.values(first[0]).join() === '1' && first[1] === 1e6 && Object.values(second[0]).join() === '2' && second[1] < 1e6, JSON.stringify([first, second]));
+    await run(() => { game.ui.panels.close(); game.state.s.ways = {}; }); await t.bring('golem');
+    // What each does, measured on somebody who feels nothing.
+    const won = await run(() => {
+      const g = game, s = g.state.s, p = g.player, o = {};
+      const mean = (work, way, share = 0.9, boss = null) => {
+        s.ways = way ? { [work]: way } : {}; const e = g.enemies.spawn('golem', 39, p.pos.x + 2, p.pos.z, boss); e.maxHp = 1e15; const h = (e.hp = share * 1e15); let sum = 0; e.hurt = (d, _, crit) => { sum += d / (crit ? 2 : 1); e.hp = h; };
+        for (let i = 0; i < 400; i++) p.inName(work, () => p.strike(e, 1)); delete e.hurt; g.enemies.drop(e); return +(sum / 400 / g.state.atk).toFixed(2);
+      };
+      const boss = { id: 'x', kind: 'golem', name: 'x', level: 39, x: 0, z: 0, drops: [] };
+      o.plain = mean('eclipse', 0); o.keen = mean('rain', 1); o.crush = [mean('palm', 1), mean('palm', 1, 0.9, boss)]; o.mercy = [mean('nightfall', 1), mean('nightfall', 1, 0.2)]; o.mark = mean('lotus', 1);
+      s.ways = {}; const art = g.ui.arts.find((k) => k.id === 'palm') ?? g.ui.arts[4]; o.light = [p.costOf({ id: 'bell', cost: 40 }), (s.ways = { bell: 2 }) && p.costOf({ id: 'bell', cost: 40 })];
+      const cd = (w) => { s.ways = w ? { crescent: 2 } : {}; p.cds.fill(0); p.spirit = g.state.maxSpirit; for (let i = 0; i < 60; i++) g.step(1 / 30); p.cds.fill(0); p.cast(0); return p.cds[0]; };
+      o.swift = [cd(false), cd(true)]; o.art = art?.id; s.ways = {}; return o;
+    });
+    const by = (v, want) => Math.abs(v - want) < 0.04;
+    ok('Whetted, Giant slayer and Last breath hit as hard as they say', by(won.plain, 1) && by(won.keen, 1.3) && by(won.crush[0], 1) && by(won.crush[1], 1.45) && by(won.mercy[0], 1) && by(won.mercy[1], 1.8), JSON.stringify(won));
+    ok('Quick hand rests 30% shorter, Light breath takes half', by(won.swift[1] / won.swift[0], 0.7) && won.light[1] === won.light[0] / 2, JSON.stringify(won));
+    return t;
+  },
+
+  // A spirit beast, from the egg to the saddle.
+  async steed() {
+    const t = await open('steed');
+    const { run, ok, page, key, wait } = t;
+    await t.begin();
+    await run(() => { const g = game, s = g.state.s; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => e.banish()); s.quest = 99; s.realm = 1; s.hp = g.state.maxHp; g.player.teleport(-60, 700); g.cam.yaw = 0.6; g.ui.panels.open('bonds'); });
+    await page.click('[data-a=ties][data-v=beasts]'); await page.click('[data-a=hatch][data-v=wolf]'); await wait(300); await t.shot('page');
+    ok('one egg, one beast', await run(() => { const g = game; g.ui.panels.close(); return g.state.s.beast === 'wolf' && g.state.eggs === 0 && !g.pets.hatch('fox'); }));
+    await page.waitForFunction(() => { game.step(1 / 30); return game.pets.steed?.shown; }, null, { timeout: 20000 }); await t.ff(2);
+    const cub = await run(() => { const g = game; g.pets.ride(); const no = !g.player.riding; return { no, near: g.pets.steed.pos.distanceTo(g.player.pos), high: g.pets.steed.high }; });
+    ok('the cub keeps by its friend, and is too small to ride', cub.no && cub.near < 8 && cub.high < 1, JSON.stringify(cub));
+    const fed = await run(() => { const g = game, s = g.state.s; Object.assign(s.items, { core: 9, tusk: 9 }); const a = g.pets.feed('wolf', 0), b = g.pets.feed('wolf', 0); return [a, b, s.beasts.wolf.grown]; });
+    ok('it eats when it is hungry, and grows by it', fed[0] && !fed[1] && fed[2] === 10, JSON.stringify(fed));
+    await t.bring('boar');
+    const war = await run(() => { const g = game, s = g.state.s; s.beasts.wolf.grown = 99.8; g.enemies.spawn('boar', 1, g.player.pos.x + 4, g.player.pos.z).hurt(1e9, g.player.pos); for (let i = 0; i < 200; i++) g.step(1 / 30); const e = g.enemies.spawn('boar', 5, g.player.pos.x + 6, g.player.pos.z + 3); e.hp = e.maxHp = 1e8; e.atk = 0; e.st = 'chase'; for (let i = 0; i < 240; i++) g.step(1 / 30); const d = (1e8 - e.hp) / 8 / g.state.atk; e.banish(); for (let i = 0; i < 60; i++) g.step(1 / 30); return { grown: s.beasts.wolf.grown, dps: +d.toFixed(2) }; });
+    ok('hunting makes it grow up, and it fights on its own', war.grown === 100 && war.dps > 0.15 && war.dps < 1, JSON.stringify(war));
+    await wait(200); await run(() => { game.player.calm = 9; }); await key('KeyL'); await wait(400);
+    const ride = await run(() => { const g = game, p = g.player; const on = p.riding; g.cam.yaw = 0.6; const from = p.pos.clone(); g.input.held.add('north'); for (let i = 0; i < 90; i++) g.step(1 / 30); const pace = p.pos.distanceTo(from) / 3; g.input.held.clear(); g.step(1 / 30); return { on, pace, sits: g.pets.steed.seat.y - g.pets.steed.pos.y, body: p.human.group.position.distanceTo(g.pets.steed.seat) }; });
+    ok('L mounts it, and it is faster than any runner', ride.on && ride.pace > 13 && ride.pace < 24 && ride.sits > 0.8 && ride.body < 1.6, JSON.stringify(ride)); await wait(200); await t.shot('ride');
+    ok('a dodge is done on one\'s own feet', await run(() => { const g = game; g.input.tap('dodge'); for (let i = 0; i < 4; i++) g.step(1 / 30); return !g.player.riding; }));
+    const air = await run(() => { const g = game, p = g.player; g.state.s.realm = 3; for (let i = 0; i < 60; i++) g.step(1 / 30); p.spirit = g.state.maxSpirit; p.toggleFly(); for (let i = 0; i < 90; i++) g.step(1 / 30); const up = [p.mode, g.pets.steed?.shown ?? false]; p.toggleFly(); for (let i = 0; i < 600 && p.mode !== 'ground'; i++) g.step(1 / 30); for (let i = 0; i < 150; i++) g.step(1 / 30); return { up, down: [p.mode, g.pets.steed?.shown ?? false], near: g.pets.steed?.pos.distanceTo(p.pos) }; });
+    ok('it waits below while its friend flies, and is there again on the ground', air.up[0] === 'fly' && !air.up[1] && air.down[0] === 'ground' && air.down[1] && air.near < 9, JSON.stringify(air));
+    const odd = await run(() => { game.pets.rename('wolf', '<b>Rex</b>'); const n = game.state.s.beasts.wolf.name; game.pets.rename('wolf', ' Old Grey '); game.state.save(); return n; }); await page.reload(); await page.waitForSelector('.way.go', { timeout: 60000 }); await page.click('.way.go'); await page.waitForFunction(() => game.started);
+    const kept = await run(() => game.state.s.beasts.wolf); ok('its name and its size are kept', kept?.grown === 100 && odd === 'Shade' && kept.name === 'Old Grey', JSON.stringify([odd, kept]));
+    return t;
+  },
+
+  // Photo mode, with its keys and the mouse.
+  async photo() {
+    const t = await open('photo');
+    const { run, ok, page, key, wait } = t;
+    await t.begin();
+    await run(() => { const g = game, s = g.state.s; g.enemies.camps.length = 0; g.enemies.list.slice().forEach((e) => e.banish()); s.quest = 99; s.realm = 1; g.player.teleport(-60, 700); g.cam.yaw = 0.6; for (let i = 0; i < 150; i++) g.step(1 / 30); });
+    await key('KeyI'); await page.waitForFunction(() => game.photo.on, null, { timeout: 8000 });
+    const was = await run(() => ({ play: game.state.s.play, time: game.sky.time, at: game.player.pos.toArray(), cam: game.cam.cam.position.toArray(), fov: game.cam.cam.fov, w: game.renderer.domElement.width }));
+    // Held until it is seen to do something, however few pictures a busy computer draws.
+    await page.keyboard.down('KeyW'); await page.waitForFunction((q) => Math.hypot(...game.cam.cam.position.toArray().map((v, i) => v - q[i])) > 0.6, was.cam, { timeout: 8000 }).catch(() => {}); await page.keyboard.up('KeyW');
+    await page.mouse.move(500, 300); await page.mouse.down(); await page.mouse.move(560, 320, { steps: 4 }); await page.mouse.up(); await page.mouse.wheel(0, -300); await wait(400);
+    const eye = await run((q) => ({ moved: Math.hypot(...game.cam.cam.position.toArray().map((v, i) => v - q.cam[i])), zoom: game.cam.cam.fov < q.fov, hud: getComputedStyle(game.ui.hud).visibility }), was);
+    ok('I holds the world, and the eye goes for a walk', eye.moved > 0.5 && eye.zoom && eye.hud === 'hidden', JSON.stringify(eye));
+    await page.click('[data-g=stance] [data-n="2"]'); await page.click('[data-g=shape] [data-n="1"]'); await run(() => { const i = document.querySelector('[data-k=hour]'); i.value = 0.76; i.oninput(); i.onchange(); }); await wait(700); await t.shot('open');
+    ok('the hero sits down for it, and the sun with them', await run(() => game.player.human.group.visible && game.photo.pose.mode === 'sit' && Math.abs(game.sky.time - 0.76) < 0.01));
+    const dl = page.waitForEvent('download', { timeout: 20000 }); await key('KeyI'); const d = await dl;
+    const { readFile } = await import('node:fs/promises'); const png = await readFile(await d.path());
+    ok('I again saves a square picture, larger than the screen', /^Ninefold Sky .*\.png$/.test(d.suggestedFilename()) && png.readUInt32BE(16) === png.readUInt32BE(20) && png.readUInt32BE(16) >= 1400 && png.length > 300_000, `${d.suggestedFilename()} ${png.readUInt32BE(16)}x${png.readUInt32BE(20)} ${png.length}`);
+    await key('Escape'); await wait(200);
+    const now = await run(() => ({ on: game.photo.on, play: game.state.s.play, time: game.sky.time, at: game.player.pos.toArray(), keys: game.input.enabled, w: game.renderer.domElement.width, hud: getComputedStyle(game.ui.hud).visibility }));
+    ok('afterwards everything is where it was', !now.on && now.keys && now.hud !== 'hidden' && now.play - was.play < 1 && Math.abs(now.time - was.time) < 0.01 && Math.hypot(...now.at.map((v, i) => v - was.at[i])) < 0.5 && now.w === was.w, JSON.stringify([was, now]));
+    ok('nobody poses in a fight', await run(() => { const g = game; g.player.iframe = 0; g.player.hurt(1, g.player.pos.clone().setX(0)); g.photo.open(); return !g.photo.on && g.input.enabled; }));
+    return t;
+  },
   async saves() {
     const t = await open('saves');
     const { run, ok, page, wait } = t;
@@ -1443,8 +1957,11 @@ const JOURNEYS = {
     ok('a save from the smaller world carries over', world === 2 && Array.isArray(found) && Array.isArray(deeds) && e?.realm === 2 && e.name === 'Kept Sect' && told.title === 'King of the White Peak' && told.chests === 0 && told.world === 2, JSON.stringify(told));
     // A save from before the guardians came: whoever stood behind their place in the story still does.
     const { tale, ...untold } = good, step = async (n, d = untold) => { await load({ ...d, quest: n }); return run(() => game.quests.cur?.title ?? ''); };
-    const steps = [await step(23), await step(24), await step(24, good)];
-    ok('a save from before the guardians keeps its place in the story', tale === 2 && steps[1] === 'The ninefold sky' && steps[2] === 'Four corners of the sky' && steps[0] !== steps[1], JSON.stringify(steps));
+    const steps = [await step(23), await step(24), await step(24, { ...good, tale: 2 })];
+    ok('a save from before the guardians keeps its place in the story', steps[1] === 'The ninefold sky' && steps[2] === 'Four corners of the sky' && steps[0] === 'Three faces, six arms', JSON.stringify(steps));
+    // One from before the board, the pagoda and the rest had steps of their own; and one from the end of the first chapter.
+    const later = [await step(12, { ...good, tale: 2 }), await step(13, { ...good, tale: 2 }), await step(26, { ...good, tale: 2 }), await step(13, good)];
+    ok('nor does the longer story move anybody', tale === 3 && later.join() === 'The red sky,Not alone,Nobody came to meet you,Three slips of paper', JSON.stringify(later));
     const f = await load({ ...good, found: ['harbour', 'nowhere', 7], deeds: 'x' });
     ok('and what it says of wonders is checked', f?.realm === 2 && (await run(() => game.state.s.found.join() === 'harbour' && Array.isArray(game.state.s.deeds))));
     ok('an unreadable save starts a new path', (await load('{oops')) === null);
